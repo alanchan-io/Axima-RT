@@ -33,7 +33,7 @@
 // 快捷鍵：1–4 視角 · M 切換 pathtrace/hybrid · R 重置視角 · F 風與水波動畫。
 import {
   PrismRT, Scene, Camera, Light, Mesh, Material, OrbitControls,
-  Vec3,
+  Vec3, registerProceduralTexture,
   createBeveledBox, createCylinder,
   createGround, createReflectingPool, createStonePath, createGrassPatch,
   createTree, createSakuraTree,
@@ -50,6 +50,26 @@ function hexToLinear(hex) {
   return [s(((hex >> 16) & 255) / 255), s(((hex >> 8) & 255) / 255), s((hex & 255) / 255)];
 }
 
+// ---------- 自訂程序化紋理：富士山雪冠 ----------
+// 以世界高度 Y 決定雪線（帶低頻起伏，不同方位高低不同），陡坡不易積雪；
+// 岩石/雪各自帶噪聲層次。必須在 renderer.init() 前註冊（版本遞增使 shader 快取失效）。
+registerProceduralTexture('mountainSnow', {
+  wgsl: `fn prismProc_mountainSnow(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample {
+  let snowLine = 30.0 + (texNoise(p * 0.045 + vec3f(11.3, 0.0, 4.7)).r - 0.5) * 9.0;
+  let slope = 1.0 - clamp(abs(n.y), 0.0, 1.0);
+  let hold = 1.0 - smoothstep(0.30, 0.72, slope) * 0.6;
+  let snowMask = smoothstep(snowLine - 3.0, snowLine + 2.5, p.y) * hold;
+  let rockN = texNoise(p * 0.16);
+  let band = sin(p.y * 0.7 + rockN.r * 3.0) * 0.06;
+  let rock = vec3f(0.40, 0.46, 0.52) * (0.78 + rockN.r * 0.32 + band);
+  let snowN = texNoise(p * 0.42);
+  let snow = vec3f(0.90, 0.93, 0.97) * (0.93 + snowN.g * 0.12);
+  let albedoMul = mix(rock, snow, snowMask);
+  let rough = (1.0 - snowMask) * (rockN.b - 0.5) * 0.22;
+  return ProcSample(albedoMul, 0.0, rough, 1.0);
+}`,
+});
+
 // ---------- 材質（M11 preset ＋ 程序化微紋理／舊化） ----------
 const MAT = {
   moss: Material.fromPreset('moss', {
@@ -62,7 +82,7 @@ const MAT = {
   }),
   granite: Material.fromPreset('granite', {
     color: 0x9b9a95, roughness: 0.82, proceduralScale: 5.5, microBump: 0.004,
-    cavity: 0.18, edgeWear: 0.12, dirt: 0.16,
+    cavity: 0.18, edgeWear: 0.12, dirt: 0.20,
   }),
   graniteDark: Material.fromPreset('granite', {
     color: 0x5d6265, roughness: 0.86, proceduralScale: 6.0, cavity: 0.24, dirt: 0.2,
@@ -72,14 +92,14 @@ const MAT = {
   }),
   roof: Material.fromPreset('roofTile', {
     color: 0x343a43, roughness: 0.44, clearcoat: 0.28, clearcoatRoughness: 0.16,
-    proceduralScale: 3.6, microBump: 0.003, cavity: 0.2, dirt: 0.18, edgeWear: 0.1,
+    proceduralScale: 3.6, microBump: 0.003, cavity: 0.2, dirt: 0.24, edgeWear: 0.1,
   }),
   vermilion: Material.fromPreset('vermilion', {
     color: 0xc43a20, roughness: 0.38, clearcoat: 0.55, clearcoatRoughness: 0.12,
-    proceduralScale: 2.6, edgeWear: 0.34, dirt: 0.15,
+    proceduralScale: 2.6, edgeWear: 0.42, dirt: 0.22,
   }),
   plaster: Material.fromPreset('plaster', {
-    color: 0xe7dfd1, roughness: 0.9, proceduralScale: 2.4, cavity: 0.14, dirt: 0.12,
+    color: 0xe7dfd1, roughness: 0.9, proceduralScale: 2.4, cavity: 0.14, dirt: 0.18,
   }),
   darkWood: Material.fromPreset('darkWood', {
     color: 0x3d2b20, roughness: 0.64, clearcoat: 0.14, proceduralScale: 4.2, dirt: 0.12,
@@ -94,15 +114,22 @@ const MAT = {
     subsurface: 0.2, sheen: 0.16, proceduralScale: 9.0,
   }),
   grass: Material.fromPreset('leaf', {
-    color: 0x6f9841, roughness: 0.78, procedural: 'none', translucency: 0.55,
+    color: 0x6f9841, roughness: 0.78, procedural: 'moss', proceduralScale: 6.0,
+    proceduralStrength: 0.35, translucency: 0.55,
     translucencyColor: 0x9fc45c, subsurface: 0.18,
+  }),
+  grassDry: Material.fromPreset('leaf', {
+    color: 0x9a9848, roughness: 0.82, procedural: 'moss', proceduralScale: 5.5,
+    proceduralStrength: 0.3, translucency: 0.45,
+    translucencyColor: 0xbcc060, subsurface: 0.12,
   }),
   paperGlow: new Material({
     name: 'paper_lantern_warm', color: 0xff7048, emissiveColor: 0xff7048,
-    emissiveStrength: 8.0, roughness: 0.7, castShadow: false,
+    emissiveStrength: 3.5, roughness: 0.7, castShadow: false,
   }),
   mountain: Material.fromPreset('granite', {
-    color: 0x606c74, roughness: 0.97, proceduralScale: 2.2, dirt: 0.06,
+    color: 0xffffff, roughness: 0.82, procedural: 'mountainSnow',
+    proceduralStrength: 1.0, dirt: 0.0, cavity: 0.06,
   }),
 };
 
@@ -111,7 +138,7 @@ const scene = new Scene();
 scene.name = 'photoreal_garden';
 
 // 黃昏太陽方位（同時決定天空 sunDir；仰角 > 0 → 星空在白天自動隱藏）
-const SUN_AZ = -58, SUN_EL = 17;
+const SUN_AZ = -58, SUN_EL = 15;
 const az = (SUN_AZ * Math.PI) / 180, el = (SUN_EL * Math.PI) / 180;
 const SUN_DIR = new Vec3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
 
@@ -142,7 +169,7 @@ const pagoda = createPagoda({
     roof: MAT.roof, gold: MAT.gold, stone: MAT.graniteDark,
     lantern: new Material({
       name: 'pagoda_lantern', color: 0xffb060, emissiveColor: 0xffb060,
-      emissiveStrength: 4.0, roughness: 0.6, castShadow: false,
+      emissiveStrength: 2.4, roughness: 0.6, castShadow: false,
     }),
   },
 });
@@ -162,7 +189,7 @@ scene.add(torii);
 // 紙燈籠：懸掛於鳥居貫下（暖紅點景），含細吊繩
 const cordGeo = createCylinder({ radiusTop: 0.004, radiusBottom: 0.004, height: 0.26, radialSegments: 6 });
 for (const x of [-4.5, -3.75, -3.0, -2.25, -1.5]) {
-  const lantern = createPaperLantern({ radius: 0.15, height: 0.42, color: 0xff7048, strength: 8.0, ribs: 12 });
+  const lantern = createPaperLantern({ radius: 0.15, height: 0.42, color: 0xff7048, strength: 3.5, ribs: 12 });
   lantern.material = MAT.paperGlow;
   lantern.position.set(x, 2.68, 6.0);
   scene.add(lantern);
@@ -173,8 +200,8 @@ for (const x of [-4.5, -3.75, -3.0, -2.25, -1.5]) {
 
 // 石燈籠：沿步道與水面分佈，內芯微弱發光
 const STONE_LANTERNS = [
-  [-5.8, 9.6, 2.3, 5.0], [-1.0, 4.6, 1.7, 3.0], [6.4, 2.2, 1.9, 3.5],
-  [7.2, -4.5, 1.6, 3.0], [0.4, -4.8, 1.5, 2.5], [-2.2, -1.5, 1.6, 2.5],
+  [-5.8, 9.6, 2.3, 3.0], [-1.0, 4.6, 1.7, 1.8], [6.4, 2.2, 1.9, 2.1],
+  [7.2, -4.5, 1.6, 1.8], [0.4, -4.8, 1.5, 1.5], [-2.2, -1.5, 1.6, 1.5],
 ];
 const lanterns = [];
 for (const [x, z, h, strength] of STONE_LANTERNS) {
@@ -211,11 +238,12 @@ const GRASS_PATCHES = [
   [-11.5, -7.5, -8.0, 3.0, 800], [8.0, 12.5, -11.0, -2.0, 700],
   [-3.0, 1.0, 8.0, 12.5, 600], [9.0, 13.0, -1.0, 4.0, 550],
 ];
-for (const [minX, maxX, minZ, maxZ, count] of GRASS_PATCHES) {
+for (const [i, [minX, maxX, minZ, maxZ, count]] of GRASS_PATCHES.entries()) {
   scene.add(createGrassPatch({
     bounds: { minX, maxX, minZ, maxZ }, count,
     seed: Math.round((minX + 20) * 131 + (minZ + 20) * 17),
-    bladeHeight: 0.20, bladeWidth: 0.014, material: MAT.grass,
+    bladeHeight: 0.20, bladeWidth: 0.014,
+    material: i % 2 === 0 ? MAT.grass : MAT.grassDry,
   }));
 }
 
@@ -256,24 +284,24 @@ for (const [x, z, h, leaves] of TREES) {
 
 // 遠山（富士山型成層火山，遠景尺寸；底部略沉降避免與地坪接縫）
 const mountain = new Mesh(createMountain({
-  radius: 95, height: 42, radialSegments: 96, rings: 48,
-  craterRadius: 0.06, craterDepth: 0.04, ridgeNoise: 0.07, shoulder: 0.4, seed: 7,
+  radius: 88, height: 38, radialSegments: 128, rings: 64,
+  craterRadius: 0.05, craterDepth: 0.03, ridgeNoise: 0.14, shoulder: 0.36, seed: 7,
 }), MAT.mountain, { name: 'mountain_fuji' });
-mountain.position.set(0, -0.8, -130);
+mountain.position.set(0, -1.0, -150);
 scene.add(mountain);
 
 // ---------- 照明 ----------
-const sun = new Light('directional', { color: 0xffb877, intensity: 3.6 });
+const sun = new Light('directional', { color: 0xffaa66, intensity: 4.0 });
 sun.position.copy(new Vec3(0.5, 3.0, -2.0)).addScaledVector(SUN_DIR, 60);
 sun.lookAt(new Vec3(0.5, 3.0, -2.0));
-sun.color.set(...hexToLinear(0xffb877));
+sun.color.set(...hexToLinear(0xffaa66));
 scene.add(sun);
 
 // ---------- 相機與視角 ----------
 const camera = new Camera({ fov: 48, near: 0.05, far: 500 });
 const VIEWS = [
   { name: '全景', pos: [0.5, 3.4, 23], target: [1.0, 8.5, -5.0], fov: 48, aperture: 0 },
-  { name: '塔與櫻花', pos: [-9.0, 4.5, 13.0], target: [3.5, 11.0, -8.0], fov: 46, aperture: 0.0012 },
+  { name: '塔與櫻花', pos: [-12.0, 4.5, 12.0], target: [3.5, 11.0, -8.0], fov: 46, aperture: 0.0012 },
   { name: '水面倒影', pos: [1.6, 1.05, 7.0], target: [3.2, 2.6, -8.0], fov: 40, aperture: 0.0015 },
   { name: '燈籠特寫', pos: [-3.0, 2.1, 9.8], target: [-3.0, 2.72, 6.0], fov: 30, aperture: 0.002 },
 ];
@@ -317,21 +345,21 @@ try {
   renderer = new PrismRT({
     canvas, scene, camera,
     mode: 'pathtrace',
-    exposure: 1.05,
+    exposure: 0.98,
     tonemap: 'agx',
     maxBounces: 8,
     clampIndirect: 12.0,
     clampRadiance: 40.0,
     denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 },
     sky: {
-      rayleigh: 1.05, mie: 0.075, mieG: 0.82, intensity: 0.58,
+      rayleigh: 1.25, mie: 0.045, mieG: 0.86, intensity: 0.52,
       groundColor: 0x6f6a58, horizonBlend: 0.18, sunAngularRadius: 0.53,
-      clouds: { enabled: true, coverage: 0.52, density: 0.7, scale: 1.5, speed: 0.0035 },
+      clouds: { enabled: true, coverage: 0.40, density: 0.60, scale: 1.3, speed: 0.0035 },
       stars: { enabled: true, intensity: 0.9, density: 0.55, twinkle: 0.3 },
     },
     bloom: { enabled: true, threshold: 1.15, strength: 0.11 },
-    flare: { enabled: true, threshold: 2.6, strength: 0.28, arms: 6, length: 0.24, sharpness: 2.8, halo: 0.16, rotation: 0.12, tint: [1.0, 0.92, 0.78] },
-    fog: { enabled: true, density: 0.0042, heightMin: 0, heightMax: 70, anisotropy: 0.35, albedo: [0.78, 0.84, 0.92] },
+    flare: { enabled: true, threshold: 4.5, strength: 0.10, arms: 6, length: 0.16, sharpness: 3.2, halo: 0.05, rotation: 0.15, tint: [1.0, 0.92, 0.78] },
+    fog: { enabled: true, density: 0.0060, heightMin: 0, heightMax: 70, anisotropy: 0.42, albedo: [0.72, 0.80, 0.90] },
     wind: { enabled: true, strength: 0.032, speed: 1.4, turbulence: 1.8 },
     water: { enabled: true, scale: 5.5, strength: 0.26 },
     resolutionScale: 1.0,

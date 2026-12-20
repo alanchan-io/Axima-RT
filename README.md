@@ -49,8 +49,8 @@
 ## 分享與使用（單檔 HTML／GitHub Pages／函式庫）
 
 - **單一 HTML 檔直接分享**：`dist/showcase_macro.standalone.html`、`dist/interior_skylight.standalone.html`、`dist/minimal.standalone.html` 皆零外部依賴，可直接傳給別人、用支援 WebGPU 的 Chrome／Edge 打開（`file://` 亦可）。空白起點：`dist/prismrt-standalone-template.html`。
-- **GitHub Pages**：倉庫根目錄的 `index.html` 為首頁（含預覽圖與單檔下載連結）；公開倉庫並啟用 Pages（main / root）後即可用 `https://<帳號>.github.io/PrismRT/` 分享。
-- **在自己的專案用 PrismRT**：複製 `dist/prismrt.js`（單檔 ESM，具名匯出全部 API）或發布為 npm 套件；公開倉庫亦可透過 jsDelivr 載入 `https://cdn.jsdelivr.net/gh/<帳號>/PrismRT@main/dist/prismrt.js`。
+- **GitHub Pages**：倉庫根目錄的 `index.html` 為首頁（含預覽圖、單檔下載連結與優缺點摘要）；公開倉庫並啟用 Pages（main / root）後即可用 `https://alanchan-io.github.io/PrismRT/` 分享。
+- **在自己的專案用 PrismRT**：複製 `dist/prismrt.js`（單檔 ESM，具名匯出全部 API）或發布為 npm 套件；亦可透過 jsDelivr 載入 `https://cdn.jsdelivr.net/gh/alanchan-io/PrismRT@main/dist/prismrt.js`。
 - 備註：`http://127.0.0.1:8765` 只綁定本機；區網 IP 的 HTTP 不是安全來源，Chrome 不會提供 `navigator.gpu`，請改用單檔 HTML 或 HTTPS（Pages）。
 
 ## 快速開始
@@ -66,14 +66,17 @@ node tests/verify_core.mjs
 node scripts/bundle.mjs
 ```
 
-瀏覽器開啟（需支援 WebGPU 的 Chrome / Edge）：
+**在 GitHub 上直接開啟（推薦）**——以下是已打包的單檔 HTML，點開或下載後雙擊以 `file://` 開啟皆可，**不需伺服器**：
 
-- http://127.0.0.1:8765/examples/minimal.html — 約 40 行的最小路徑追蹤場景
-- http://127.0.0.1:8765/examples/showcase_macro.html — 綜合微距驗收場景（建築、金屬、玻璃、水景、5000 葉樹木）
-- http://127.0.0.1:8765/examples/interior_skylight.html — 室內天窗美術館（木地板、灰泥牆、色溢、吊燈、翡翠 SSS、吸收玻璃器皿）
-- http://127.0.0.1:8765/tests/verify_gpu.html — 瀏覽器內 GPU 契約測試（WGSL 編譯 + 數值回讀斷言）
+- [dist/minimal.standalone.html](dist/minimal.standalone.html) — 約 40 行的最小路徑追蹤場景
+- [dist/showcase_macro.standalone.html](dist/showcase_macro.standalone.html) — 綜合微距驗收場景（建築、金屬、玻璃、水景、5000 葉樹木）
+- [dist/interior_skylight.standalone.html](dist/interior_skylight.standalone.html) — 室內天窗美術館（木地板、灰泥牆、色溢、吊燈、翡翠 SSS、吸收玻璃器皿）
+- [dist/photoreal_garden.standalone.html](dist/photoreal_garden.standalone.html) — 高畫質日式庭園（五重塔、鳥居、櫻花、反射水池、遠山；4 視角）
 
-或直接雙擊 `dist/*.standalone.html`（單一 HTML 獨立模式，無需伺服器）。
+**本機開發版（僅本機有效）**——需先執行上面的 `node scripts/serve.mjs`，再開 `http://127.0.0.1:8765/`。此 URL 只綁定你自己的機器，GitHub 訪客請改用上面的單檔版：
+
+- `examples/minimal.html` / `examples/showcase_macro.html` / `examples/interior_skylight.html` / `examples/photoreal_garden.html`
+- `tests/verify_gpu.html` — 瀏覽器內 GPU 契約測試（WGSL 編譯 + 數值回讀斷言）
 
 最小用法：
 

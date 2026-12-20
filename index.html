@@ -23,6 +23,13 @@
   pre { background: #13171d; border: 1px solid #262b33; border-radius: 10px; padding: 14px 16px; overflow-x: auto; font-size: 13px; }
   code { font-family: ui-monospace, Consolas, monospace; }
   .note { color: #9aa3b2; font-size: 13px; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin: 18px 0; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; border-radius: 10px; border: 1px solid #262b33; display: block; }
+  .shots figcaption { color: #9aa3b2; font-size: 12.5px; margin-top: 6px; }
+  .proscons { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .proscons ul { margin: 6px 0 0; padding-left: 18px; }
+  .proscons li { font-size: 13.5px; margin-bottom: 5px; }
   footer { margin-top: 40px; color: #6f7787; font-size: 12.5px; }
 </style>
 </head>
@@ -35,6 +42,12 @@
 
   <h2>直接開啟（單一 HTML 檔，零外部依賴）</h2>
   <div class="cards">
+    <div class="card">
+      <h3>Photoreal Garden · 寫實日式庭園</h3>
+      <p>M11–M14 高畫質交付場景：五重塔、朱紅鳥居、紙/石燈籠、7000 瓣櫻花、反射水池、遠山雪冠；路徑追蹤 + AGX + 雲層/星空/Bloom/flare/霧/風/水波，4 視角。</p>
+      <a class="btn" href="dist/photoreal_garden.standalone.html" download>下載單檔 HTML</a>
+      <a class="btn ghost" href="dist/photoreal_garden.standalone.html">直接開啟</a>
+    </div>
     <div class="card">
       <h3>Showcase Macro</h3>
       <p>綜合微距收穫場景：建築、樹木、水池、金屬、玻璃器皿（路徑追蹤漸進累積）。</p>
@@ -54,7 +67,40 @@
       <a class="btn ghost" href="dist/minimal.standalone.html">直接開啟</a>
     </div>
   </div>
-  <p class="note">需要支援 WebGPU 的 Chrome／Edge（桌面版）。單檔 HTML 可直接以 <code>file://</code> 打開或傳給別人使用；原始開發版範例見 <a href="examples/showcase_macro.html">examples/</a>（需透過本機或 HTTPS 伺服器）。</p>
+  <p class="note">需要支援 WebGPU 的 Chrome／Edge（桌面版）。單檔 HTML 可直接以 <code>file://</code> 打開或傳給別人使用；原始開發版範例見 <a href="examples/showcase_macro.html">examples/</a>（需本機或 HTTPS 伺服器；本機可跑 <code>node scripts/serve.mjs</code> 後開 <code>http://127.0.0.1:8765/</code>）。</p>
+
+  <h2>寫實庭園預覽</h2>
+  <div class="shots">
+    <figure><img src="docs/preview_garden_hybrid.png" alt="庭園混合模式全景"><figcaption>即時混合模式 · 全景（清晰、可即時互動）</figcaption></figure>
+    <figure><img src="docs/preview_photoreal_garden.png" alt="庭園路徑追蹤全景"><figcaption>路徑追蹤模式 · 全景（漸進累積，軟體渲染下仍有雜訊）</figcaption></figure>
+    <figure><img src="docs/preview_garden_sakura.png" alt="塔與櫻花視角"><figcaption>塔與櫻花 · 視角 2</figcaption></figure>
+  </div>
+
+  <h2>優勢與缺點（何時該用／不該用）</h2>
+  <div class="proscons">
+    <div class="card">
+      <h3>適合 / 優勢</h3>
+      <ul>
+        <li>程式化生成、零外部資產的視覺展示與作品集</li>
+        <li>單檔離線交付：<code>file://</code> 可開，無需 npm / 建置工具</li>
+        <li>真正零依賴（無 Three.js / CDN / runtime 套件），<code>src/</code> 零 UI</li>
+        <li>PT 最終畫質 + hybrid 即時預覽雙模式，共用材質／BxDF／緩衝</li>
+        <li>WebGPU Compute + WGSL 教學範例（BVH、NEE/MIS、À-Trous、Atlas mip、IBL）</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>不適合 / 缺點</h3>
+      <ul>
+        <li>僅 WebGPU，無 WebGL 回退；舊瀏覽器／行動裝置不可用</li>
+        <li>無硬體 RT：CPU SAH BVH，大場景建立與記憶體開銷明顯</li>
+        <li>PT 漸進累積：高解析需數秒至數十秒收斂，不適合穩定 60 FPS</li>
+        <li>無 DCC 工具／編輯器／關卡序列化，所有場景都要寫程式</li>
+        <li>多處近似（SSS、玻璃折射、介質霧、雲／星／flare、IBL 靜態）</li>
+        <li>重型 glTF 限制（無 Draco／meshopt／Basis KTX2，UV rotation 未接 GPU）</li>
+      </ul>
+    </div>
+  </div>
+  <p class="note">完整說明見 <a href="README.md">README.md</a> 的「適用場景、優勢與缺點」與「已知近似與限制」章節。</p>
 
   <h2>在你的專案中使用 PrismRT</h2>
   <p class="note">零執行期依賴。複製 <code>dist/prismrt.js</code>（或透過 jsDelivr 載入公開倉庫版本），以具名匯入使用：</p>
