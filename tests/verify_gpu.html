@@ -87,22 +87,25 @@ function regionMean(data, x0, y0, x1, y1, channels = 4) {
 
 function lum(c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 
-async function readBack(device, texture, format) {
+async function readBack(device, texture, format, w = W, h = H) {
   const bytesPerTexel = format === 'rgba32float' ? 16 : 8;
-  const bpr = W * bytesPerTexel; // 64*8=512, 64*16=1024 → 皆為 256 倍數
-  const buffer = device.createBuffer({ label: 'PrismRT:readback', size: bpr * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const tight = w * bytesPerTexel;
+  const bpr = Math.ceil(tight / 256) * 256;
+  const buffer = device.createBuffer({ label: 'PrismRT:readback', size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const enc = device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: bpr, rowsPerImage: H }, [W, H, 1]);
+  enc.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: bpr, rowsPerImage: h }, [w, h, 1]);
   device.queue.submit([enc.finish()]);
   await buffer.mapAsync(GPUMapMode.READ);
   const range = buffer.getMappedRange();
-  let out;
-  if (format === 'rgba32float') {
-    out = new Float32Array(range.slice(0));
-  } else {
-    const u16 = new Uint16Array(range.slice(0));
-    out = new Float32Array(u16.length);
-    for (let i = 0; i < u16.length; i++) out[i] = halfToFloat(u16[i]);
+  const out = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const rowBytes = range.slice(y * bpr, y * bpr + tight);
+    if (format === 'rgba32float') {
+      out.set(new Float32Array(rowBytes), y * w * 4);
+    } else {
+      const u16 = new Uint16Array(rowBytes);
+      for (let i = 0; i < u16.length; i++) out[y * w * 4 + i] = halfToFloat(u16[i]);
+    }
   }
   buffer.unmap();
   buffer.destroy();
@@ -134,12 +137,12 @@ function assertNoValidation(renderer, label) {
 
 // ============ T1：WGSL 編譯 ============
 
-await runTest('WGSL：pathtrace / hybrid / denoise / blit 全數編譯無錯誤', async () => {
+await runTest('WGSL：pathtrace / hybrid / denoise / blit / bloom / ssao / composite 全數編譯無錯誤', async () => {
   const adapter = await navigator.gpu.requestAdapter();
   assert(adapter, 'no WebGPU adapter');
   const device = await adapter.requestDevice();
   try {
-    for (const entry of ['pathtrace', 'hybrid', 'denoise', 'blit']) {
+    for (const entry of ['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'ssao', 'composite']) {
       const code = await loadShader(entry);
       device.pushErrorScope('validation');
       const module = device.createShaderModule({ code, label: entry });
@@ -297,9 +300,9 @@ await runTest('PT：吸收玻璃薄片（Beer-Lambert 通道染色）與背景�
   const ctr = regionMean(a, W / 2 - 6, H / 2 - 6, W / 2 + 6, H / 2 + 6);
   assertClose(refC[0], 1.0, 0.03, '背景（左上）');
   assertClose(refC2[0], 1.0, 0.03, '背景（右下）');
-  // 相機中心射線近乎垂直入射（θi≈2°，cosθt≈1）：T = (1−F)² × c^(thickness/attenuationDistance)
+  // 相機中心射線近乎垂直入射（θi≈2°，cosθt≈1）：薄片單介面 T = (1−F) × c^(thickness/attenuationDistance)，F0≈0.04
   const cosT = 1.0;
-  const fresnel = 0.92;
+  const fresnel = 0.96;
   const expR = fresnel * Math.pow(0.1, 1 / cosT);
   const expG = fresnel * Math.pow(0.5, 1 / cosT);
   const expB = fresnel * Math.pow(0.9, 1 / cosT);
@@ -496,6 +499,205 @@ await runTest('PT：物理天空啟用時天頂偏藍、關閉時為黑', async 
     r.dispose();
     canvas.remove();
   }
+});
+
+// ============ T8：Hybrid spot 陰影貼圖 ============
+
+await runTest('Hybrid：spot 透視陰影貼圖（castShadow 開/關對比）與 stats.spotShadowCount', async () => {
+  const render = async (castShadow) => {
+    const scene = new Scene();
+    const floor = makeMesh(createPlane({ width: 10, depth: 10 }),
+      new Material({ baseColor: [0.6, 0.6, 0.6], roughness: 0.9, metallic: 0 }), [0, 0, 0]);
+    scene.add(floor);
+    const cube = makeMesh(createBeveledBox({ width: 0.8, height: 0.8, depth: 0.8, radius: 0.04, bevelSegments: 2, pivot: 'bottom' }),
+      new Material({ baseColor: [0.7, 0.2, 0.1], roughness: 0.6, metallic: 0 }), [0, 0, 0]);
+    scene.add(cube);
+    const spot = new Light('spot', { color: 0xffffff, intensity: 60, angle: 32, penumbra: 0.25, castShadow, position: [-2.2, 3.6, 1.8] });
+    spot.lookAt([0, 0.2, 0]);
+    scene.add(spot);
+    const cam = makeCamera([0.6, 2.6, 3.2], [0, 0.25, 0], 44);
+    scene.add(cam);
+    const canvas = makeCanvas();
+    const r = new PrismRT({ canvas, scene, camera: cam, mode: 'hybrid', sky: false, msaa: 1, ssao: false, spotShadowMapSize: 512, bloom: false });
+    await r.init();
+    r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, `T8 castShadow=${castShadow}`);
+    const hdr = await readBack(r.device, r.hybrid.hdrTexture, 'rgba16float');
+    checkFinite(hdr, 'spot hdr');
+    const count = r.stats.spotShadowCount;
+    r.dispose();
+    canvas.remove();
+    let lit = 0;
+    for (let i = 0; i < W * H; i++) {
+      const l = lum([hdr[i * 4], hdr[i * 4 + 1], hdr[i * 4 + 2]]);
+      if (l > 0.04) lit++;
+    }
+    return { lit, count };
+  };
+  const on = await render(true);
+  const off = await render(false);
+  assert(on.count === 1, `spotShadowCount shadow-on ${on.count}`);
+  assert(off.count === 0, `spotShadowCount shadow-off ${off.count}`);
+  assert(on.lit > W * H * 0.15, `spot lit pixels ${on.lit}/${W * H}`);
+  assert(off.lit > on.lit + 30 && off.lit > on.lit * 1.02, `shadow should darken floor: on lit ${on.lit} vs off ${off.lit}`);
+});
+
+// ============ T9：Hybrid SSAO ============
+
+await runTest('Hybrid + SSAO：AO 壓暗接觸區域、天空像素 AO=1、可停用', async () => {
+  const build = async (ssaoOpt) => {
+    const scene = new Scene();
+    const floor = makeMesh(createPlane({ width: 10, depth: 10 }),
+      new Material({ baseColor: [0.6, 0.6, 0.6], roughness: 1.0, metallic: 0 }), [0, 0, 0]);
+    scene.add(floor);
+    const cube = makeMesh(createBeveledBox({ width: 0.8, height: 0.8, depth: 0.8, radius: 0.04, bevelSegments: 2, pivot: 'bottom' }),
+      new Material({ baseColor: [0.6, 0.6, 0.6], roughness: 1.0, metallic: 0 }), [0, 0, 0]);
+    scene.add(cube);
+    const sun = new Light('directional', { color: 0xffffff, intensity: 2.5 });
+    sun.position.set(-2.0, 5, 2.0); sun.lookAt([0, 0, 0]);
+    scene.add(sun);
+    const cam = makeCamera([1.1, 0.9, 2.6], [0, 0.45, 0], 50);
+    scene.add(cam);
+    const canvas = makeCanvas();
+    const r = new PrismRT({ canvas, scene, camera: cam, mode: 'hybrid', sky: { intensity: 0.8 }, msaa: 1, shadowMapSize: 512, ssao: ssaoOpt, bloom: false });
+    await r.init();
+    r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, 'T9');
+    const pre = await readBack(r.device, r.hybrid.hdrTexture, 'rgba16float');
+    const postTex = r.hybrid.hdrPostTexture ? await readBack(r.device, r.hybrid.hdrPostTexture, 'rgba16float') : null;
+    const aoTex = r.hybrid.aoTexture ? await readBack(r.device, r.hybrid.aoTexture, 'rgba16float') : null;
+    r.dispose();
+    canvas.remove();
+    return { pre, postTex, aoTex };
+  };
+  const off = await build(false);
+  // 停用 SSAO 時 AO／合成目錄不被寫入（可能未配置，或配置但保持全 0）
+  for (const [label, arr] of [['post', off.postTex], ['ao', off.aoTex]]) {
+    if (arr) { for (let i = 0; i < arr.length; i++) assert(arr[i] === 0, `ssao disabled → ${label} target untouched (idx ${i})`); }
+  }
+  const on = await build(undefined);
+  checkFinite(on.postTex, 'hdrPost');
+  checkFinite(on.aoTex, 'aoTex');
+  checkFinite(on.pre, 'hdrPre');
+  let occluded = 0, skyAo = 0, minAo = 1;
+  for (let i = 0; i < W * H; i++) {
+    const a = on.aoTex[i * 4];
+    if (a < 0.95) occluded++;
+    if (a > 0.999) skyAo++;
+    if (a < minAo) minAo = a;
+  }
+  assert(occluded > 10, `expected some occluded pixels (${occluded}), minAO=${fmt(minAo)}`);
+  assert(skyAo > 20, `sky pixels should have AO=1 (${skyAo})`);
+  let darker = 0, brighter = 0;
+  for (let i = 0; i < W * H; i++) {
+    const a = on.pre[i * 4] + on.pre[i * 4 + 1] + on.pre[i * 4 + 2];
+    const b = on.postTex[i * 4] + on.postTex[i * 4 + 1] + on.postTex[i * 4 + 2];
+    if (b < a - 1e-4) darker++;
+    if (b > a + 1e-4) brighter++;
+  }
+  assert(darker > 10, `composite should darken occluded pixels (${darker})`);
+  assert(brighter === 0, `composite should not brighten any pixel (${brighter})`);
+});
+
+// ============ T10：Opacity（PT 隨機覆蓋 + Hybrid 預乘混合） ============
+
+await runTest('Opacity：PT 隨機覆蓋收斂至 0.5、Hybrid 預乘透明混合 0.5', async () => {
+  const buildScene = () => {
+    const scene = new Scene();
+    const backdrop = makeMesh(createPlane({ width: 6, depth: 6 }),
+      new Material({ baseColor: [0, 0, 0], emissiveColor: 0xffffff, emissiveStrength: 1.0, roughness: 1.0, metallic: 0, castShadow: false }),
+      [0, 0, -1], [Math.PI / 2, 0, 0]);
+    scene.add(backdrop);
+    const veil = makeMesh(createPlane({ width: 1.8, depth: 1.8 }),
+      new Material({ baseColor: [0, 0, 0], opacity: 0.5, roughness: 1.0, metallic: 0, castShadow: false }),
+      [0, 0, 0], [Math.PI / 2, 0, 0]);
+    scene.add(veil);
+    const cam = makeCamera([0, 0, 2.2], [0, 0, 0], 40);
+    scene.add(cam);
+    return { scene, cam };
+  };
+  {
+    const { scene, cam } = buildScene();
+    const canvas = makeCanvas();
+    const r = new PrismRT({ canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 4, emissiveSampling: false, bloom: false });
+    await r.init();
+    for (let i = 0; i < 64; i++) r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, 'T10 PT');
+    const key = (r._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+    const a = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+    checkFinite(a, 'opacity accum');
+    const corner = regionMean(a, 0, 0, 4, 4);
+    const ctr = regionMean(a, W / 2 - 6, H / 2 - 6, W / 2 + 6, H / 2 + 6);
+    assertClose(corner[0], 1.0, 0.03, 'backdrop corner');
+    assert(ctr[0] > 0.42 && ctr[0] < 0.58, `PT opacity 0.5 coverage mean ≈0.5, got ${fmt(ctr[0])}`);
+    assert(Math.abs(ctr[1] - ctr[0]) < 0.06 && Math.abs(ctr[2] - ctr[0]) < 0.06, `neutral channels ${ctr.map(fmt).join(',')}`);
+    r.dispose();
+    canvas.remove();
+  }
+  {
+    const { scene, cam } = buildScene();
+    const canvas = makeCanvas();
+    const r = new PrismRT({ canvas, scene, camera: cam, mode: 'hybrid', sky: false, msaa: 4, ssao: false, bloom: false });
+    await r.init();
+    r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, 'T10 Hybrid');
+    const hdr = await readBack(r.device, r.hybrid.hdrTexture, 'rgba16float');
+    checkFinite(hdr, 'opacity hybrid');
+    const corner = regionMean(hdr, 0, 0, 4, 4);
+    const ctr = regionMean(hdr, W / 2 - 6, H / 2 - 6, W / 2 + 6, H / 2 + 6);
+    assertClose(corner[0], 1.0, 0.05, 'hybrid backdrop corner');
+    assert(ctr[0] > 0.42 && ctr[0] < 0.58, `Hybrid opacity 0.5 premultiplied mix ≈0.5, got ${fmt(ctr[0])}`);
+    r.dispose();
+    canvas.remove();
+  }
+});
+
+// ============ T11：Bloom 亮部擷取與模糊 ============
+
+await runTest('Bloom：亮部擷取 + 高斯模糊（bloomA 非零且擴散）、可停用、數值有限', async () => {
+  const run = async (bloomOpt) => {
+    const scene = new Scene();
+    const panel = makeMesh(createPlane({ width: 0.6, depth: 0.6 }),
+      new Material({ baseColor: [0, 0, 0], emissiveColor: 0xffffff, emissiveStrength: 8.0, roughness: 1.0, metallic: 0, castShadow: false }),
+      [0, 0, 0], [Math.PI / 2, 0, 0]);
+    scene.add(panel);
+    const cam = makeCamera([0, 0, 2.0], [0, 0, 0], 40);
+    scene.add(cam);
+    const canvas = makeCanvas();
+    const r = new PrismRT({ canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 1, emissiveSampling: false, bloom: bloomOpt });
+    await r.init();
+    r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, 'T11');
+    let data = null, dims = null;
+    if (r.blitter.bloomA) {
+      dims = [r.blitter.bloomA.width, r.blitter.bloomA.height];
+      data = await readBack(r.device, r.blitter.bloomA.texture, 'rgba16float', dims[0], dims[1]);
+      checkFinite(data, 'bloomA');
+    }
+    r.dispose();
+    canvas.remove();
+    return { data, dims, has: !!data };
+  };
+  const off = await run(false);
+  assert(!off.has, 'bloom disabled → no bloom textures');
+  const on = await run(undefined);
+  assert(on.has && on.dims[0] === W / 2 && on.dims[1] === H / 2, `bloom dims ${on.dims}`);
+  const [bw, bh] = on.dims;
+  let mx = 0, outside = 0;
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const v = on.data[(y * bw + x) * 4];
+      if (v > mx) mx = v;
+      if ((Math.abs(x - bw / 2) > 4 || Math.abs(y - bh / 2) > 4) && v > 1e-4) outside++;
+    }
+  }
+  assert(mx > 1.0, `bloom should capture bright emissive (max ${fmt(mx)})`);
+  assert(outside > 20, `bloom should spread via Gaussian blur (outside bright core: ${outside})`);
 });
 
 // ============ T7：Lifecycle（device lost / dispose 後 throw） ============

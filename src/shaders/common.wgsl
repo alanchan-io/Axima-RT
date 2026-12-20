@@ -127,7 +127,14 @@ struct DenoiseParams {     // 64 bytes
 
 struct BlitParams {        // 64 bytes
   resolution: vec4f,       // 0  srcW, srcH, dstW, dstH
-  output: vec4f,           // 16 exposure, tonemapMode, pad, pad
+  output: vec4f,           // 16 exposure, tonemapMode, bloomStrength (0 = off), pad
+  reserved0: vec4f,        // 32
+  reserved1: vec4f,        // 48
+};
+
+struct BloomParams {       // 64 bytes
+  res: vec4f,              // 0  srcW, srcH, dstW, dstH
+  params: vec4f,           // 16 mode (0 extract, 1 H blur, 2 V blur), threshold, spread, pad
   reserved0: vec4f,        // 32
   reserved1: vec4f,        // 48
 };

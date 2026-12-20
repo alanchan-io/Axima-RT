@@ -353,7 +353,7 @@ export class HybridPass {
       label: 'PrismRT:aoTarget',
       size: [width, height],
       format: HDR_FORMAT,
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
     });
     this.aoView = this.aoTexture.createView();
     if (msaa > 1) {
@@ -460,7 +460,7 @@ export class HybridPass {
       spotFar += 0.05;
       if (node.range > 0) spotFar = Math.min(spotFar, node.range);
       spotFar = Math.max(spotFar, 0.2);
-      const spotNear = Math.max(0.02, spotFar * 0.002);
+      const spotNear = Math.max(0.04, spotFar * 0.02);
       const proj = new Mat4().perspective(2 * degToRad(node.angle), 1, spotNear, spotFar);
       const view = new Mat4().lookAt(pos, target, new Vec3(0, 1, 0));
       const vp = new Mat4().multiplyMatrices(proj, view);

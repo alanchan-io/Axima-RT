@@ -175,7 +175,13 @@ fn traceClosest(origin: vec3f, dir: vec3f, tMin: f32, tMax: f32, skipInstance: u
           dot(inst.w2l2.xyz, dir)
         );
         if ((flags & 1u) != 0u) {
-          roL = roL - windOffset(inst.instMeta.w, time);
+          // 世界空間風位移換回 local：roL − W⁻¹·dW（w2l0..2 為 W⁻¹ 的列）
+          let dW = windOffset(inst.instMeta.w, time);
+          roL = roL - vec3f(
+            dot(inst.w2l0.xyz, dW),
+            dot(inst.w2l1.xyz, dW),
+            dot(inst.w2l2.xyz, dW)
+          );
         }
         let invDL = makeInvDir(rdL);
         let bh = traceBlas(inst.instMeta.y, roL, rdL, invDL, tMin, best.t);
@@ -221,7 +227,8 @@ fn traceShadow(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {
       if (op >= 0.999) {
         return vec3f(0.0);
       }
-      trans = trans * op;
+      // 隨機覆蓋語意：未被不透明層覆蓋的比例 (1 − opacity) 讓光穿透
+      trans = trans * (1.0 - op);
       if (maxComponent3(trans) < 0.01) {
         return trans;
       }
@@ -236,7 +243,8 @@ fn traceShadow(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {
     let sigma = absorptionSigma(mat.attenuationColor.rgb, mat.attenuationColor.w);
     let absorb = mix(vec3f(1.0), exp(-sigma * thick), tr);
     let thinTint = mix(vec3f(1.0), mat.translucency.rgb * mix(vec3f(1.0), mat.baseColor.rgb, 0.5) * 1.4, thin);
-    trans = trans * vec3f(1.0 - block) * absorb * thinTint * op;
+    let glassT = vec3f(1.0 - block) * absorb * thinTint;
+    trans = trans * mix(vec3f(1.0), glassT, op);
     if (maxComponent3(trans) < 0.01) {
       return trans;
     }

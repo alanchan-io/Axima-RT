@@ -43,7 +43,7 @@ src/renderer/renderer.js       PrismRT 主類別（device、swapchain、場景�
 src/renderer/shader_loader.js  WGSL 匯入解析、拼接、自訂程序化片段注入
 src/renderer/path_tracer.js    PT compute、累積 ping-pong、降噪鏈、BlitPass
 src/renderer/realtime_hybrid.js 陰影貼圖、HDR 前向光柵管線、透明混合
-src/shaders/common.wgsl / procedural.wgsl / bsdf.wgsl / bvh.wgsl / pathtrace.wgsl / denoise_atrous.wgsl / blit.wgsl / hybrid.wgsl
+src/shaders/common.wgsl / procedural.wgsl / bsdf.wgsl / bvh.wgsl / pathtrace.wgsl / denoise_atrous.wgsl / blit.wgsl / bloom.wgsl / hybrid.wgsl / hybrid_ao.wgsl / hybrid_composite.wgsl
 examples/minimal.html / showcase_macro.html / interior_skylight.html
 tests/verify_core.mjs     Node CPU 契約測試
 tests/verify_gpu.html     瀏覽器 GPU 契約測試（編譯全部 WGSL、小圖回讀、數值斷言）
@@ -189,7 +189,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | offset | 欄位 |
 |---|---|
 | 0 | resolution (vec4f)：srcW, srcH, dstW, dstH |
-| 16 | output (vec4f)：exposure(線性倍率，已含 EV), tonemapMode(0=AgX, 1=Khronos Neutral), pad, pad |
+| 16 | output (vec4f)：exposure(線性倍率，已含 EV), tonemapMode(0=AgX, 1=Khronos Neutral), bloomStrength(0=停用), pad |
 | 32 | reserved (0,0,0,0) |
 | 48 | reserved (0,0,0,0) |
 
@@ -205,9 +205,20 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 `SpotShadowUBO { m0, m1, m2, m3: mat4x4f }`（256 bytes，矩陣依 `Light.color.w` = shadowLayer 0..3 索引；每矩陣為 spot 光源的 `projection(2·angle, aspect=1, near, far) × lookAt(lightPos, lightPos + dir)`，WebGPU clip z ∈ [0,1]；shader 以 helper `select` 依層索引取用）。
 `SpotLayerUBO { layer: vec4u }`（16 bytes，x = 當前陰影 pass 層索引；每個 spot 陰影 pass 綁定對應的 16-byte uniform 緩衝，`vsSpotShadow` 以 `spotLayer.layer.x` 選矩陣）。
 
+### 4.14 BloomParams（uniform，64 bytes）
+| offset | 欄位 | 說明 |
+|---|---|---|
+| 0 | res (vec4f)：srcW, srcH, dstW, dstH | 來源與目標解析度 |
+| 16 | params (vec4f)：mode, threshold, spread, pad | mode：0=extract+下採樣（亮部擷取）、1=水平 blur、2=垂直 blur；threshold 為 HDR 亮度門檻；spread 為 blur 取樣步距倍率 |
+| 32 | reserved (0,0,0,0) | |
+| 48 | reserved (0,0,0,0) | |
+
+### 4.15 BloomParams 結構（`common.wgsl`）
+`struct BloomParams { res: vec4f, params: vec4f, reserved0: vec4f, reserved1: vec4f };`（64 bytes）。
+
 ## 5. WGSL 組裝、Binding 與全域符號契約
 
-- WGSL 無 include：`shader_loader.js` 以固定順序**拼接**：`common.wgsl` →（自訂程序化片段注入處）→ `procedural.wgsl` → `bsdf.wgsl` →（PT 才加）`bvh.wgsl` → entry 檔（`pathtrace.wgsl` / `hybrid.wgsl`）。`denoise_atrous.wgsl`、`blit.wgsl`、`hybrid_ao.wgsl`、`hybrid_composite.wgsl` 只拼接 `common.wgsl` + entry。`common.wgsl` 內不得引用 `camera`／`params` 等 entry 全域（`skyRadiance` 位於 `bsdf.wgsl`、`cameraRay` 位於 `pathtrace.wgsl`）。
+- WGSL 無 include：`shader_loader.js` 以固定順序**拼接**：`common.wgsl` →（自訂程序化片段注入處）→ `procedural.wgsl` → `bsdf.wgsl` →（PT 才加）`bvh.wgsl` → entry 檔（`pathtrace.wgsl` / `hybrid.wgsl`）。`denoise_atrous.wgsl`、`blit.wgsl`、`bloom.wgsl`、`hybrid_ao.wgsl`、`hybrid_composite.wgsl` 只拼接 `common.wgsl` + entry。`common.wgsl` 內不得引用 `camera`／`params` 等 entry 全域（`skyRadiance` 位於 `bsdf.wgsl`、`cameraRay` 位於 `pathtrace.wgsl`）。
 - WGSL 模組層級宣告順序無關；共用函式（`common/procedural/bsdf.wgsl`）只能引用下列**同名全域**（由各 entry 檔以各自的 binding 編號宣告）：
   `camera: CameraUBO`、`params: FrameParams`、`materials: array<Material>`、`lights: array<Light>`、`atlasAlbedo/atlasNormal/atlasOrm: texture_2d<f32>`、`noiseTex: texture_3d<f32>`、`noiseSampler: sampler`。
 - 僅 `bvh.wgsl` 可引用：`vertices: array<Vertex>`、`triIndices: array<u32>`、`blasNodes: array<BVHNode>`、`tlasNodes: array<BVHNode>`、`instances: array<Instance>`、`emissiveTris: array<EmissiveTri>`。
@@ -236,7 +247,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | 17 | `var gbufNormalDepth: texture_storage_2d<rgba32float, write>` |
 | 18 | `var gbufAlbedo: texture_storage_2d<rgba32float, write>` |
 
-G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深度)`（線性深度 = 命中距離 × dot(rayDir, camForward)，天空 = 1e6；N 為降噪導引法線 `Surface.guideN`：geomN 經 normal map 後、未套 microBump／水面波紋，且面向相機側，避免高頻微凹凸阻斷 À-Trous 邊緣停止權重）；`gbufAlbedo = (最終 albedo.rgb, roughness)`（天空時 albedo = 天空輻射色、roughness = 1）。
+G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深度)`（線性深度 = 命中距離 × dot(rayDir, camForward)，天空 = 1e6；N 為降噪導引法線 `Surface.guideN`：geomN 經 normal map 後、未套 microBump／水面波紋，且面向相機側，避免高頻微凹凸阻斷 À-Trous 邊緣停止權重）；`gbufAlbedo = (最終 albedo.rgb, roughness)`（天空時 albedo = 天空輻射色、roughness = 1）。G-Buffer 為唯寫 storage texture，每個樣本直接覆寫（最新樣本值）；天空/未命中像素深度為 1e6、albedo 為天空色、roughness 為 1。
 
 ### 5.2 hybrid.wgsl（entry：`vsShadow`、`vsSpotShadow`、`vsDepth`、`vsMain`、`fsMain`、`vsSky`、`fsSky`；`vsSky/fsSky` 為不寫深度的全螢幕天空背景，於主 pass 最先繪製）
 | binding | 宣告 |
@@ -281,8 +292,9 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 |---|---|
 | 0 | `var<uniform> bp: BlitParams` |
 | 1 | `var srcTex: texture_2d<f32>` |
+| 2 | `var bloomTex: texture_2d<f32>`（bloom 結果；未啟用時綁定 src 本身且 `bp.output.z = 0`） |
 
-手動雙線性 `textureLoad` 縮放（支援 resolutionScale），AgX / Khronos Neutral 色調映射後手動 sRGB 編碼（canvas 格式通常為非 sRGB 的 bgra8unorm）。
+手動雙線性 `textureLoad` 縮放（支援 resolutionScale），AgX / Khronos Neutral 色調映射後手動 sRGB 編碼（canvas 格式通常為非 sRGB 的 bgra8unorm）。合成：`color = (bilinear(src) + bilinear(bloomTex) · max(bp.output.z, 0)) · exposure`（bloom 取樣同樣以 texel 為單位手動雙線性，bloomTex 解析度可小於 src）。
 
 ### 5.5 WGSL 技術規則
 - 有界迴圈（FBM octave ≤ 8、BVH stack `array<u32, 64>`、lights ≤ 64、自訂程序化固定運算量）；禁止遞迴（WGSL 也不支援）。
@@ -308,6 +320,17 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 | 2 | `var<uniform> compParams: SSAOParams`（使用 `res` 與 `params.w` = intensity） |
 
 `fsComposite = vec4(rgb(colorIn) · mix(1.0, ao, intensity), alpha(colorIn))`，輸出至第二張 HDR 紋理後交由 `blit.wgsl`。
+
+### 5.8 bloom.wgsl（compute 8×8×1，entry `main`；與 `common.wgsl` 拼接；BlitPass 於每次最終 blit 前編碼，PT 與 hybrid 共用）
+| binding | 宣告 |
+|---|---|
+| 0 | `var<uniform> bp: BloomParams` |
+| 1 | `var srcTex: texture_2d<f32>`（layout `unfilterable-float`，一律 `textureLoad`） |
+| 2 | `var dstOut: texture_storage_2d<rgba16float, write>` |
+
+- mode 0（extract+下採樣）：每個 dst texel 對應 src 的 2×2 區塊取 4 點平均；亮度 `b = max(r,g,b)`；soft-knee 門檻（knee = 0.5）：`soft = clamp(b - threshold + knee, 0, 2·knee)`、`contrib = max(soft²/(4·knee), b - threshold) / max(b, 1e-4)`（>0 時乘以原色），輸出至半解析度 bloom 紋理（`max(1, floor(src/2))`）。
+- mode 1/2：可分離 9-tap Gaussian（Pascal 權重 `[1,8,28,56,70,56,28,8,1]/256`、步距 = `spread` texel，邊界 clamp），水平／垂直各一次；BlitPass 以 spread = 1, 2, 3 執行三輪（ping-pong A/B），最終結果寫入 A。
+- BlitPass 將最終 bloom 紋理（binding 2）與 `bp.output.z = strength` 交給 `blit.wgsl` 合成；`bloom` 關閉時不編碼 bloom pass，binding 2 綁定 src 本身且 strength = 0。
 
 ## 6. TextureAtlas 規則
 
@@ -464,10 +487,11 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 - `parseGLB(arrayBuffer, {decodeImage?} = {}) -> Promise<{root, atlases:{albedo, normal, orm}|null, materials, warnings}>`、`loadGLB(url, opts?) -> Promise<Group>`（回傳 root；`root.userData.prismAtlases = atlases`、`.warnings`、`.materials`）。支援 glTF 2.0 二進位（JSON + BIN chunk）、bufferView 內嵌影像（PNG/JPEG/WebP）與 `data:` URI；`decodeImage(bytes, mimeType) -> Promise<{width,height,data:Uint8Array RGBA}>` 預設用 `createImageBitmap` + OffscreenCanvas 2D（必須以 `typeof createImageBitmap !== 'undefined'` 防護，Node 呼叫時若無 decoder 且含影像 → 記 warning 並跳過貼圖）；pbrMetallicRoughness（baseColor/metallic/roughness/emissive/normal/occlusion、alphaMode、doubleSided、KHR_materials_emissive_strength 可選）；節點 TRS/matrix 階層；TRIANGLES primitives 合併成每 primitive 一個 `Mesh`（同材質共用 `Material`）；法線/切線缺失時自動補齊。不支援：Draco/KTX2/meshopt、動畫、蒙皮、morph target、非 TRIANGLES 模式 → 記入 `warnings`（關鍵不支援如 Draco primitive 跳過並 warning，不可崩潰）。Atlas 以 `TextureAtlas`（albedo 含 baseColor+emissive、normal、orm=R AO/G rough/B metal）打包，UV 以 pixel rect 轉正規化 `[u0,v0,u1,v1]`（v 向下）。
 
 ### renderer
-`class PrismRT { constructor({canvas, scene, camera?, mode='pathtrace', exposure=1, tonemap='agx', maxBounces=5, sky:{...}|false, denoise:{...}|false, fog:{...}|false, ssao:{...}|false, resolutionScale=1, wind:{enabled,strength,speed,turbulence}, water:{scale,strength}, shadowMapSize=2048, spotShadowMapSize=1024, atlasMaxSize=4096, msaa=4, onStats?, onLost?}); await init(); start(); stop(); renderFrame(); setMode(mode); setScene(scene); setCamera(camera); setAtlases({albedo,normal,orm}); markDirty(); resetAccumulation(); resize(w,h); addPassHook(stage,fn); removePassHook(stage,fn); dispose(); get stats(); onUpdate: (dt,time)=>void; time:number; }`
+`class PrismRT { constructor({canvas, scene, camera?, mode='pathtrace', exposure=1, tonemap='agx', maxBounces=5, sky:{...}|false, denoise:{...}|false, fog:{...}|false, ssao:{...}|false, bloom:{...}|false, resolutionScale=1, wind:{enabled,strength,speed,turbulence}, water:{scale,strength}, shadowMapSize=2048, spotShadowMapSize=1024, atlasMaxSize=4096, msaa=4, onStats?, onLost?}); await init(); start(); stop(); renderFrame(); setMode(mode); setScene(scene); setCamera(camera); setAtlases({albedo,normal,orm}); markDirty(); resetAccumulation(); resize(w,h); addPassHook(stage,fn); removePassHook(stage,fn); dispose(); get stats(); onUpdate: (dt,time)=>void; time:number; }`
 - 每幀：`onUpdate` → 自動 resize（canvas.clientWidth×DPR，上限 2）→ 偵測相機矩陣/曝光/燈光/設定變更 → PT 重置累積或 hybrid 重畫陰影（燈光/場景變更才重畫）→ 編碼 pass → submit。
 - `denoise` 預設 `{ enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 }`：`blendSamples = 0` 永遠套用降噪；`> 0` 時 `frame.denoiseMix = clamp(sampleIdx / blendSamples, 0, 1)` 隨樣本數淡回原始累積（`denoiseMix ≥ 1` 時略過降噪 pass）。
 - `ssao` 預設 `{ enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 }`（`false` 停用）；僅 hybrid 使用。
+- `bloom` 預設 `{ enabled: true, threshold: 1.1, strength: 0.07 }`（`false` 停用）；套用於 PT 與 hybrid 的最終 blit（見 §5.8）。驗證：threshold 有限 ≥ 0、strength 有限 ≥ 0，否則 throw。
 - `fog` 預設 `false`；啟用時 `{ enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1,1,1] }`（見 §7 介質霧）。
 - 光照順序：`sunLight` = 首個 `type === 'directional'` 且 `castShadow !== false` 的光；`_packLightData` 將其排為 `lights[0]`，其餘保持原順序；渲染器 `stats` 增加 `spotShadowCount`。
 - `device.lost`：停止迴圈、標記 `renderer.lost = true`、呼叫 `onLost(info)`、之後 `renderFrame` 直接 throw。

@@ -197,7 +197,13 @@ fn buildSurface(inp: SurfaceInput) -> Surface {
   s.subsurfaceColor = mat.subsurfaceColor.rgb;
   s.translucency = clamp(mat.weather2.w, 0.0, 1.0);
   s.translucencyColor = mat.translucency.rgb;
-  s.emissive = mat.emissive.rgb * mat.emissive.w;
+  var emissive = mat.emissive.rgb * mat.emissive.w;
+  if ((texFlags & 8u) != 0u) {
+    // emissive 貼圖以 sRGB 打包在 albedo atlas（bit3 存在、bit7 tile）
+    let e = srgbToLinear(atlasSample(atlasAlbedo, mat.emissiveRect, uv, (texFlags & 128u) != 0u).rgb);
+    emissive = emissive * max(e, vec3f(0.0));
+  }
+  s.emissive = emissive;
   s.ao = clamp(ao, 0.0, 1.0);
   s.materialId = inp.matIndex;
   s.seed = seed;
@@ -519,7 +525,8 @@ fn sampleDielectric(s: Surface, entering: bool, iorEff: f32, rng: ptr<function, 
   let r = rngFloat(rng);
   if (r < F) {
     let d = normalize(reflect(-wo, h));
-    return GlassSample(d, vec3f(F), false, false);
+    // 分支機率已等於 Fresnel 反射率 F → 權重為 1（否則期望值變成 F²）
+    return GlassSample(d, vec3f(1.0), false, false);
   }
   let eta = etaI / etaT;
   let k = 1.0 - eta * eta * (1.0 - cosI * cosI);
@@ -529,7 +536,7 @@ fn sampleDielectric(s: Surface, entering: bool, iorEff: f32, rng: ptr<function, 
   }
   let I = -wo;
   let d = normalize(eta * I + (eta * cosI - sqrt(k)) * h);
-  return GlassSample(d, vec3f(1.0 - F), true, false);
+  return GlassSample(d, vec3f(1.0), true, false);
 }
 
 // Beer-Lambert 介質吸收係數 σ = -ln(attenuationColor) / attenuationDistance

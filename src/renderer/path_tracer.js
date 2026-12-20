@@ -16,19 +16,30 @@ export class BlitPass {
     this.paramsBuffer = null;
     this._bindGroups = new Map(); // key -> GPUBindGroup
     this._paramsScratch = new ArrayBuffer(64);
+    this.bloomModule = null;
+    this.bloomPipeline = null;
+    this.bloomLayout = null;
+    this.bloomBuffers = [];
+    this.bloomA = null;
+    this.bloomB = null;
+    this._bloomBlurGroups = [];
+    this._bloomExtractGroups = new Map();
+    this._bloomScratch = new Float32Array(16);
   }
 
   async init() {
     const r = this.r;
     const device = r.device;
-    const code = await loadShader('blit');
+    const [code, bloomCode] = await Promise.all([loadShader('blit'), loadShader('bloom')]);
     this.module = await r._createModule('blit', code);
+    this.bloomModule = await r._createModule('bloom', bloomCode);
 
     const makeLayout = (sampleType) => device.createBindGroupLayout({
       label: `PrismRT:blitLayout:${sampleType}`,
       entries: [
         { binding: 0, visibility: fragVisibility(), buffer: { type: 'uniform' } },
         { binding: 1, visibility: fragVisibility(), texture: { sampleType, viewDimension: '2d' } },
+        { binding: 2, visibility: fragVisibility(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       ],
     });
     this.layouts.unfilterable = makeLayout('unfilterable-float');
@@ -45,29 +56,102 @@ export class BlitPass {
         primitive: { topology: 'triangle-list' },
       });
     }
+
+    this.bloomLayout = device.createBindGroupLayout({
+      label: 'PrismRT:bloomLayout',
+      entries: [
+        { binding: 0, visibility: computeVisibility(), buffer: { type: 'uniform' } },
+        { binding: 1, visibility: computeVisibility(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        { binding: 2, visibility: computeVisibility(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+      ],
+    });
+    this.bloomPipeline = device.createComputePipeline({
+      label: 'PrismRT:bloomPipeline',
+      layout: device.createPipelineLayout({ label: 'PrismRT:bloomPipelineLayout', bindGroupLayouts: [this.bloomLayout] }),
+      compute: { module: this.bloomModule, entryPoint: 'main' },
+    });
+    for (let i = 0; i < 7; i++) {
+      this.bloomBuffers.push(device.createBuffer({ label: `PrismRT:bloomParams${i}`, size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
+    }
   }
 
   clearCache() {
     this._bindGroups.clear();
+    this._bloomExtractGroups.clear();
   }
 
-  _getBindGroup(view, variant) {
+  _getBindGroup(view, variant, bloomView = view) {
     let m = this._bindGroups.get(view);
     if (!m) {
       m = {};
       this._bindGroups.set(view, m);
     }
-    if (!m[variant]) {
-      m[variant] = this.r.device.createBindGroup({
-        label: `PrismRT:blitBindGroup:${variant}`,
-        layout: this.layouts[variant],
-        entries: [
-          { binding: 0, resource: { buffer: this.paramsBuffer } },
-          { binding: 1, resource: view },
-        ],
+    const entry = m[variant];
+    if (entry && entry.bloomView === bloomView) return entry.bg;
+    const bg = this.r.device.createBindGroup({
+      label: `PrismRT:blitBindGroup:${variant}`,
+      layout: this.layouts[variant],
+      entries: [
+        { binding: 0, resource: { buffer: this.paramsBuffer } },
+        { binding: 1, resource: view },
+        { binding: 2, resource: bloomView },
+      ],
+    });
+    m[variant] = { bg, bloomView };
+    return bg;
+  }
+
+  _destroyBloomTextures() {
+    if (this.bloomA) this.bloomA.texture.destroy();
+    if (this.bloomB) this.bloomB.texture.destroy();
+    this.bloomA = null;
+    this.bloomB = null;
+    this._bloomBlurGroups = [];
+    this._bloomExtractGroups.clear();
+    this._bindGroups.clear();
+  }
+
+  _ensureBloomTextures(srcWidth, srcHeight) {
+    const device = this.r.device;
+    const bw = Math.max(1, Math.floor(srcWidth / 2));
+    const bh = Math.max(1, Math.floor(srcHeight / 2));
+    if (this.bloomA && this.bloomA.width === bw && this.bloomA.height === bh) return;
+    this._destroyBloomTextures();
+    const make = (label) => {
+      const texture = device.createTexture({
+        label,
+        size: [bw, bh, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+      });
+      return { texture, view: texture.createView(), width: bw, height: bh };
+    };
+    this.bloomA = make('PrismRT:bloomA');
+    this.bloomB = make('PrismRT:bloomB');
+    const mk = (label, srcView, dstView, bufferIndex) => device.createBindGroup({
+      label,
+      layout: this.bloomLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.bloomBuffers[bufferIndex] } },
+        { binding: 1, resource: srcView },
+        { binding: 2, resource: dstView },
+      ],
+    });
+    this._bloomBlurGroups = [];
+    for (let i = 0; i < 3; i++) {
+      this._bloomBlurGroups.push({
+        h: mk(`PrismRT:bloomBlurH${i}`, this.bloomA.view, this.bloomB.view, 1 + i * 2),
+        v: mk(`PrismRT:bloomBlurV${i}`, this.bloomB.view, this.bloomA.view, 2 + i * 2),
       });
     }
-    return m[variant];
+  }
+
+  _writeBloomParams(index, srcW, srcH, dstW, dstH, mode, threshold, spread) {
+    const f = this._bloomScratch;
+    f[0] = srcW; f[1] = srcH; f[2] = dstW; f[3] = dstH;
+    f[4] = mode; f[5] = threshold; f[6] = spread; f[7] = 0;
+    for (let i = 8; i < 16; i++) f[i] = 0;
+    this.r.device.queue.writeBuffer(this.bloomBuffers[index], 0, this._bloomScratch);
   }
 
   /**
@@ -76,20 +160,60 @@ export class BlitPass {
    */
   encode(encoder, srcView, { variant = 'unfilterable', exposure = 1, tonemapMode = 0, srcWidth, srcHeight, dstView = null }) {
     const r = this.r;
+    const bloomOpt = r.options ? r.options.bloom : null;
+    const bloomOn = !!bloomOpt && bloomOpt.enabled !== false && bloomOpt.strength > 0 && srcWidth > 0 && srcHeight > 0;
+    let bloomView = srcView;
+    let bloomStrength = 0;
+    if (bloomOn) {
+      this._ensureBloomTextures(srcWidth, srcHeight);
+      const bw = this.bloomA.width, bh = this.bloomA.height;
+      this._writeBloomParams(0, srcWidth, srcHeight, bw, bh, 0, bloomOpt.threshold, 1);
+      let bg = this._bloomExtractGroups.get(srcView);
+      if (!bg) {
+        bg = r.device.createBindGroup({
+          label: 'PrismRT:bloomExtract',
+          layout: this.bloomLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.bloomBuffers[0] } },
+            { binding: 1, resource: srcView },
+            { binding: 2, resource: this.bloomA.view },
+          ],
+        });
+        this._bloomExtractGroups.set(srcView, bg);
+      }
+      const spreads = [1, 2, 3];
+      for (let i = 0; i < 3; i++) {
+        this._writeBloomParams(1 + i * 2, bw, bh, bw, bh, 1, 0, spreads[i]);
+        this._writeBloomParams(2 + i * 2, bw, bh, bw, bh, 2, 0, spreads[i]);
+      }
+      const cp = encoder.beginComputePass({ label: 'PrismRT:bloom' });
+      cp.setPipeline(this.bloomPipeline);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(Math.ceil(bw / 8), Math.ceil(bh / 8), 1);
+      for (let i = 0; i < 3; i++) {
+        cp.setBindGroup(0, this._bloomBlurGroups[i].h);
+        cp.dispatchWorkgroups(Math.ceil(bw / 8), Math.ceil(bh / 8), 1);
+        cp.setBindGroup(0, this._bloomBlurGroups[i].v);
+        cp.dispatchWorkgroups(Math.ceil(bw / 8), Math.ceil(bh / 8), 1);
+      }
+      cp.end();
+      bloomView = this.bloomA.view;
+      bloomStrength = bloomOpt.strength;
+    }
     const canvasTex = r.context.getCurrentTexture();
     const target = dstView ?? canvasTex.createView();
     const dstW = canvasTex.width;
     const dstH = canvasTex.height;
     const f32 = new Float32Array(this._paramsScratch);
     f32[0] = srcWidth; f32[1] = srcHeight; f32[2] = dstW; f32[3] = dstH;
-    f32[4] = exposure; f32[5] = tonemapMode; f32[6] = 0; f32[7] = 0;
+    f32[4] = exposure; f32[5] = tonemapMode; f32[6] = bloomStrength; f32[7] = 0;
     r.device.queue.writeBuffer(this.paramsBuffer, 0, this._paramsScratch);
     const pass = encoder.beginRenderPass({
       label: 'PrismRT:blit',
       colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
     });
     pass.setPipeline(this.pipelines[variant]);
-    pass.setBindGroup(0, this._getBindGroup(srcView, variant));
+    pass.setBindGroup(0, this._getBindGroup(srcView, variant, bloomView));
     pass.draw(3, 1, 0, 0);
     pass.end();
   }
@@ -97,7 +221,9 @@ export class BlitPass {
   destroy() {
     if (this.paramsBuffer) this.paramsBuffer.destroy();
     this.paramsBuffer = null;
-    this._bindGroups.clear();
+    for (const b of this.bloomBuffers) b.destroy();
+    this.bloomBuffers = [];
+    this._destroyBloomTextures();
   }
 }
 

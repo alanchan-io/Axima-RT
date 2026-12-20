@@ -69,7 +69,10 @@ export class Object3D {
 
   updateMatrixWorld(parentWorld = null) {
     this.updateMatrix();
-    if (parentWorld) this.matrixWorld.multiplyMatrices(parentWorld, this.matrix);
+    // 允許布林 force 參數（與 three.js 相容）；非矩陣參數一律忽略，預設沿用 parent.matrixWorld
+    let pw = parentWorld && typeof parentWorld === 'object' && parentWorld.elements ? parentWorld : null;
+    if (!pw && this.parent && this.parent.matrixWorld) pw = this.parent.matrixWorld;
+    if (pw) this.matrixWorld.multiplyMatrices(pw, this.matrix);
     else this.matrixWorld.copy(this.matrix);
     for (const c of this.children) c.updateMatrixWorld(this.matrixWorld);
     return this;
@@ -242,7 +245,9 @@ export class InstancedMesh extends Object3D {
   computeBounds() {
     const geoBounds = this.geometry.computeBounds ? this.geometry.computeBounds() : this.geometry.bounds;
     if (!geoBounds) throw new Error('PrismRT: InstancedMesh.computeBounds geometry has no bounds');
-    this.updateMatrixWorld();
+    let root = this;
+    while (root.parent) root = root.parent;
+    root.updateMatrixWorld();
     const out = new AABB();
     const m = new Mat4();
     const local = new AABB();
@@ -267,16 +272,32 @@ export const LIGHT_TYPES = Object.freeze({ directional: 0, point: 1, spot: 2 });
 export class Light extends Object3D {
   constructor(type = 'point', params = {}) {
     super();
-    if (!(type in LIGHT_TYPES)) throw new Error(`PrismRT: unknown light type "${type}"`);
+    if (!Object.prototype.hasOwnProperty.call(LIGHT_TYPES, type)) throw new Error(`PrismRT: unknown light type "${type}"`);
     this.type = type;
     this.name = params.name ?? type;
-    this.color = new Vec3(...colorFromHex(params.color ?? 0xffffff));
+    const colorParam = params.color ?? 0xffffff;
+    if (Array.isArray(colorParam) || ArrayBuffer.isView(colorParam)) {
+      if (colorParam.length < 3 || !Number.isFinite(colorParam[0]) || !Number.isFinite(colorParam[1]) || !Number.isFinite(colorParam[2]) || colorParam[0] < 0 || colorParam[1] < 0 || colorParam[2] < 0) {
+        throw new Error('PrismRT: Light color array must be 3 finite non-negative linear RGB components');
+      }
+      this.color = new Vec3(colorParam[0], colorParam[1], colorParam[2]);
+    } else {
+      if (typeof colorParam !== 'number' || !Number.isInteger(colorParam) || colorParam < 0 || colorParam > 0xffffff) {
+        throw new Error('PrismRT: Light color must be an sRGB hex integer 0xRRGGBB or a linear [r,g,b] array');
+      }
+      this.color = new Vec3(...colorFromHex(colorParam));
+    }
     this.intensity = params.intensity ?? 1;
-    if (!(this.intensity >= 0)) throw new Error('PrismRT: Light intensity must be >= 0');
+    if (typeof this.intensity !== 'number' || !Number.isFinite(this.intensity) || this.intensity < 0) throw new Error('PrismRT: Light intensity must be a finite number >= 0');
     this.range = params.range ?? 0;
+    if (typeof this.range !== 'number' || !Number.isFinite(this.range)) throw new Error('PrismRT: Light range must be a finite number');
     this.angle = params.angle ?? 30; // 度，spot 半角
-    this.penumbra = clamp(params.penumbra ?? 0.3, 0, 1);
+    if (typeof this.angle !== 'number' || !Number.isFinite(this.angle)) throw new Error('PrismRT: Light angle must be a finite number');
+    const penumbra = params.penumbra ?? 0.3;
+    if (typeof penumbra !== 'number' || !Number.isFinite(penumbra)) throw new Error('PrismRT: Light penumbra must be a finite number');
+    this.penumbra = clamp(penumbra, 0, 1);
     this.sourceRadius = params.sourceRadius ?? 0;
+    if (typeof this.sourceRadius !== 'number' || !Number.isFinite(this.sourceRadius) || this.sourceRadius < 0) throw new Error('PrismRT: Light sourceRadius must be a finite number >= 0');
     this.castShadow = params.castShadow ?? true;
     if (typeof this.castShadow !== 'boolean') throw new Error('PrismRT: Light castShadow must be a boolean');
     if (type === 'spot' && (this.angle <= 0 || this.angle >= 89.9)) throw new Error('PrismRT: spot light angle must be in (0, 90) degrees');

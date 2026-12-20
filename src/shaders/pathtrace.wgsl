@@ -181,11 +181,8 @@ fn emissiveHitMisWeightFull(inst: Instance, hit: HitInfo, rayDir: vec3f, prevPdf
   let v2 = triVertex(hit.triId, 2u);
   let nLocal = cross(v1 - v0, v2 - v0);
   let detL = dot(inst.l2w0.xyz, cross(inst.l2w1.xyz, inst.l2w2.xyz));
-  var nW = vec3f(
-    dot(inst.w2l0.xyz, nLocal),
-    dot(inst.w2l1.xyz, nLocal),
-    dot(inst.w2l2.xyz, nLocal)
-  );
+  // (W⁻¹)ᵀ · nLocal = nLocal.x·w2l0 + nLocal.y·w2l1 + nLocal.z·w2l2（w2l0..2 為反矩陣的列）
+  var nW = nLocal.x * inst.w2l0.xyz + nLocal.y * inst.w2l1.xyz + nLocal.z * inst.w2l2.xyz;
   nW = safeNormalize(nW, vec3f(0.0, 1.0, 0.0)) * select(-1.0, 1.0, detL >= 0.0);
   let cosLight = abs(dot(nW, rayDir));
   if (cosLight <= 1e-5) {
@@ -193,7 +190,8 @@ fn emissiveHitMisWeightFull(inst: Instance, hit: HitInfo, rayDir: vec3f, prevPdf
   }
   let totalArea = max(params.emissive.x, 1e-6);
   let pdfLightSolid = params.emissive.y * hit.t * hit.t / (totalArea * cosLight);
-  return powerHeuristic(pdfLightSolid, prevPdf);
+  // BSDF 取樣命中：權重 = p_B² / (p_B² + p_L²)
+  return powerHeuristic(prevPdf, pdfLightSolid);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -311,8 +309,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let nView = s.guideN;
     if (isPrimary && !depthWritten) {
       let d = tHit * max(dot(primaryDir, camera.camForward.xyz), 1e-4);
-      textureStore(gbufNormalDepth, pix, vec4f(sanitizeColor(nView), d));
       let gAlbedo = sanitizeColor(s.albedo * s.ao);
+      textureStore(gbufNormalDepth, pix, vec4f(sanitizeColor(nView), d));
       textureStore(gbufAlbedo, pix, vec4f(gAlbedo, clamp(s.roughness, 0.0, 1.0)));
       depthWritten = true;
     }
@@ -375,9 +373,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       if (s.dispersion > 0.0) {
         let ch = rngNextU32(&rng) % 3u;
         var offs: f32 = 0.0;
-        if (ch == 0u) { offs = -0.006 * s.dispersion; dispWeight = vec3f(3.0, 0.0, 0.0); }
+        if (ch == 0u) { offs = -0.02 * s.dispersion; dispWeight = vec3f(3.0, 0.0, 0.0); }
         else if (ch == 1u) { offs = 0.0; dispWeight = vec3f(0.0, 3.0, 0.0); }
-        else { offs = 0.006 * s.dispersion; dispWeight = vec3f(0.0, 0.0, 3.0); }
+        else { offs = 0.02 * s.dispersion; dispWeight = vec3f(0.0, 0.0, 3.0); }
         iorEff = max(1.01, s.ior + offs);
       }
       let entering = !inMedium;
@@ -385,11 +383,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       wi = gs.dir;
       weight = gs.weight * dispWeight / max(s.transmission, 1e-4);
       if (s.thickness > 0.0) {
-        // 薄片玻璃視為單一介面：吸收一次，並跳過同一實例的背面（否則封閉薄殼會重複吸收）
-        let sigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);
-        let cosT = max(abs(dot(wi, s.N)), 0.05);
-        weight = weight * beerLambertTransmittance(sigma, s.thickness / cosT);
+        // 薄片玻璃視為單一介面：吸收只套用於穿透（反射不穿越介質），並跳過同一實例的背面
         if (gs.transmitted) {
+          let sigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);
+          let cosT = max(abs(dot(wi, s.N)), 0.05);
+          weight = weight * beerLambertTransmittance(sigma, s.thickness / cosT);
           skipInst = hit.instanceId;
         }
       } else if (gs.transmitted) {

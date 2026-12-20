@@ -45,6 +45,7 @@ const DEFAULT_OPTIONS = {
   shadowMapSize: 2048,
   spotShadowMapSize: 1024,
   ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 },
+  bloom: { enabled: true, threshold: 1.1, strength: 0.07 },
   msaa: 4,
   autoResize: true,
   emissiveSampling: true,
@@ -58,6 +59,7 @@ function mergeOptions(raw) {
   const o = { ...DEFAULT_OPTIONS, ...raw };
   o.denoise = raw.denoise === false ? false : { ...DEFAULT_OPTIONS.denoise, ...(raw.denoise || {}) };
   o.ssao = raw.ssao === false ? false : { ...DEFAULT_OPTIONS.ssao, ...(raw.ssao || {}) };
+  o.bloom = raw.bloom === false ? false : { ...DEFAULT_OPTIONS.bloom, ...(raw.bloom || {}) };
   o.wind = { ...DEFAULT_OPTIONS.wind, ...(raw.wind || {}) };
   o.water = { ...DEFAULT_OPTIONS.water, ...(raw.water || {}) };
   o.sky = raw.sky === false ? false : { ...DEFAULT_SKY, ...(raw.sky || {}) };
@@ -81,6 +83,11 @@ function mergeOptions(raw) {
     if (typeof o.ssao.bias !== 'number' || !Number.isFinite(o.ssao.bias) || !(o.ssao.bias >= 0)) throw new Error('PrismRT: ssao.bias must be a finite number >= 0');
     if (typeof o.ssao.power !== 'number' || !Number.isFinite(o.ssao.power) || !(o.ssao.power > 0)) throw new Error('PrismRT: ssao.power must be a positive finite number');
   }
+  if (o.bloom) {
+    if (typeof o.bloom.enabled !== 'boolean') throw new Error('PrismRT: bloom.enabled must be a boolean');
+    if (typeof o.bloom.threshold !== 'number' || !Number.isFinite(o.bloom.threshold) || o.bloom.threshold < 0) throw new Error('PrismRT: bloom.threshold must be a finite number >= 0');
+    if (typeof o.bloom.strength !== 'number' || !Number.isFinite(o.bloom.strength) || o.bloom.strength < 0) throw new Error('PrismRT: bloom.strength must be a finite number >= 0');
+  }
   if (!(o.wind.strength >= 0) || !(o.wind.speed > 0)) throw new Error('PrismRT: invalid wind options');
   if (!(o.water.scale > 0) || !(o.water.strength >= 0)) throw new Error('PrismRT: invalid water options');
   if (o.sky) {
@@ -98,6 +105,15 @@ function bytesEqualF32(a, b) {
   const ua = new Uint32Array(a.buffer, a.byteOffset, a.length);
   const ub = new Uint32Array(b.buffer, b.byteOffset, b.length);
   for (let i = 0; i < ua.length; i++) if (ua[i] !== ub[i]) return false;
+  return true;
+}
+
+function f32EqualIgnoring(a, b, skipIndex) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (i === skipIndex) continue;
+    if (a[i] !== b[i]) return false;
+  }
   return true;
 }
 
@@ -141,6 +157,9 @@ export class PrismRT {
     this._shadowDirty = true;
     this._needsSceneUpload = false;
     this._prevCam = null;
+    this._prevParams = null;
+    this._hasWindInstances = false;
+    this._hasWaterInstances = false;
     this._lightDataU32 = null;
     this._spotShadowLights = [];
     this._lastTime = 0;
@@ -422,6 +441,8 @@ export class PrismRT {
     const invTmp = new Mat4();
     const centerTmp = new Vec3();
     const p0 = new Vec3(), p1 = new Vec3(), p2 = new Vec3(), e1 = new Vec3(), e2 = new Vec3(), nrm = new Vec3();
+    this._hasWindInstances = false;
+    this._hasWaterInstances = false;
 
     const pushInstance = (M, item, seed, flags) => {
       const e = M.elements;
@@ -442,12 +463,14 @@ export class PrismRT {
     for (const item of items) {
       const mat = item.material;
       const geo = item.geoInfo;
-      const hasEmission = mat.emissiveStrength > 0 && (mat.emissive.x !== 0 || mat.emissive.y !== 0 || mat.emissive.z !== 0);
+      const hasEmission = mat.emissiveStrength > 0 && (mat.emissive.x !== 0 || mat.emissive.y !== 0 || mat.emissive.z !== 0 || !!mat.maps.emissive);
       const transparent = mat.transmission >= 0.5 || mat.opacity < 0.999;
       const castShadow = item.node.castShadow !== false && mat.castShadow !== false;
       const isMesh = item.kind === 'mesh';
       const emissiveListed = emissiveSampling && hasEmission && isMesh && !transparent;
       const baseFlags = (item.node.wind ? INSTANCE_FLAG.WIND : 0) | ((item.node.water || mat.waterSurface) ? INSTANCE_FLAG.WATER : 0) | (emissiveListed ? INSTANCE_FLAG.EMISSIVE_LISTED : 0);
+      if ((baseFlags & INSTANCE_FLAG.WIND) !== 0) this._hasWindInstances = true;
+      if ((baseFlags & INSTANCE_FLAG.WATER) !== 0) this._hasWaterInstances = true;
 
       if (isMesh) {
         const M = item.node.matrixWorld;
@@ -536,15 +559,7 @@ export class PrismRT {
     this.gpuBuffers.create('emissiveTris', { data: emissiveBuffer, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 
     // 燈光
-    this._lightNodes = [];
-    scene.traverseVisible((o) => {
-      if (o instanceof Light) this._lightNodes.push(o);
-    });
-    if (this._lightNodes.length > MAX_LIGHTS) {
-      throw new Error(`PrismRT: scene has ${this._lightNodes.length} lights; maximum supported is ${MAX_LIGHTS}`);
-    }
-    const directionals = this._lightNodes.filter((l) => l.type === 'directional');
-    this.sunLight = directionals.find((l) => l.castShadow !== false) || directionals[0] || null;
+    this._collectLights();
     const lightPacked = this._packLightData();
     this.gpuBuffers.create('lights', { data: lightPacked.buffer.slice(0), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this._lightDataU32 = new Uint32Array(lightPacked.buffer.slice(0));
@@ -566,6 +581,20 @@ export class PrismRT {
     this._shadowDirty = true;
     this._resetAccum = true;
     this._sampleIndex = 0;
+  }
+
+  /** 每幀重新收集可見燈光（支援執行期新增/移除/切換 castShadow）；sunLight 為首個可投影方向光 */
+  _collectLights() {
+    const nodes = [];
+    this.scene.traverseVisible((o) => {
+      if (o instanceof Light) nodes.push(o);
+    });
+    if (nodes.length > MAX_LIGHTS) {
+      throw new Error(`PrismRT: scene has ${nodes.length} lights; maximum supported is ${MAX_LIGHTS}`);
+    }
+    this._lightNodes = nodes;
+    const directionals = nodes.filter((l) => l.type === 'directional');
+    this.sunLight = directionals.find((l) => l.castShadow !== false) || directionals[0] || null;
   }
 
   _packLightData() {
@@ -827,7 +856,8 @@ export class PrismRT {
     this.scene.updateMatrixWorld();
     if (!this.camera.parent) this.camera.updateMatrixWorld();
 
-    // 燈光變更偵測（支援動態時段切換）
+    // 燈光變更偵測（支援動態時段切換、執行期新增/移除燈光）
+    this._collectLights();
     const lp = this._packLightData();
     this._spotShadowLights = lp.spotLights;
     const lpU32 = new Uint32Array(lp.buffer);
@@ -861,25 +891,44 @@ export class PrismRT {
     } else {
       sunDir = new Vec3(0.4, 0.75, 0.35).normalize();
     }
-    const sunAngularDeg = this.options.sky ? this.options.sky.sunAngularRadius : 0;
+    // 無有效方向光時不挖空太陽盤面（讓 skyRadiance 自身輝光顯示）
+    const hasSun = !!(this.sunLight && this.sunLight.intensity > 0);
+    const sunAngularDeg = (this.options.sky && hasSun) ? this.options.sky.sunAngularRadius : 0;
 
     const camF32 = this._packCamera();
-    const camChanged = !this._prevCam || !bytesEqualF32(camF32, this._prevCam);
+    // 比較時排除 index 18（動畫時間；僅影響 wind）避免時間流動使 PT 每幀重置累積
+    const camChanged = !this._prevCam || !f32EqualIgnoring(camF32, this._prevCam, 18);
     if (camChanged) {
       this._prevCam = camF32.slice();
       this._resetAccum = true;
     }
     device.queue.writeBuffer(this.cameraBuffer, 0, camF32);
 
-    // 風或水波紋隨時間變動時，PT 每幀場景狀態不同 → 重置累積避免鬼影
-    if (this._lastTime !== undefined && this._lastTime !== this.time) {
-      const windOn = !!(this.options.wind && this.options.wind.enabled);
-      const waterOn = !!(this.options.water && this.options.water.enabled);
-      if (windOn || waterOn) this._resetAccum = true;
-    }
+    const timeChanged = this._lastTime !== undefined && this._lastTime !== this.time;
+    const windActive = !!(this.options.wind && this.options.wind.enabled && this.options.wind.strength > 0) && this._hasWindInstances;
+    const waterActive = !!(this.options.water && this.options.water.enabled && this.options.water.strength > 0) && this._hasWaterInstances;
+    // 風或水波紋隨時間變動且場景確實含風/水實例時，PT 每幀場景狀態不同 → 重置累積避免鬼影
+    if (timeChanged && (windActive || waterActive)) this._resetAccum = true;
 
+    const paramsF32 = this._packParams(0, lightCount, emissiveCount, selectionProb, sunDir, sunAngularDeg, W, H);
+    const paramsU32 = new Uint32Array(paramsF32.buffer, paramsF32.byteOffset, 64);
+    // FrameParams 變更偵測（忽略 sampleIdx[0]、水時間[30]、viewport[32..35]）→ 執行期改 sky／clamp／maxBounces 等立即重置累積
+    if (this.mode === 'pathtrace') {
+      if (this._prevParams) {
+        const prevU32 = new Uint32Array(this._prevParams.buffer);
+        let paramsChanged = false;
+        for (let i = 1; i < 64; i++) {
+          if (i === 30 || (i >= 32 && i <= 35)) continue;
+          if (paramsU32[i] !== prevU32[i]) { paramsChanged = true; break; }
+        }
+        if (paramsChanged) this._resetAccum = true;
+      } else {
+        this._prevParams = new Float32Array(64);
+      }
+      this._prevParams.set(paramsF32);
+    }
     const sampleIdx = (this.mode === 'pathtrace') ? (this._resetAccum ? 0 : this._sampleIndex) : 0;
-    const paramsF32 = this._packParams(sampleIdx, lightCount, emissiveCount, selectionProb, sunDir, sunAngularDeg, W, H);
+    paramsU32[0] = sampleIdx >>> 0;
     device.queue.writeBuffer(this.paramsBuffer, 0, paramsF32);
     this._resetAccum = false;
 
@@ -892,7 +941,7 @@ export class PrismRT {
       frame.denoiseMix = (dn && dn.enabled && blendSamples > 0) ? clamp(sampleIdx / blendSamples, 0, 1) : 0;
       this.pathTracer.encode(encoder, frame);
     } else {
-      if (this.options.wind.enabled && this._lastTime !== this.time) this._shadowDirty = true;
+      if (timeChanged && windActive) this._shadowDirty = true;
       this.hybrid.encode(encoder, frame);
     }
     device.queue.submit([encoder.finish()]);

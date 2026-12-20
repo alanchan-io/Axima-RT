@@ -64,7 +64,7 @@ function parseWgslStructs(src) {
 }
 
 function wgslLayout(fields) {
-  const info = { f32: [4, 4], u32: [4, 4], i32: [4, 4], vec2f: [8, 8], vec3f: [12, 16], vec4f: [16, 16], vec4u: [16, 16], vec3u: [12, 16], vec2u: [8, 8] };
+  const info = { f32: [4, 4], u32: [4, 4], i32: [4, 4], vec2f: [8, 8], vec3f: [12, 16], vec4f: [16, 16], vec4u: [16, 16], vec3u: [12, 16], vec2u: [8, 8], mat4x4f: [64, 16] };
   let offset = 0, align = 1;
   const map = {};
   for (const f of fields) {
@@ -108,6 +108,15 @@ test('WGSL struct byte layout matches gpu_buffer.js constants', () => {
   check('ShadowUBO', { right: 0, halfExtent: 12, up: 16, dir: 32, near: 44, origin: 48, far: 60 }, GB.SHADOW_UBO_SIZE, true);
   check('DenoiseParams', GB.DENOISE_PARAM_OFFSETS, GB.DENOISE_PARAMS_UBO_SIZE);
   check('BlitParams', GB.BLIT_PARAM_OFFSETS, GB.BLIT_PARAMS_UBO_SIZE);
+  // M7 / M8 新增結構與常數
+  check('SpotShadowUBO', { m0: 0, m1: 64, m2: 128, m3: 192 }, GB.SPOT_SHADOW_UBO_SIZE);
+  check('SpotLayerUBO', { layer: 0 }, GB.SPOT_LAYER_UBO_SIZE);
+  check('SSAOParams', { res: 0, params: 16, reserved0: 32, reserved1: 48 }, GB.SSAO_PARAMS_UBO_SIZE);
+  check('BloomParams', { res: 0, params: 16, reserved0: 32, reserved1: 48 }, 64);
+  assert(GB.SPOT_SHADOW_COUNT === 4 && GB.MAX_SPOT_SHADOWS === 4, 'spot shadow layer count');
+  assert(GB.SPOT_SHADOW_UBO_SIZE === 256 && GB.SPOT_LAYER_UBO_SIZE === 16 && GB.SSAO_PARAMS_UBO_SIZE === 64, 'M7 UBO sizes');
+  assert(GB.SSAO_PARAM_OFFSETS && GB.SSAO_PARAM_OFFSETS.res === 0 && GB.SSAO_PARAM_OFFSETS.params === 16, 'SSAO_PARAM_OFFSETS');
+  assert(GB.FRAME_FLAG.WIND === 1 && GB.FRAME_FLAG.SKY === 2 && GB.FRAME_FLAG.EMISSIVE_NEE === 4 && GB.FRAME_FLAG.WATER === 8 && GB.FRAME_FLAG.FOG === 16 && GB.FRAME_FLAG.SUN_SHADOW === 32, 'FRAME_FLAG bits');
 });
 
 // ============ 2. Math ============
@@ -854,7 +863,7 @@ test('controls: rotate / zoom / pan / keys / reset / adaptive near / dispose', (
 // ============ 11. Shader 組裝與靜態契約 ============
 
 test('shaders: bindings, entry points, assembly order, custom injection', async () => {
-  const files = ['common.wgsl', 'procedural.wgsl', 'bsdf.wgsl', 'bvh.wgsl', 'pathtrace.wgsl', 'denoise_atrous.wgsl', 'blit.wgsl', 'hybrid.wgsl'];
+  const files = ['common.wgsl', 'procedural.wgsl', 'bsdf.wgsl', 'bvh.wgsl', 'pathtrace.wgsl', 'denoise_atrous.wgsl', 'blit.wgsl', 'bloom.wgsl', 'hybrid.wgsl', 'hybrid_ao.wgsl', 'hybrid_composite.wgsl'];
   globalThis.__PRISM_INLINE_SHADERS__ = {};
   for (const f of files) globalThis.__PRISM_INLINE_SHADERS__[f] = readFileSync(join(ROOT, 'src/shaders', f), 'utf8');
   const { loadShader } = await import('../src/renderer/shader_loader.js');
@@ -866,28 +875,115 @@ test('shaders: bindings, entry points, assembly order, custom injection', async 
   assert(pt.includes('fn traceClosest(') && pt.includes('fn main(') && pt.includes('fn evalOpaqueBsdf(') && pt.includes('fn buildSurface('), 'pt symbols');
   assert(pt.indexOf('===== common.wgsl') < pt.indexOf('===== procedural.wgsl') && pt.indexOf('===== procedural.wgsl') < pt.indexOf('===== bsdf.wgsl') && pt.indexOf('===== bsdf.wgsl') < pt.indexOf('===== bvh.wgsl') && pt.indexOf('===== bvh.wgsl') < pt.indexOf('===== pathtrace.wgsl'), 'pt assembly order');
   const hy = await loadShader('hybrid');
-  hasAll(bindings(hy), 11);
-  assert(hy.includes('fn vsShadow(') && hy.includes('fn vsMain(') && hy.includes('fn fsMain('), 'hybrid entry points');
+  hasAll(bindings(hy), 14);
+  assert(hy.includes('fn vsShadow(') && hy.includes('fn vsMain(') && hy.includes('fn fsMain(') && hy.includes('fn vsSky(') && hy.includes('fn fsSky(') && hy.includes('fn vsSpotShadow(') && hy.includes('fn vsDepth('), 'hybrid entry points');
+  assert(hy.includes('fn sampleSpotShadow(') && hy.includes('fn skyPrefilter(') && hy.includes('fn skyDiffuse(') && hy.includes('fn envBRDFApprox(') && hy.includes('fn fresnelSchlickRoughness('), 'hybrid spot/IBL functions');
   assert(!hy.includes('===== bvh.wgsl'), 'hybrid excludes bvh');
   const dn = await loadShader('denoise');
   hasAll(bindings(dn), 5);
   assert(dn.includes('fn main('), 'denoise main');
   const bl = await loadShader('blit');
-  hasAll(bindings(bl), 1);
+  hasAll(bindings(bl), 2);
   assert(bl.includes('fn vsMain(') && bl.includes('fn fsMain('), 'blit entry');
+  const bloom = await loadShader('bloom');
+  hasAll(bindings(bloom), 2);
+  assert(bloom.includes('fn main(') && !bloom.includes('===== procedural.wgsl'), 'bloom main + common-only assembly');
+  const ssao = await loadShader('ssao');
+  hasAll(bindings(ssao), 3);
+  assert(ssao.includes('fn main(') && ssao.includes('worldFromDepth('), 'ssao main');
+  const comp = await loadShader('composite');
+  hasAll(bindings(comp), 2);
+  assert(comp.includes('fn vsComposite(') && comp.includes('fn fsComposite('), 'composite entries');
+  const common = globalThis.__PRISM_INLINE_SHADERS__['common.wgsl'];
+  for (const s of ['struct SpotShadowUBO', 'struct SpotLayerUBO', 'struct SSAOParams', 'struct BloomParams']) assert(common.includes(s), `common.wgsl ${s}`);
 
   // 自訂程序化注入
   MAT.registerProceduralTexture('injectProbe', { wgsl: 'fn prismProc_injectProbe(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample { return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0); }' });
   const pt2 = await loadShader('pathtrace');
   assert(pt2.includes('prismProc_injectProbe') && /case 64u/.test(pt2), 'custom procedural injected');
   // 括號平衡（粗略靜態檢查）
-  for (const [name, src] of [['pt', pt], ['hybrid', hy], ['denoise', dn], ['blit', bl]]) {
+  for (const [name, src] of [['pt', pt], ['hybrid', hy], ['denoise', dn], ['blit', bl], ['bloom', bloom], ['ssao', ssao], ['composite', comp]]) {
     let depth = 0;
     for (const ch of src) { if (ch === '{') depth++; else if (ch === '}') depth--; if (depth < 0) throw new Error(`${name}: unbalanced braces`); }
     assert(depth === 0, `${name}: unbalanced braces (${depth})`);
   }
   // 反引號/模板字面量不應出現在 WGSL
   assert(!pt.includes('${'), 'no template interpolation in wgsl');
+});
+
+test('M7/hotfix：Light/Material 驗證、parent-aware 矩陣、OBJ 法線與 Ke、pool、screw seed、GLB percent data URI', async () => {
+  // Light 驗證與線性色
+  const l0 = new S.Light('spot', { color: [0.5, 0.25, 0.125], intensity: 2, castShadow: false, angle: 20 });
+  assert(l0.color.x === 0.5 && l0.castShadow === false, 'Light linear [r,g,b] + castShadow');
+  assertThrows(() => new S.Light('point', { castShadow: 'yes' }), /PrismRT/);
+  assertThrows(() => new S.Light('point', { color: 'red' }), /PrismRT/);
+  assertThrows(() => new S.Light('point', { intensity: NaN }), /PrismRT/);
+  assertThrows(() => new S.Light('toString'), /PrismRT/);
+  assertThrows(() => new S.Light('point', { range: Infinity }), /PrismRT/);
+  assertThrows(() => new S.Light('point', { sourceRadius: -1 }), /PrismRT/);
+  // Object3D.updateMatrixWorld 考慮 parent、忽略布林 force；InstancedMesh.computeBounds 走根更新
+  const parent = new S.Group(); parent.position.set(2, 0, 0);
+  const child = new S.Object3D(); child.position.set(1, 0, 0);
+  parent.add(child);
+  parent.updateMatrixWorld();
+  assertClose(child.getWorldPosition(new M.Vec3()).x, 3, 1e-6, 'child world uses parent');
+  child.updateMatrixWorld(true);
+  assertClose(child.getWorldPosition(new M.Vec3()).x, 3, 1e-6, 'updateMatrixWorld(true) keeps parent');
+  const im = new S.InstancedMesh(GEO.createPlane({ width: 1, depth: 1 }), MAT.Material.fromPreset('default'), 1);
+  im.setMatrixAt(0, new M.Mat4());
+  parent.add(im);
+  const ib = im.computeBounds();
+  assertClose(ib.getCenter().x, 2, 1e-5, 'InstancedMesh.computeBounds under parent');
+  // Material 嚴格驗證
+  assertThrows(() => new MAT.Material({ opacity: 1.5 }), /PrismRT/, 'opacity range');
+  assertThrows(() => new MAT.Material({ roughness: null }), /PrismRT/, 'explicit null invalid');
+  assertThrows(() => new MAT.Material({ uvScale: [NaN, 1] }), /PrismRT/, 'uvScale finite');
+  assertThrows(() => new MAT.Material({ seed: 1.5 }), /PrismRT/, 'seed integer');
+  // MTL Ke：emissive 正規化 × emissiveStrength = Ke
+  const mtlKe = OBJ.parseMTL('newmtl K\nKe 2 1 0.5\nnewmtl Z\nKe 0 0 0');
+  const km = mtlKe.materials.get('K'), zm = mtlKe.materials.get('Z');
+  assertClose(km.emissive.x, 1, 1e-6); assertClose(km.emissive.y, 0.5, 1e-6); assertClose(km.emissive.z, 0.25, 1e-6);
+  assertClose(km.emissiveStrength, 2, 1e-6, 'Ke strength = max(Ke)');
+  assertClose(km.emissive.x * km.emissiveStrength, 2, 1e-6, 'Ke preserved after split');
+  assert(zm.emissiveStrength === 1 && zm.emissive.x === 0 && zm.emissive.y === 0 && zm.emissive.z === 0, 'Ke 0 → black emissive');
+  // OBJ 法線：混合 vn 時保留作者法線、缺 vn 逐頂點補齊
+  const mixed = OBJ.parseOBJ('v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\nf 2 4 3', { mtlText: 'newmtl M' }).root.children[0].geometry;
+  for (let i = 0; i < 3; i++) assertClose(mixed.normals[i * 3 + 2], 1, 1e-5, 'authored vn kept');
+  for (let i = 3; i < 6; i++) assertClose(mixed.normals[i * 3 + 2], 1, 1e-5, 'missing vn filled');
+  // s off → 平面法線；預設（平滑）→ 共享頂點平均
+  const twoFaces = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 -1\n';
+  const flat = OBJ.parseOBJ(`${twoFaces}s off\nf 1 2 3\nf 1 2 4`).root.children[0].geometry;
+  assert(flat.vertexCount === 6, `s off flat vertexCount ${flat.vertexCount}`);
+  for (let i = 0; i < 3; i++) { assertClose(flat.normals[i * 3], 0, 1e-5); assertClose(flat.normals[i * 3 + 1], 0, 1e-5); assertClose(flat.normals[i * 3 + 2], 1, 1e-5, 'face1 flat normal'); }
+  for (let i = 3; i < 6; i++) { assertClose(flat.normals[i * 3], 0, 1e-5); assertClose(flat.normals[i * 3 + 1], 1, 1e-5, 'face2 flat normal'); }
+  const smooth = OBJ.parseOBJ(`${twoFaces}f 1 2 3\nf 1 2 4`).root.children[0].geometry;
+  assert(smooth.vertexCount === 4, `smooth vertexCount ${smooth.vertexCount}`);
+  assertClose(smooth.normals[1], Math.SQRT1_2, 1e-4, 'smooth averaged y');
+  assertClose(smooth.normals[2], Math.SQRT1_2, 1e-4, 'smooth averaged z');
+  // Builders 驗證
+  assertThrows(() => ENV.createReflectingPool({ basinDepth: 0.01, waterDrop: 0.05 }), /basinDepth > waterDrop/, 'pool water below basin');
+  assertThrows(() => ENV.createReflectingPool({ basinDepth: 0.02, waterDrop: 0.02 }), /PrismRT/, 'pool coplanar');
+  assert(ENV.createReflectingPool({ basinDepth: 0.12, waterDrop: 0.03 }).name === 'reflecting_pool', 'valid pool');
+  assertThrows(() => HS.createScrewArray({ seed: 7.9 }), /integer/, 'screw seed integer');
+  // GLB data URI：非 base64 的 percent 編碼需逐位元組解碼（含非 UTF-8 位元組）
+  const uriJson = {
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+    textures: [{ source: 0 }],
+    images: [{ uri: 'data:image/png,%00%01%80%FF' }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }],
+    buffers: [{ byteLength: 36 }],
+  };
+  const uriGlb = makeGLB(uriJson, [new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])]);
+  let seen = null;
+  const uriRes = await GLB.parseGLB(uriGlb.buffer, {
+    decodeImage: async (bytes) => { seen = Array.from(bytes); return { width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) }; },
+    atlasMaxSize: 64,
+  });
+  assert(seen && seen.length === 4 && seen[0] === 0 && seen[1] === 1 && seen[2] === 0x80 && seen[3] === 0xff, `percent-decoded bytes ${JSON.stringify(seen)}`);
+  assert(uriRes.root.children.length === 1, 'data URI GLB parsed');
 });
 
 

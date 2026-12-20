@@ -157,10 +157,29 @@ function _parseDataUri(uri) {
   if (isBase64) {
     bytes = _decodeBase64(payload);
   } else {
-    let text;
-    try { text = decodeURIComponent(payload); } catch (err) { throw new Error(`PrismRT: malformed percent-encoding in data URI (${err.message})`); }
-    bytes = new Uint8Array(text.length);
-    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xff;
+    // 逐位元組 percent 解碼（不可用 decodeURIComponent：會把 %C3%A9 當 UTF-8 合併並拒絕非文字位元組）
+    const out = new Uint8Array(payload.length);
+    let o = 0;
+    const hexVal = (c) => {
+      if (c >= 48 && c <= 57) return c - 48;
+      if (c >= 65 && c <= 70) return c - 55;
+      if (c >= 97 && c <= 102) return c - 87;
+      return -1;
+    };
+    for (let i = 0; i < payload.length; i++) {
+      const ch = payload.charCodeAt(i);
+      if (ch === 37) {
+        if (i + 2 >= payload.length) throw new Error('PrismRT: malformed percent-encoding in data URI (truncated %XX)');
+        const hi = hexVal(payload.charCodeAt(i + 1));
+        const lo = hexVal(payload.charCodeAt(i + 2));
+        if (hi < 0 || lo < 0) throw new Error(`PrismRT: malformed percent-encoding in data URI ("${payload.slice(i, i + 3)}")`);
+        out[o++] = (hi << 4) | lo;
+        i += 2;
+      } else {
+        out[o++] = ch & 0xff;
+      }
+    }
+    bytes = out.subarray(0, o);
   }
   return { bytes, mimeType };
 }

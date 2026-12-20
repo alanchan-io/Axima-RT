@@ -2,13 +2,14 @@
 
 import { getCustomProceduralEntries, getProceduralVersion } from '../core/material.js';
 
-export const SHADER_ENTRIES = Object.freeze(['pathtrace', 'hybrid', 'denoise', 'blit', 'ssao', 'composite']);
+export const SHADER_ENTRIES = Object.freeze(['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'ssao', 'composite']);
 
 const ENTRY_FILES = {
   pathtrace: ['common.wgsl', 'procedural.wgsl', 'bsdf.wgsl', 'bvh.wgsl', 'pathtrace.wgsl'],
   hybrid: ['common.wgsl', 'procedural.wgsl', 'bsdf.wgsl', 'hybrid.wgsl'],
   denoise: ['common.wgsl', 'denoise_atrous.wgsl'],
   blit: ['common.wgsl', 'blit.wgsl'],
+  bloom: ['common.wgsl', 'bloom.wgsl'],
   ssao: ['common.wgsl', 'hybrid_ao.wgsl'],
   composite: ['common.wgsl', 'hybrid_composite.wgsl'],
 };

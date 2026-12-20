@@ -41,6 +41,7 @@ struct MainVSOut {
   @location(5) @interpolate(flat) matId: u32,
   @location(6) @interpolate(flat) seed: u32,
   @location(7) @interpolate(flat) instFlags: u32,
+  @location(8) @interpolate(flat) detSign: f32,
 };
 
 struct ShadowVSIn {
@@ -173,6 +174,7 @@ fn vsMain(in: MainVSIn) -> MainVSOut {
   out.matId = in.instMeta.x;
   out.seed = in.instMeta.w;
   out.instFlags = in.instMeta.z;
+  out.detSign = detSign;
   return out;
 }
 
@@ -217,21 +219,21 @@ fn shadowCoord(p: vec3f) -> vec3f {
   return vec3f(cx * 0.5 + 0.5, 0.5 - cy * 0.5, cz);
 }
 
-// 3x3 PCF + 法線偏移 + 斜率尺度偏移（1 cm 微距到大型場景皆避免 shadow acne）
+// 3x3 PCF + 法線偏移（以世界空間 texel 尺度推導）+ 斜率尺度偏移（1 cm 微距到大型場景皆避免 shadow acne）
 fn sampleSunShadow(worldPos: vec3f, geomN: vec3f, wi: vec3f) -> f32 {
   if ((params.flags.x & 32u) == 0u) {
     return 1.0;
   }
   let offN = select(-geomN, geomN, dot(geomN, wi) >= 0.0);
   let depthRange = max(shadow.far - shadow.near, 1e-3);
-  let normalOffset = depthRange * 0.0009 + 0.0015;
+  let texelWorld = 2.0 * shadow.halfExtent / max(f32(textureDimensions(shadowMap).x), 1.0);
+  let normalOffset = texelWorld * 1.5;
   let sc = shadowCoord(worldPos + offN * normalOffset);
   if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) {
     return 1.0;
   }
-  let noL = abs(dot(geomN, wi));
-  let slopeBias = (0.0006 + 0.0018 * (1.0 - clamp(noL, 0.0, 1.0))) * (depthRange / max(depthRange, 1.0));
-  let bias = 0.0009 + slopeBias;
+  let noL = clamp(abs(dot(geomN, wi)), 0.0, 1.0);
+  let bias = texelWorld * (0.5 + 1.5 * (1.0 - noL)) / depthRange;
   let texel = 1.0 / vec2f(textureDimensions(shadowMap));
   var sum: f32 = 0.0;
   for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
@@ -259,7 +261,7 @@ fn sampleSpotShadow(worldPos: vec3f, geomN: vec3f, wi: vec3f, layer: u32, lightP
     return 1.0;
   }
   let noL = clamp(abs(dot(geomN, wi)), 0.0, 1.0);
-  let bias = 0.0008 + 0.003 * (1.0 - noL);
+  let bias = 0.00035 + 0.0012 * (1.0 - noL);
   let texel = 1.0 / max(vec2f(textureDimensions(spotShadowMap).xy), vec2f(1.0));
   var sum: f32 = 0.0;
   for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
@@ -341,22 +343,27 @@ fn shadeGlassPath(s: Surface) -> vec4f {
       col = col + vec3f(D * Vc * Fh * NoL) * light.color.rgb * sh;
     }
   }
+  // 單介面吸收：tint = exp(-σ·thickness/|cosθt|)，透明通道 bg 貢獻 = through · tint
   var tint = vec3f(1.0);
   if (s.attenuationDistance > 0.0) {
     let thick = select(0.02, s.thickness, s.thickness > 0.0);
     let sigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);
-    tint = exp(-sigma * thick * 2.0);
+    tint = exp(-sigma * thick / max(NoV, 0.05));
   }
-  let through = (1.0 - F) * s.transmission;
-  col = col + tint * through * 0.12 + s.emissive;
-  let alpha = clamp(F + through * maxComponent3(tint) * 0.35, 0.0, 1.0);
-  return vec4f(col, alpha);
+  let op = clamp(s.opacity, 0.0, 1.0);
+  let through = (1.0 - F) * s.transmission * op;
+  // premultiplied alpha：out = col + bg·(1-alpha)，1-alpha = through·max(tint) 使背景依吸收變暗；
+  // 標準 alpha 混合無法對背景逐通道染色，以 tint 加權補償近似玻璃染色（薄片雙面各混合一次）
+  col = sanitizeColor(col + s.emissive + tint * (through * 0.16));
+  let alpha = clamp(1.0 - through * maxComponent3(tint), 0.0, 1.0);
+  return vec4f(min(col, vec3f(60000.0)), alpha);
 }
 
 @fragment
 fn fsMain(in: MainVSOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4f {
   var geomN = safeNormalize(in.worldNormal, vec3f(0.0, 1.0, 0.0));
-  if (!isFront) {
+  // 鏡像（負行列式）實例的纏繞反向，需以 detSign 修正翻面判斷
+  if (isFront != (in.detSign > 0.0)) {
     geomN = -geomN;
   }
   let V = safeNormalize(camera.camPos.xyz - in.worldPos, vec3f(0.0, 1.0, 0.0));
@@ -408,7 +415,8 @@ fn fsMain(in: MainVSOut, @builtin(front_facing) isFront: bool) -> @location(0) v
         let dirN = safeNormalize(light.direction, vec3f(0.0, -1.0, 0.0));
         let cosA = dot(-wi, dirN);
         atten = atten * smoothstep(light.params.x, light.params.y, cosA);
-        let layer = i32(light.color.w + 0.5);
+        // shadowLayer：-1 = 無陰影；0..3 = 對應陰影貼圖層（floor 使 -1 + 0.5 = -0.5 → -1，避免 i32 截斷成 0）
+        let layer = i32(floor(light.color.w + 0.5));
         if (layer >= 0) {
           shadowF = sampleSpotShadow(in.worldPos, geomN, wi, u32(clamp(layer, 0, 3)), light.position);
         }
@@ -457,7 +465,7 @@ fn fsMain(in: MainVSOut, @builtin(front_facing) isFront: bool) -> @location(0) v
   }
 
   let op = clamp(s.opacity, 0.0, 1.0);
-  color = sanitizeColor(color);
+  color = min(sanitizeColor(color), vec3f(60000.0));
   if (op < 0.999) {
     return vec4f(color * op, op);
   }
