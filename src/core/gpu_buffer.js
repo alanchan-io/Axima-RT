@@ -73,11 +73,11 @@ export const FRAME_PARAM_OFFSETS = {
   viewport: 128,
   emissive: 144,
   misc: 160,
-  reserved0: 176,
-  reserved1: 192,
-  reserved2: 208,
-  reserved3: 224,
-  reserved4: 240,
+  fogAlbedo: 176,
+  reserved0: 192,
+  reserved1: 208,
+  reserved2: 224,
+  reserved3: 240,
 };
 export const SHADOW_UBO_OFFSETS = { right: 0, up: 16, dir: 32, origin: 48 };
 export const DENOISE_PARAM_OFFSETS = { info: 0, res: 16, sigmas: 32, mix: 48 };

@@ -207,8 +207,39 @@ fn traceClosest(origin: vec3f, dir: vec3f, tMin: f32, tMax: f32, skipInstance: u
   return best;
 }
 
+// ---------------- 介質霧 slab 穿透率 ----------------
+
+// 介質霧水平 slab：射線段 [0, tMax] 與 y in [misc.y, misc.z] 的交集（x = 進入 t, y = 離開 t；無交集時 y < x）
+fn mediumSlabSpan(o: vec3f, d: vec3f, tMax: f32) -> vec2f {
+  let yMin = params.misc.y;
+  let yMax = params.misc.z;
+  if (abs(d.y) < 1e-6) {
+    if (o.y < yMin || o.y > yMax) {
+      return vec2f(1.0, 0.0);
+    }
+    return vec2f(0.0, max(tMax, 0.0));
+  }
+  let t0 = (yMin - o.y) / d.y;
+  let t1 = (yMax - o.y) / d.y;
+  let ta = max(min(t0, t1), 0.0);
+  let tb = min(max(t0, t1), max(tMax, 0.0));
+  if (tb <= ta) {
+    return vec2f(1.0, 0.0);
+  }
+  return vec2f(ta, tb);
+}
+
+fn mediumTransmittance(o: vec3f, d: vec3f, tMax: f32) -> vec3f {
+  if ((params.flags.x & 16u) == 0u || params.misc.x <= 0.0) {
+    return vec3f(1.0);
+  }
+  let span = mediumSlabSpan(o, d, tMax);
+  let slabLen = max(span.y - span.x, 0.0);
+  return vec3f(exp(-max(params.misc.x, 0.0) * slabLen));
+}
+
 // 陰影射線：回傳穿透率（1=無遮擋；玻璃/薄片依材質部分穿透，最多 16 次穿透事件）
-fn traceShadow(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {
+fn traceShadowCore(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {
   var trans = vec3f(1.0);
   var tCur: f32 = 1e-5;
   var skipInst: u32 = 0xFFFFFFFFu;
@@ -258,6 +289,11 @@ fn traceShadow(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {
     }
   }
   return trans;
+}
+
+// 對外陰影穿透率：幾何穿透率 × 介質霧解析穿透率（見 AGENTS.md §7）
+fn traceShadow(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {
+  return traceShadowCore(origin, dir, maxDist) * mediumTransmittance(origin, dir, maxDist);
 }
 
 fn sampleHitVertex(triId: u32, u: f32, v: f32) -> VertexSample {

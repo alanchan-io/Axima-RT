@@ -205,7 +205,7 @@ fn fsSky(in: SkyVSOut) -> @location(0) vec4f {
   );
   var col = vec3f(0.0);
   if (skyEnabled()) {
-    col = skyRadiance(dir);
+    col = skyRadiance(dir) + sunDiscRadiance(dir);
   }
   return vec4f(sanitizeColor(col), 1.0);
 }

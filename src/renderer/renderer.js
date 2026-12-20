@@ -46,6 +46,7 @@ const DEFAULT_OPTIONS = {
   spotShadowMapSize: 1024,
   ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 },
   bloom: { enabled: true, threshold: 1.1, strength: 0.07 },
+  fog: false,
   msaa: 4,
   autoResize: true,
   emissiveSampling: true,
@@ -60,6 +61,9 @@ function mergeOptions(raw) {
   o.denoise = raw.denoise === false ? false : { ...DEFAULT_OPTIONS.denoise, ...(raw.denoise || {}) };
   o.ssao = raw.ssao === false ? false : { ...DEFAULT_OPTIONS.ssao, ...(raw.ssao || {}) };
   o.bloom = raw.bloom === false ? false : { ...DEFAULT_OPTIONS.bloom, ...(raw.bloom || {}) };
+  const fogRaw = raw.fog === undefined || raw.fog === null || raw.fog === false ? false : (raw.fog === true ? {} : raw.fog);
+  if (fogRaw !== false && (typeof fogRaw !== 'object' || Array.isArray(fogRaw))) throw new Error('PrismRT: fog must be false, true or an options object');
+  o.fog = fogRaw === false ? false : { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1], ...fogRaw };
   o.wind = { ...DEFAULT_OPTIONS.wind, ...(raw.wind || {}) };
   o.water = { ...DEFAULT_OPTIONS.water, ...(raw.water || {}) };
   o.sky = raw.sky === false ? false : { ...DEFAULT_SKY, ...(raw.sky || {}) };
@@ -87,6 +91,15 @@ function mergeOptions(raw) {
     if (typeof o.bloom.enabled !== 'boolean') throw new Error('PrismRT: bloom.enabled must be a boolean');
     if (typeof o.bloom.threshold !== 'number' || !Number.isFinite(o.bloom.threshold) || o.bloom.threshold < 0) throw new Error('PrismRT: bloom.threshold must be a finite number >= 0');
     if (typeof o.bloom.strength !== 'number' || !Number.isFinite(o.bloom.strength) || o.bloom.strength < 0) throw new Error('PrismRT: bloom.strength must be a finite number >= 0');
+  }
+  if (o.fog !== false) {
+    if (typeof o.fog.enabled !== 'boolean') throw new Error('PrismRT: fog.enabled must be a boolean');
+    if (typeof o.fog.density !== 'number' || !Number.isFinite(o.fog.density) || o.fog.density < 0) throw new Error('PrismRT: fog.density must be a finite number >= 0');
+    if (typeof o.fog.heightMin !== 'number' || !Number.isFinite(o.fog.heightMin)) throw new Error('PrismRT: fog.heightMin must be a finite number');
+    if (typeof o.fog.heightMax !== 'number' || !Number.isFinite(o.fog.heightMax)) throw new Error('PrismRT: fog.heightMax must be a finite number');
+    if (!(o.fog.heightMin < o.fog.heightMax)) throw new Error('PrismRT: fog.heightMin must be less than fog.heightMax');
+    if (typeof o.fog.anisotropy !== 'number' || !Number.isFinite(o.fog.anisotropy) || !(o.fog.anisotropy > -1 && o.fog.anisotropy < 1)) throw new Error('PrismRT: fog.anisotropy must be a finite number in (-1,1)');
+    if (!Array.isArray(o.fog.albedo) || o.fog.albedo.length !== 3 || !o.fog.albedo.every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1)) throw new Error('PrismRT: fog.albedo must be an array of 3 finite numbers in [0,1]');
   }
   if (!(o.wind.strength >= 0) || !(o.wind.speed > 0)) throw new Error('PrismRT: invalid wind options');
   if (!(o.water.scale > 0) || !(o.water.strength >= 0)) throw new Error('PrismRT: invalid water options');
@@ -803,12 +816,15 @@ export class PrismRT {
     const skyOn = !!o.sky;
     const windOn = !!(o.wind && o.wind.enabled && o.wind.strength > 0);
     const waterOn = !!(o.water && o.water.enabled && o.water.strength > 0);
+    const fogCfg = o.fog;
+    const fogOn = !!fogCfg && fogCfg.enabled && fogCfg.density > 0;
     const emissiveNEE = emissiveCount > 0 && o.emissiveSampling !== false;
     let flags = 0;
     if (windOn) flags |= FRAME_FLAG.WIND;
     if (skyOn) flags |= FRAME_FLAG.SKY;
     if (emissiveNEE) flags |= FRAME_FLAG.EMISSIVE_NEE;
     if (waterOn) flags |= FRAME_FLAG.WATER;
+    if (fogOn) flags |= FRAME_FLAG.FOG;
     const sunShadowOn = this.mode === 'hybrid' && !!this.sunLight && this.sunLight.castShadow !== false;
     if (sunShadowOn) flags |= FRAME_FLAG.SUN_SHADOW;
     u32[0] = sampleIdx >>> 0;
@@ -833,6 +849,10 @@ export class PrismRT {
     f32[32] = W; f32[33] = H; f32[34] = this.canvas.width; f32[35] = this.canvas.height;
     f32[36] = this._emissiveTotalArea || 0; f32[37] = selectionProb; f32[38] = 0; f32[39] = 0;
     for (let i = 40; i < 64; i++) f32[i] = 0;
+    if (fogOn) {
+      f32[40] = fogCfg.density; f32[41] = fogCfg.heightMin; f32[42] = fogCfg.heightMax; f32[43] = fogCfg.anisotropy;
+      f32[44] = fogCfg.albedo[0]; f32[45] = fogCfg.albedo[1]; f32[46] = fogCfg.albedo[2]; f32[47] = 0;
+    }
     return f32;
   }
 

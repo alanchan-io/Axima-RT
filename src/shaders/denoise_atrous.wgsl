@@ -42,6 +42,33 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   let sigmaA = max(dp.sigmas.z, 1e-4);
   let step = max(i32(dp.info.z), 1);
 
+  // 亮度邊緣權重尺度：中心 3x3 解調後亮度的局部標準差（跳過天空像素：gbuf 深度 >= 1e5）
+  let lum0demod = luminance(centerDemod);
+  var lumSum: f32 = 0.0;
+  var lumSqSum: f32 = 0.0;
+  var lumCount: f32 = 0.0;
+  for (var oy: i32 = -1; oy <= 1; oy = oy + 1) {
+    for (var ox: i32 = -1; ox <= 1; ox = ox + 1) {
+      let qv = clamp(pix + vec2i(ox, oy), vec2i(0, 0), vec2i(W - 1, H - 1));
+      let gv = textureLoad(gbufNormalDepth, qv, 0);
+      if (gv.w < 1e5) {
+        let av = textureLoad(gbufAlbedo, qv, 0).rgb;
+        let cv = textureLoad(colorIn, qv, 0).rgb;
+        let demodV = clamp(cv / max(av, vec3f(0.03)), vec3f(0.0), vec3f(1e4));
+        let lv = luminance(demodV);
+        lumSum = lumSum + lv;
+        lumSqSum = lumSqSum + lv * lv;
+        lumCount = lumCount + 1.0;
+      }
+    }
+  }
+  var stdLum: f32 = 0.0;
+  if (lumCount > 0.5) {
+    let meanLum = lumSum / lumCount;
+    let varLum = lumSqSum / lumCount - meanLum * meanLum;
+    stdLum = sqrt(max(varLum, 0.0));
+  }
+
   var sumDemod = vec3f(0.0);
   var sumW: f32 = 0.0;
 
@@ -73,8 +100,16 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         let cq = textureLoad(colorIn, q, 0).rgb;
         let modQ = max(aq, vec3f(0.03));
         let demodQ = clamp(cq / modQ, vec3f(0.0), vec3f(1e4));
-        sumDemod = sumDemod + demodQ * w;
-        sumW = sumW + w;
+        // 亮度邊緣權重：以局部標準差自適應，保留陰影/光照邊緣同時平滑 Monte Carlo 雜訊
+        var wL: f32 = 1.0;
+        if (d0 < 1e5 && dq < 1e5) {
+          wL = exp(-abs(luminance(demodQ) - lum0demod) / max(1.25 * stdLum, 0.02));
+        }
+        let wFinal = w * wL;
+        if (wFinal > 1e-6) {
+          sumDemod = sumDemod + demodQ * wFinal;
+          sumW = sumW + wFinal;
+        }
       }
     }
   }

@@ -55,6 +55,56 @@ fn skyRadiance(dirIn: vec3f) -> vec3f {
   return max(sky, vec3f(0.0));
 }
 
+// 太陽盤面輻射：僅當天空啟用、有首個方向光（lights[0]）且 sunAngularRadiusDeg > 0。
+// 天空 skyRadiance 在盤面內回傳 0，此處以 ω = π·sin²A 將方向光換算為盤面 radiance（能量守恆）。
+fn sunDiscRadiance(dirIn: vec3f) -> vec3f {
+  if (!skyEnabled()) {
+    return vec3f(0.0);
+  }
+  let angDeg = params.skySun.w;
+  if (angDeg <= 0.0 || params.info.z == 0u) {
+    return vec3f(0.0);
+  }
+  let l0 = lights[0];
+  if (l0.lightType != 0u) {
+    return vec3f(0.0);
+  }
+  let sunDir = safeNormalize(params.skySun.xyz, vec3f(0.0, 1.0, 0.0));
+  let dir = safeNormalize(dirIn, sunDir);
+  let ang = angDeg * 0.0174532925199433;
+  let cosA = cos(ang);
+  let c = dot(dir, sunDir);
+  if (c <= cosA - 0.0015) {
+    return vec3f(0.0);
+  }
+  let edge = smoothstep(cosA - 0.0015, cosA + 0.0005, c);
+  let sinA = max(sin(ang), 1e-4);
+  let omega = PI * sinA * sinA;
+  return max(l0.color.rgb, vec3f(0.0)) / max(omega, 1e-8) * edge;
+}
+
+// ---------------- 介質霧相位函數（Henyey-Greenstein） ----------------
+
+fn phaseHG(cosTheta: f32, gIn: f32) -> f32 {
+  let g = clamp(gIn, -0.95, 0.95);
+  let d = max(1.0 + g * g - 2.0 * g * cosTheta, 1e-4);
+  return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));
+}
+
+// 回傳以 +Z 為入射方向的局部座標單位向量（cosθ 分布精確符合 phaseHG）
+fn sampleHG(gIn: f32, u1: f32, u2: f32) -> vec3f {
+  let g = clamp(gIn, -0.95, 0.95);
+  var cosTheta: f32;
+  if (abs(g) < 1e-3) {
+    cosTheta = 1.0 - 2.0 * u1;
+  } else {
+    let s = (1.0 - g * g) / max(1.0 - g + 2.0 * g * u1, 1e-5);
+    cosTheta = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+  }
+  let sinT = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+  let phi = TWO_PI * u2;
+  return vec3f(sinT * cos(phi), sinT * sin(phi), cosTheta);
+}
 
 struct SurfaceInput {
   matIndex: u32,

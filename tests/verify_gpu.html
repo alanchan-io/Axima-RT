@@ -700,6 +700,225 @@ await runTest('Bloom：亮部擷取 + 高斯模糊（bloomA 非零且擴散）�
   assert(outside > 20, `bloom should spread via Gaussian blur (outside bright core: ${outside})`);
 });
 
+// ============ T12a：介質霧吸收（PT：Beer-Lambert 透射率與參數驗證） ============
+
+await runTest('Fog：PT 純吸收介質霧（中心透射率 ≈ exp(-0.7)、角落光束提前離開 slab、參數驗證）', async () => {
+  const scene = new Scene();
+  const backdrop = makeMesh(createPlane({ width: 6, depth: 6 }),
+    new Material({ baseColor: [0, 0, 0], emissiveColor: 0xffffff, emissiveStrength: 1.0, roughness: 1.0, metallic: 0, castShadow: false }),
+    [0, 0, -1], [Math.PI / 2, 0, 0]);
+  scene.add(backdrop);
+  const cam = makeCamera([0, 0, 2.5], [0, 0, 0], 40);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({
+    canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 4, emissiveSampling: false, bloom: false,
+    fog: { enabled: true, density: 0.2, heightMin: -0.6, heightMax: 0.6, anisotropy: 0.0, albedo: [0, 0, 0] },
+  });
+  await r.init();
+  for (let i = 0; i < 24; i++) r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T12a');
+  const key = (r._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+  const a = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+  checkFinite(a, 'fog absorption accum');
+  const ctr = regionMean(a, W / 2 - 6, H / 2 - 6, W / 2 + 6, H / 2 + 6);
+  const corner = regionMean(a, 0, 0, 4, 4);
+  // 解析 slab 透射率（與 _packCamera 相同射線模型：相機 (0,0,2.5) 看向 -Z、垂直 fov 40°、backdrop z=-1、slab y∈[-0.6,0.6]）
+  const expectedSlabT = (x0, y0, x1, y1) => {
+    const tanY = Math.tan((40 * Math.PI / 180) / 2);
+    let sum = 0, n = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const ndcX = ((x + 0.5) / W) * 2 - 1;
+      const ndcY = 1 - ((y + 0.5) / H) * 2;
+      const dx = ndcX * (W / H) * tanY, dy = ndcY * tanY, dz = -1;
+      const len = Math.hypot(dx, dy, dz);
+      const uy = dy / len, uz = dz / len;
+      const tHit = (-1 - 2.5) / uz;
+      let lo = 0, hi = tHit;
+      const ta = (-0.6 - 0) / uy, tb = (0.6 - 0) / uy; // uy=0 → ±Infinity，自然退化為全程留在 slab
+      lo = Math.max(lo, Math.min(ta, tb));
+      hi = Math.min(hi, Math.max(ta, tb));
+      sum += Math.exp(-0.2 * Math.max(0, hi - lo));
+      n++;
+    }
+    return sum / n;
+  };
+  const expCorner = expectedSlabT(0, 0, 4, 4);
+  // 中心射線全程留在 slab 內（相機與 backdrop 都在 y=0）：L ≈ 3.5m → R = exp(-0.2·3.5) = exp(-0.7) ≈ 0.4966
+  assert(Math.abs(ctr[0] - Math.exp(-0.7)) < 0.06, `fog absorption center R expected ≈ exp(-0.7)=${fmt(Math.exp(-0.7))}, got ${fmt(ctr[0])}`);
+  // 角落 (0,0,4,4) 射線在 y=+0.6 處提前離開 slab（L≈2.07m，非 3.5m）→ 解析透射率 ≈ 0.661（明顯亮於中心但非無霧的 1.0）。
+  // 容差 ±0.08：analog 自由飛行取樣下 16 px × 24 樣本之 σ≈0.024（約 3.3σ）；解析式（ω=0）為零變異數。
+  assertClose(corner[0], expCorner, 0.08, 'fog corner slab transmittance');
+  r.dispose();
+  canvas.remove();
+
+  // 對照：關閉霧（fog:false）時角落與中心皆為 backdrop 自發光 1.0（證明角落 < 1 是霧造成，而非 backdrop 未覆蓋）
+  const canvasOff = makeCanvas();
+  const rOff = new PrismRT({ canvas: canvasOff, scene, camera: cam, sky: false, denoise: false, maxBounces: 4, emissiveSampling: false, bloom: false, fog: false });
+  await rOff.init();
+  rOff.renderFrame(1 / 60);
+  await settle(rOff.device);
+  assertNoValidation(rOff, 'T12a fog-off');
+  const keyOff = (rOff._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+  const aOff = await readBack(rOff.device, rOff.pathTracer.textures[keyOff].texture, 'rgba32float');
+  checkFinite(aOff, 'fog-off accum');
+  assertClose(regionMean(aOff, 0, 0, 4, 4)[0], 1.0, 0.04, 'fog-off corner');
+  assertClose(regionMean(aOff, W / 2 - 6, H / 2 - 6, W / 2 + 6, H / 2 + 6)[0], 1.0, 0.04, 'fog-off center');
+  rOff.dispose();
+  canvasOff.remove();
+
+  // fog 參數驗證（constructor 於 init 前驗證；不需 await）
+  const tmpCanvas = makeCanvas();
+  try {
+    new PrismRT({ canvas: tmpCanvas, scene, camera: cam, fog: { density: -1 } });
+    throw new Error('should throw');
+  } catch (e) {
+    assert(/PrismRT/.test(e.message) && /should throw/.test(e.message) === false, 'fog validation');
+  } finally {
+    tmpCanvas.remove();
+  }
+});
+
+// ============ T12b：介質霧散射（PT：HG 正向散射的太陽內散射） ============
+
+await runTest('Fog：PT 散射將太陽光散射進相機（中心帶亮度 > 0.02）、關閉時為黑', async () => {
+  const run = async (fogOpt) => {
+    const scene = new Scene();
+    // 黑色背景牆放到 z=-30：太陽光行進方向 (0,-0.447,0.894)（光源在 -z 側、朝相機方向散射 → g=0.5 正向散射），
+    // 朝太陽的 shadow ray 方向為 (0,0.447,-0.894)。若牆在 z=-10，slab 內所有散射點的 NEE shadow ray 都會打在牆上（全遮蔽）；
+    // 移到 z=-30 後，z∈(-10,2] 的散射點 shadow ray 於 z=-30 時 y≥10（越過 20×20 牆頂）→ 不受遮蔽。
+    const backdrop = makeMesh(createPlane({ width: 20, depth: 20 }),
+      new Material({ baseColor: [0, 0, 0], emissiveStrength: 0, roughness: 1.0, metallic: 0, castShadow: false }),
+      [0, 0, -30], [Math.PI / 2, 0, 0]);
+    scene.add(backdrop);
+    const sun = new Light('directional', { color: 0xffffff, intensity: 3.0 });
+    sun.position.set(0, 4, -6);
+    sun.lookAt([0, 0, 2]);
+    scene.add(sun);
+    const cam = makeCamera([0, 1.0, 2.0], [0, 1.0, -1.0], 50);
+    scene.add(cam);
+    const canvas = makeCanvas();
+    const r = new PrismRT({
+      canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 4, emissiveSampling: false, bloom: false,
+      fog: fogOpt,
+    });
+    await r.init();
+    for (let i = 0; i < 48; i++) r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, `T12b fog=${!!fogOpt}`);
+    const key = (r._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+    const a = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+    checkFinite(a, 'fog scatter accum');
+    const band = regionMean(a, Math.floor(W * 0.25), Math.floor(H * 0.35), Math.floor(W * 0.75), Math.floor(H * 0.65));
+    const corner = regionMean(a, 0, 0, 4, 4);
+    r.dispose();
+    canvas.remove();
+    return { band, corner };
+  };
+  const on = await run({ enabled: true, density: 0.15, heightMin: 0.0, heightMax: 2.0, anisotropy: 0.5, albedo: [1, 1, 1] });
+  assert(lum(on.band) > 0.02, `fog in-scattered sunlight should brighten center band: lum=${fmt(lum(on.band))}`);
+  const off = await run(false);
+  assert(lum(off.band) < 1e-4 && lum(off.corner) < 1e-4, `fog-off control should be black: band=${fmt(lum(off.band))} corner=${fmt(lum(off.corner))}`);
+});
+
+// ============ T13：多燈功率加權 NEE（PT） ============
+
+await runTest('PT：多燈功率加權 NEE（兩方向光總輻照度 π → 亮度 ≈0.5）', async () => {
+  const scene = new Scene();
+  const plane = makeMesh(createPlane({ width: 2, depth: 2 }),
+    new Material({ baseColor: [0.5, 0.5, 0.5], roughness: 1.0, metallic: 0 }), [0, 0, 0]);
+  scene.add(plane);
+  const lightA = new Light('directional', { color: 0xffffff, intensity: Math.PI / 4 });
+  lightA.position.set(0, 5, 0); lightA.lookAt([0, 0, 0]);
+  scene.add(lightA);
+  const lightB = new Light('directional', { color: 0xffffff, intensity: (3 * Math.PI) / 4 });
+  lightB.position.set(0, 5, 0); lightB.lookAt([0, 0, 0]);
+  scene.add(lightB);
+  const cam = makeCamera([0, 1.3, 0.9], [0, 0, 0], 55);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({ canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 4, emissiveSampling: false, bloom: false });
+  await r.init();
+  for (let i = 0; i < 48; i++) r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T13');
+  assert(r.stats.lights === 2, `expected 2 lights packed, got ${r.stats.lights}`);
+  const key = (r._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+  const accum = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+  const gbuf = await readBack(r.device, r.pathTracer.textures.gbufNormalDepth.texture, 'rgba32float');
+  checkFinite(accum, 'T13 accum'); checkFinite(gbuf, 'T13 gbuf');
+  let sumL = 0, n = 0;
+  for (let i = 0; i < W * H; i++) {
+    if (gbuf[i * 4 + 3] < 1e5) {
+      sumL += lum([accum[i * 4], accum[i * 4 + 1], accum[i * 4 + 2]]);
+      n++;
+    }
+  }
+  assert(n > W * H * 0.5, `plane should cover >50% of view (hit ${n}/${W * H})`);
+  const meanL = sumL / n;
+  // 期望 albedo/π × (π/4 + 3π/4) = 0.5；未乘 1/P 的均勻選燈會得到 ≈0.25
+  assert(meanL > 0.5 * 0.86 && meanL < 0.5 * 1.18, `multi-light NEE expected ≈0.5 (0.43..0.59), got ${fmt(meanL)}`);
+  r.dispose();
+  canvas.remove();
+});
+
+// ============ T14：太陽盤面輻射（PT + Hybrid） ============
+
+await runTest('Solar disc：PT 與 Hybrid 太陽盤面亮度（radiance = E/(π sin²4°) ≈ 196，中心區域 > 10）', async () => {
+  const build = () => {
+    const scene = new Scene();
+    const tiny = makeMesh(createPlane({ width: 0.01, depth: 0.01 }), new Material({ baseColor: [1, 1, 1] }), [0, -200, 0]);
+    scene.add(tiny);
+    const sun = new Light('directional', { color: 0xffffff, intensity: 3.0 });
+    sun.position.set(0, 5, 0); sun.lookAt([0, 0, 0]);
+    scene.add(sun);
+    const cam = makeCamera([0, 0, 0], [0.08, 1, 0], 55);
+    scene.add(cam);
+    return { scene, cam };
+  };
+  // clampRadiance: 0（停用）— 預設 24 的 firefly clamp 會把盤面 radiance ≈196 截斷，無法量測真實盤面亮度
+  {
+    const { scene, cam } = build();
+    const canvas = makeCanvas();
+    const r = new PrismRT({
+      canvas, scene, camera: cam, sky: { sunAngularRadius: 4.0 }, denoise: false, maxBounces: 1,
+      emissiveSampling: false, bloom: false, clampRadiance: 0,
+    });
+    await r.init();
+    for (let i = 0; i < 6; i++) r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, 'T14 PT');
+    const key = (r._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+    const a = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+    checkFinite(a, 'T14 PT accum');
+    const ctr = regionMean(a, W / 2 - 3, H / 2 - 3, W / 2 + 3, H / 2 + 3);
+    assert(lum(ctr) > 1e-3, `PT sun disc center must not be black: ${fmt(lum(ctr))}`);
+    assert(lum(ctr) > 10, `PT sun disc radiance center region should be > 10 (disc ≈196), got ${fmt(lum(ctr))}`);
+    r.dispose();
+    canvas.remove();
+  }
+  {
+    const { scene, cam } = build();
+    const canvas = makeCanvas();
+    const r = new PrismRT({
+      canvas, scene, camera: cam, mode: 'hybrid', sky: { sunAngularRadius: 4.0 }, msaa: 1, ssao: false,
+      bloom: false, clampRadiance: 0,
+    });
+    await r.init();
+    r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, 'T14 Hybrid');
+    const hdr = await readBack(r.device, r.hybrid.hdrTexture, 'rgba16float');
+    checkFinite(hdr, 'T14 Hybrid hdr');
+    const ctr = regionMean(hdr, W / 2 - 4, H / 2 - 4, W / 2 + 4, H / 2 + 4);
+    assert(lum(ctr) > 1e-3, `Hybrid sun disc center must not be black: ${fmt(lum(ctr))}`);
+    assert(lum(ctr) > 10, `Hybrid sun disc radiance center region should be > 10 (disc ≈196), got ${fmt(lum(ctr))}`);
+    r.dispose();
+    canvas.remove();
+  }
+});
+
 // ============ T7：Lifecycle（device lost / dispose 後 throw） ============
 
 await runTest('生命週期：dispose 後 renderFrame throw、destroy() 正常', async () => {

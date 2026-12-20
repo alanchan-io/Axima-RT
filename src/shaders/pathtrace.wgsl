@@ -58,16 +58,47 @@ fn emissionClamp(c: vec3f, maxL: f32) -> vec3f {
   return c;
 }
 
+// 功率加權選燈：P(i) = p_i / totalPower，p_i = luminance(color.rgb)（已含 intensity）；無有效功率回傳 0
 fn sampleAnalyticLights(s: Surface, worldPos: vec3f, uLight: f32, u1: f32, u2: f32) -> vec3f {
-  let nL = params.info.z;
+  let nL = min(params.info.z, 64u);
   if (nL == 0u) {
     return vec3f(0.0);
   }
-  let idx = min(u32(uLight * f32(nL)), nL - 1u);
-  let light = lights[idx];
-  if (light.params.w < 0.5) {
+  var totalPower: f32 = 0.0;
+  for (var i0: u32 = 0u; i0 < nL; i0 = i0 + 1u) {
+    let lc0 = lights[i0];
+    if (lc0.params.w > 0.5) {
+      let pw0 = max(luminance(max(lc0.color.rgb, vec3f(0.0))), 0.0);
+      totalPower = totalPower + pw0;
+    }
+  }
+  if (totalPower <= 1e-8) {
     return vec3f(0.0);
   }
+  let pickTarget = clamp(uLight, 0.0, 0.999999) * totalPower;
+  var chosenIdx: u32 = 0xFFFFFFFFu;
+  var chosenPower: f32 = 0.0;
+  var acc: f32 = 0.0;
+  for (var i1: u32 = 0u; i1 < nL; i1 = i1 + 1u) {
+    let lc1 = lights[i1];
+    if (lc1.params.w <= 0.5) {
+      continue;
+    }
+    let pw1 = max(luminance(max(lc1.color.rgb, vec3f(0.0))), 0.0);
+    if (pw1 <= 0.0) {
+      continue;
+    }
+    acc = acc + pw1;
+    if (pickTarget < acc) {
+      chosenIdx = i1;
+      chosenPower = pw1;
+      break;
+    }
+  }
+  if (chosenIdx == 0xFFFFFFFFu) {
+    return vec3f(0.0);
+  }
+  let light = lights[chosenIdx];
   var wi = vec3f(0.0, 1.0, 0.0);
   var E = vec3f(0.0);
   var maxDist: f32 = 1e9;
@@ -117,7 +148,87 @@ fn sampleAnalyticLights(s: Surface, worldPos: vec3f, uLight: f32, u1: f32, u2: f
   if (maxComponent3(sh) <= 0.0) {
     return vec3f(0.0);
   }
-  return f * (cosL * 1.0) * E * sh;
+  return f * (cosL * 1.0) * E * sh * (totalPower / max(chosenPower, 1e-8));
+}
+
+// 介質霧散射事件的解析燈光 NEE：與表面版本相同的功率加權選燈與衰減契約。
+// 方向光視為無限遠固定方向；回傳 phaseHG(cosθ) × E × 穿透率 × (totalPower / chosenPower)。
+fn neeFogLights(rd: vec3f, p: vec3f, uLight: f32, u1: f32, u2: f32, g: f32) -> vec3f {
+  let nL = min(params.info.z, 64u);
+  if (nL == 0u) {
+    return vec3f(0.0);
+  }
+  var totalPower: f32 = 0.0;
+  for (var j0: u32 = 0u; j0 < nL; j0 = j0 + 1u) {
+    let lc0 = lights[j0];
+    if (lc0.params.w > 0.5) {
+      let pw0 = max(luminance(max(lc0.color.rgb, vec3f(0.0))), 0.0);
+      totalPower = totalPower + pw0;
+    }
+  }
+  if (totalPower <= 1e-8) {
+    return vec3f(0.0);
+  }
+  let pickTarget = clamp(uLight, 0.0, 0.999999) * totalPower;
+  var chosenIdx: u32 = 0xFFFFFFFFu;
+  var chosenPower: f32 = 0.0;
+  var acc: f32 = 0.0;
+  for (var j1: u32 = 0u; j1 < nL; j1 = j1 + 1u) {
+    let lc1 = lights[j1];
+    if (lc1.params.w <= 0.5) {
+      continue;
+    }
+    let pw1 = max(luminance(max(lc1.color.rgb, vec3f(0.0))), 0.0);
+    if (pw1 <= 0.0) {
+      continue;
+    }
+    acc = acc + pw1;
+    if (pickTarget < acc) {
+      chosenIdx = j1;
+      chosenPower = pw1;
+      break;
+    }
+  }
+  if (chosenIdx == 0xFFFFFFFFu) {
+    return vec3f(0.0);
+  }
+  let light = lights[chosenIdx];
+  var wi = vec3f(0.0, 1.0, 0.0);
+  var E = vec3f(0.0);
+  var maxDist: f32 = 1e9;
+  if (light.lightType == 0u) {
+    wi = safeNormalize(-light.direction, vec3f(0.0, 1.0, 0.0));
+    E = light.color.rgb;
+  } else {
+    let toL = light.position - p;
+    let d2 = max(dot(toL, toL), 1e-6);
+    let d = sqrt(d2);
+    wi = toL / d;
+    var atten = 1.0 / d2;
+    if (light.range > 0.0) {
+      let w = clamp(1.0 - d2 / (light.range * light.range), 0.0, 1.0);
+      atten = atten * w * w;
+    }
+    if (light.lightType == 2u) {
+      let dirN = safeNormalize(light.direction, vec3f(0.0, -1.0, 0.0));
+      let cosA = dot(-wi, dirN);
+      atten = atten * smoothstep(light.params.x, light.params.y, cosA);
+    }
+    E = light.color.rgb * atten;
+    maxDist = d;
+  }
+  if (maxComponent3(E) <= 0.0) {
+    return vec3f(0.0);
+  }
+  let ph = phaseHG(dot(rd, wi), g);
+  if (!(ph >= 0.0) || ph > 1e6) {
+    return vec3f(0.0);
+  }
+  let sh = traceShadow(p + wi * 2e-4, wi, max(maxDist - 2e-4, 0.0));
+  if (maxComponent3(sh) <= 0.0) {
+    return vec3f(0.0);
+  }
+  return vec3f(ph) * E * sh * (totalPower / max(chosenPower, 1e-8));
 }
 
 fn sampleEmissiveNEE(s: Surface, worldPos: vec3f, rng: ptr<function, Rng>) -> vec3f {
@@ -238,6 +349,53 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let tMin: f32 = select(1e-6, 0.0, bounce == 0);
     let hit = traceClosest(ro, rd, tMin, 1e9, skipInst);
     skipInst = 0xFFFFFFFFu;
+
+    // ---- 介質霧（flag bit4）：slab 內 analog 自由飛行（散射 albedo ω、吸收 1−ω） ----
+    let fogOn = (params.flags.x & 16u) != 0u && params.misc.x > 0.0;
+    if (fogOn) {
+      let tSegMax: f32 = select(1e5, hit.t, hit.hit);
+      let span = mediumSlabSpan(ro, rd, tSegMax);
+      let segLen = max(span.y - span.x, 0.0);
+      if (segLen > 0.0) {
+        let sigmaT = params.misc.x;
+        let fogAlb = clamp(params.fogAlbedo.rgb, vec3f(0.0), vec3f(1.0));
+        if (bounce + 1 < i32(maxBounces)) {
+          if (maxComponent3(fogAlb) <= 0.0) {
+            // ω = 0：純吸收，解析 Beer-Lambert 穿透率（與 analog 自由飛行同期望值、零變異數）
+            throughput = throughput * vec3f(exp(-sigmaT * segLen));
+          } else {
+            let uS = max(rngFloat(&rng), 1e-6);
+            let sFlight = -log(1.0 - uS) / sigmaT;
+            if (sFlight < segLen) {
+              let tScatter = span.x + sFlight;
+              let pScatter = ro + rd * tScatter;
+              throughput = throughput * fogAlb;
+              if (maxComponent3(throughput) < 1e-5) {
+                break;
+              }
+              let gFog = clamp(params.misc.w, -0.95, 0.95);
+              let localD = sampleHG(gFog, rngFloat(&rng), rngFloat(&rng));
+              let onbFog = buildONB(rd);
+              let newDir = safeNormalize(onbFog * localD, rd);
+              if (nLights > 0u) {
+                let cFog = neeFogLights(rd, pScatter, rngFloat(&rng), rngFloat(&rng), rngFloat(&rng), gFog);
+                L = L + throughput * emissionClamp(cFog, params.clamp.x);
+              }
+              prevPdf = phaseHG(dot(rd, newDir), gFog);
+              lastSpecular = false;
+              ro = pScatter + newDir * max(1e-4, tScatter * 1e-4);
+              rd = newDir;
+              continue;
+            }
+            // 未散射（事件機率 exp(−σ_t·segLen)）：analog 自由飛行已隱含穿透率，不再重複乘上 exp(−σ_t·segLen)
+          }
+        } else {
+          // 最後一次 bounce：不再取散射事件，僅套用 Beer-Lambert 穿透率
+          throughput = throughput * vec3f(exp(-sigmaT * segLen));
+        }
+      }
+    }
+
     if (!hit.hit) {
       let skyCol = skyRadiance(rd);
       if (isFirstInteraction && !depthWritten) {
@@ -245,7 +403,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         textureStore(gbufAlbedo, pix, vec4f(sanitizeColor(skyCol), 1.0));
         depthWritten = true;
       }
-      L = L + throughput * skyCol;
+      // 太陽盤面：相機直視（primary 初始 lastSpecular=true）或鏡面彈跳後才加；
+      // 漫反射逃逸與介質霧散射後（lastSpecular=false）僅加 skyRadiance，太陽由各自 NEE 負責避免重複。
+      var skyContribution = skyCol;
+      if (lastSpecular) {
+        skyContribution = skyContribution + sunDiscRadiance(rd);
+      }
+      L = L + throughput * skyContribution;
       break;
     }
 

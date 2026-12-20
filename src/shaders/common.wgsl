@@ -99,12 +99,12 @@ struct FrameParams {       // 256 bytes
   water: vec4f,            // 112 rippleScale, rippleStrength, time, pad
   viewport: vec4f,         // 128 internalW, internalH, canvasW, canvasH
   emissive: vec4f,         // 144 totalArea, selectionProb, pad, pad
-  misc: vec4f,             // 160
-  reserved0: vec4f,        // 176
-  reserved1: vec4f,        // 192
-  reserved2: vec4f,        // 208
-  reserved3: vec4f,        // 224
-  reserved4: vec4f,        // 240
+  misc: vec4f,             // 160 fogDensity, fogHeightMin, fogHeightMax, fogAnisotropy
+  fogAlbedo: vec4f,        // 176 fogAlbedoColor.rgb, pad
+  reserved0: vec4f,        // 192
+  reserved1: vec4f,        // 208
+  reserved2: vec4f,        // 224
+  reserved3: vec4f,        // 240
 };
 
 struct ShadowUBO {         // 64 bytes

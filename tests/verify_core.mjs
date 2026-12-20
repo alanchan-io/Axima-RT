@@ -871,6 +871,7 @@ test('shaders: bindings, entry points, assembly order, custom injection', async 
   const bindings = (src) => [...src.matchAll(/@group\(0\)\s*@binding\((\d+)\)/g)].map((m) => Number(m[1])).sort((a, b) => a - b);
   const hasAll = (arr, n) => { for (let i = 0; i <= n; i++) assert(arr.includes(i), `missing binding ${i}`); };
   const pt = await loadShader('pathtrace');
+  const common = globalThis.__PRISM_INLINE_SHADERS__['common.wgsl'];
   hasAll(bindings(pt), 18);
   assert(pt.includes('fn traceClosest(') && pt.includes('fn main(') && pt.includes('fn evalOpaqueBsdf(') && pt.includes('fn buildSurface('), 'pt symbols');
   assert(pt.indexOf('===== common.wgsl') < pt.indexOf('===== procedural.wgsl') && pt.indexOf('===== procedural.wgsl') < pt.indexOf('===== bsdf.wgsl') && pt.indexOf('===== bsdf.wgsl') < pt.indexOf('===== bvh.wgsl') && pt.indexOf('===== bvh.wgsl') < pt.indexOf('===== pathtrace.wgsl'), 'pt assembly order');
@@ -878,6 +879,12 @@ test('shaders: bindings, entry points, assembly order, custom injection', async 
   hasAll(bindings(hy), 14);
   assert(hy.includes('fn vsShadow(') && hy.includes('fn vsMain(') && hy.includes('fn fsMain(') && hy.includes('fn vsSky(') && hy.includes('fn fsSky(') && hy.includes('fn vsSpotShadow(') && hy.includes('fn vsDepth('), 'hybrid entry points');
   assert(hy.includes('fn sampleSpotShadow(') && hy.includes('fn skyPrefilter(') && hy.includes('fn skyDiffuse(') && hy.includes('fn envBRDFApprox(') && hy.includes('fn fresnelSchlickRoughness('), 'hybrid spot/IBL functions');
+  // M8：介質霧（slab 自由飛行 + 解析穿透率）、功率加權多燈 NEE、太陽盤面、HG 相位
+  for (const s of ['fn sunDiscRadiance(', 'fn phaseHG(', 'fn sampleHG(', 'fn mediumSlabSpan(', 'fn mediumTransmittance(', 'fn traceShadowCore(', 'fn traceShadow(', 'fn neeFogLights(']) assert(pt.includes(s), `pt M8 symbol ${s}`);
+  assert(pt.includes('params.fogAlbedo') && pt.includes('params.misc.w') && pt.includes('sunDiscRadiance('), 'pt M8 fog/sun disc usage');
+  assert(pt.includes('totalPower') && pt.includes('chosenPower'), 'pt power-weighted NEE');
+  assert(hy.includes('fn sunDiscRadiance(') && hy.indexOf('sunDiscRadiance', hy.indexOf('fn fsSky')) > 0, 'hybrid fsSky sun disc');
+  assert(common.includes('fogAlbedo'), 'common FrameParams fogAlbedo');
   assert(!hy.includes('===== bvh.wgsl'), 'hybrid excludes bvh');
   const dn = await loadShader('denoise');
   hasAll(bindings(dn), 5);
@@ -894,7 +901,6 @@ test('shaders: bindings, entry points, assembly order, custom injection', async 
   const comp = await loadShader('composite');
   hasAll(bindings(comp), 2);
   assert(comp.includes('fn vsComposite(') && comp.includes('fn fsComposite('), 'composite entries');
-  const common = globalThis.__PRISM_INLINE_SHADERS__['common.wgsl'];
   for (const s of ['struct SpotShadowUBO', 'struct SpotLayerUBO', 'struct SSAOParams', 'struct BloomParams']) assert(common.includes(s), `common.wgsl ${s}`);
 
   // 自訂程序化注入

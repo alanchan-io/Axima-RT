@@ -237,13 +237,13 @@ renderer.onUpdate = (dt) => controls.update(dt);
 - `parseMTL(text) -> { materials: Map<string, Material>, warnings: string[] }`
 - `parseOBJ(text, { mtlText?, flipV = true } = {}) -> { root: Group, materials: Material[], warnings: string[] }`
 - `loadOBJ(url, opts = {}) -> Promise<Group>`：`opts.mtlText` / `opts.mtlUrl` / `opts.flipV`；`group.userData.warnings`、`group.userData.materials`。
-- 支援 `v / vt / vn / f`（含負索引與多邊形 fan 三角化）、`o / g / usemtl / mtllib`、行接續 `\`；MTL 支援 `Kd / Ks / Ns / d / Pr / Pm / Ke / Ni / illum`；貼圖與未知指令進 `warnings`。無 `vn` 自動 `computeNormals`。
+- 支援 `v / vt / vn / f`（含負索引與多邊形 fan 三角化）、`o / g / usemtl / mtllib`、行接續 `\`；MTL 支援 `Kd / Ks / Ns / d / Pr / Pm / Ke / Ni / illum`；`Ke` 拆分為正規化 `emissive = Ke / max(Ke)` 與 `emissiveStrength = max(Ke)`（`Ke = 0` → 黑色 emissive、strength 1）；貼圖與未知指令進 `warnings`。作者 `vn` 一律保留，缺 `vn` 的頂點逐頂點以 `computeNormals` 補齊；`s off`／`s 0` 時缺 `vn` 的面使用平面法線。
 
 ### glb_loader.js
 - `parseGLB(arrayBuffer, { decodeImage?, atlasMaxSize = 4096 } = {}) -> Promise<{ root, atlases: { albedo, normal, orm } | null, materials, warnings }>`
 - `loadGLB(url, opts = {}) -> Promise<Group>`：`root.userData.prismAtlases`、`root.userData.warnings`、`root.userData.materials`。
 - `decodeImage(bytes: Uint8Array, mimeType: string) -> Promise<{ width, height, data: Uint8Array RGBA }>`；預設解碼器只在函式內使用 `createImageBitmap` + `OffscreenCanvas`（兩者皆以 `typeof` 防護）；Node 無解碼器時記 warning 並跳過貼圖。
-- 支援 TRIANGLES 靜態網格、TRS/matrix 節點階層、多 primitive、`pbrMetallicRoughness`（baseColor / metallicRoughness / normal / occlusion / emissive、`KHR_materials_emissive_strength`）；三張圖集 albedo（baseColor+emissive）、normal、orm（R=AO、G=roughness、B=metallic）；`maps.*.rect` 來自 `atlas.uvRect`，`tile` 依 sampler wrap（REPEAT=10497）。`MASK/BLEND` 降級 OPAQUE、Draco/KTX2/meshopt/動畫/蒙皮/morph/非 TRIANGLES → warning（Draco 等不支援 primitive 直接跳過）。
+- 支援 TRIANGLES 靜態網格、TRS/matrix 節點階層、多 primitive、`pbrMetallicRoughness`（baseColor / metallicRoughness / normal / occlusion / emissive、`KHR_materials_emissive_strength`）；`alphaMode: BLEND` 對應 `opacity = baseColorFactor[3]`（PT 隨機覆蓋、hybrid 預乘 alpha 混合）；三張圖集 albedo（baseColor+emissive）、normal、orm（R=AO、G=roughness、B=metallic）；`maps.*.rect` 來自 `atlas.uvRect`，`tile` 依 sampler wrap（REPEAT=10497）。`MASK` 降級 OPAQUE、Draco/KTX2/meshopt/動畫/蒙皮/morph/非 TRIANGLES → warning（Draco 等不支援 primitive 直接跳過）。
 
 ---
 
@@ -260,16 +260,24 @@ const renderer = new PrismRT({
   clampIndirect: 8.0, clampRadiance: 24.0, rrStartBounce: 3, rrFactor: 0.9,
   denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 } | false,
   sky: { rayleigh: 1.0, mie: 0.05, mieG: 0.8, intensity: 0.6, groundColor: 0x8a877e, horizonBlend: 0.16, sunAngularRadius: 0.53 } | false,
+  fog: false | { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1] }, // PT 介質霧（水平 slab）；hybrid 不套用
   wind: { enabled: false, strength: 0.03, speed: 1.6, turbulence: 2.0 },
   water: { enabled: true, scale: 6.0, strength: 0.35 },
   resolutionScale: 1.0,                   // (0,1] 內部解析度比例（blit 手動雙線性放大）
   maxPixelRatio: 2, autoResize: true,
-  shadowMapSize: 2048,                    // 64..8192
+  shadowMapSize: 2048,                    // 64..8192（方向光）
+  spotShadowMapSize: 1024,                // 64..8192（每層 spot 陰影貼圖；最多 4 盞）
+  ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 } | false, // hybrid 螢幕空間 AO
+  bloom: { enabled: true, threshold: 1.1, strength: 0.07 } | false, // PT 與 hybrid 共用的 HDR bloom（threshold ≥ 0、strength ≥ 0）
   msaa: 4,                                // hybrid：1 | 2 | 4
   emissiveSampling: true,                 // 發光三角形 NEE/MIS 清單
   atlasMaxSize: 4096, onStats?, onLost?,
 });
 ```
+
+- `fog`：`false`（預設）停用；物件（或 `true` 使用預設值）啟用 PT 介質霧。`density` 為 extinction σ_t（≥ 0，1/m）；霧僅存在於世界 y ∈ [heightMin, heightMax]（`heightMin < heightMax`）；`anisotropy` 為 HG g ∈ (−1, 1)；`albedo` 為 3 分量 [0,1] 散射 albedo（`[0,0,0]` = 純吸收）。非法值 throw `PrismRT: fog...`。啟用時 `FrameParams.flags` bit4 與 `misc`/`fogAlbedo` 打包，PT 於自由飛行散射事件做 HG 相位 NEE，`traceShadow` 乘上解析穿透率；太陽盤面／天空逃逸語意見 AGENTS §7、§8.5。
+- `bloom`：`false` 或 `{ enabled, threshold, strength }`；`threshold`/`strength` 必須為有限且 ≥ 0 的數，否則 throw。BlitPass 先以 `bloom.wgsl` 擷取亮部並三輪可分離 Gaussian（spread 1/2/3），再於 `blit.wgsl` 以 `src + bloom · strength` 合成後套曝光與色調映射。
+- `Light` 另支援 `castShadow`（預設 `true`）：決定 hybrid 方向光（`sunLight` = 首個 directional 光，排為 `lights[0]`）與 spot 光是否繪製陰影貼圖；spot 最多 4 盞（依順序配發 layer 0..3）。
 
 ### 方法與屬性
 
@@ -279,21 +287,21 @@ const renderer = new PrismRT({
 - `setMode(mode)`、`setScene(scene)`、`setCamera(camera)`、`setAtlases({ albedo, normal, orm })`（可為 `TextureAtlas` 或 `null`）、`markDirty()`（重建場景緩衝/BVH/Atlas 綁定）、`resetAccumulation()`、`resize(w, h)`、`dispose()`。
 - `addPassHook(stage, fn)` / `removePassHook(stage, fn)`：`stage ∈ beforePathtrace, afterPathtrace, beforeDenoise, afterDenoise, beforeBlit, afterBlit, beforeShadow, beforeHybrid, afterHybrid`；`fn({ device, encoder, renderer, frame })` 可編碼自有 GPU 命令（於每幀建立的 encoder 中）。非法 stage throw。
 - 狀態：`initialized`、`lost`、`lastError`、`lastValidationError`、`time`、`animateTime`、`onUpdate`、`onStats`、`autoResize`、`stats`：
-  `{ mode, frame, samples, width, height, canvasWidth, canvasHeight, triangles, instances, drawCalls, materials, lights, emissiveTris, blasNodes, tlasNodes, frameTimeMs, fps }`。
+  `{ mode, frame, samples, width, height, canvasWidth, canvasHeight, triangles, instances, drawCalls, materials, lights, emissiveTris, blasNodes, tlasNodes, spotShadowCount, frameTimeMs, fps }`。
 - `device.lost`：停止迴圈、`renderer.lost = true`、呼叫 `onLost(info)`（未提供時 `console.error`）；之後 `renderFrame` 直接 throw。
 - 燈光數量變更需呼叫 `markDirty()`（直接增刪燈光後未重建會 throw 提示）。
 - PT 每幀 `frame.denoiseMix = blendSamples > 0 ? clamp(sampleIdx / blendSamples, 0, 1) : 0`：`blendSamples = 0`（預設）永遠套用降噪；設為正整數時，樣本數達 `blendSamples` 後平滑淡回未降噪的原始累積（供收斂後檢視無偏結果）。
 
 ### 管線摘要
-- `PathTracerPass`：`pathtrace` compute（8×8×1）+ ping-pong `accumA/B`（依 `sampleIndex` 奇偶交替讀寫）+ `denoiseA/B` + `gbufNormalDepth/gbufAlbedo`；À-Trous 迭代 `iterations` 次（步長 `1<<k`）。
-- `HybridPass`：陰影貼圖（`depth32float`，獨立 shadow bind group 避免同一 pass 讀寫）+ 主 pass（`rgba16float`，可選 MSAA resolve；天空全螢幕背景 → 不透明 → 透明依距離由遠到近）。
-- `BlitPass`：共用 `blit.wgsl`（AgX / Khronos Neutral、曝光、手動 sRGB 編碼、手動雙線性縮放）；PT 來源 `rgba32float`（unfilterable 佈局）、Hybrid 來源 `rgba16float`（float 佈局）。
+- `PathTracerPass`：`pathtrace` compute（8×8×1）+ ping-pong `accumA/B`（依 `sampleIndex` 奇偶交替讀寫）+ `denoiseA/B` + `gbufNormalDepth/gbufAlbedo`；À-Trous 迭代 `iterations` 次（步長 `1<<k`，含法線／深度／albedo／區塊亮度變異數邊緣停止權重）。支援介質霧（自由飛行散射事件 + HG 相位 NEE，見 AGENTS §7）、功率加權多解析燈 NEE（貢獻乘 `totalPower / p_i`）、`sunDiscRadiance` 太陽盤面。
+- `HybridPass`：方向光 + 最多 4 層 spot 透視陰影貼圖（`depth32float`，獨立 shadow bind group 避免同一 pass 讀寫）→ 可選 SSAO（`vsDepth` 深度預處理 → `hybrid_ao.wgsl` compute → 主 pass 後 `hybrid_composite.wgsl`）→ 主 pass（`rgba16float`，可選 MSAA resolve；天空全螢幕背景含太陽盤面 → 不透明 → 透明依距離由遠到近，玻璃／opacity 以預乘 alpha 混合）。
+- `BlitPass`：共用 `blit.wgsl`（AgX / Khronos Neutral、曝光、手動 sRGB 編碼、手動雙線性縮放）＋可選 `bloom.wgsl`（extract + 三輪 spread 1/2/3 可分離 9-tap Gaussian，HDR 合成於 blit 前）；PT 來源 `rgba32float`（unfilterable 佈局）、Hybrid 來源 `rgba16float`（float 佈局）。
 
 ---
 
 ## 13. Shader 組裝與自訂程序化契約
 
-- 拼接順序：`common.wgsl → procedural.wgsl（注入自訂片段）→ bsdf.wgsl →（PT 才加）bvh.wgsl → pathtrace.wgsl / hybrid.wgsl`；`denoise_atrous.wgsl`、`blit.wgsl` 僅拼接 `common.wgsl + entry`。
+- 拼接順序：`common.wgsl → procedural.wgsl（注入自訂片段）→ bsdf.wgsl →（PT 才加）bvh.wgsl → pathtrace.wgsl / hybrid.wgsl`；`denoise_atrous.wgsl`、`blit.wgsl`、`bloom.wgsl`、`hybrid_ao.wgsl`、`hybrid_composite.wgsl` 僅拼接 `common.wgsl + entry`。
 - 自訂程序化片段（`registerProceduralTexture`）可引用：`noiseTex`、`noiseSampler`、`params`、`common.wgsl` 與 `procedural.wgsl` 內既有函式／型別；可定義輔助函式，但必須包含 `fn prismProc_<name>(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample`。
 - 座標：`p` 為世界空間位置、`n` 為世界空間著色法線、`curv` 為曲率、`seed` 為實例 seed（`instMeta.w`）。回傳 `ProcSample(albedoMul, height, roughnessAdd, ao)`；`height` 會用於微凹凸法線差分。
 - 打包版：`dist/prismrt.js` 以 `JSON.stringify()` 逐項跳脫內聯全部 `.wgsl` 成 `INLINED_SHADERS` 對照表，並注入 `globalThis.__PRISM_INLINE_SHADERS__`；`shader_loader.js` 優先讀取內聯字串，僅在開發模式（未打包、無內聯表；`// <prism-dev-fetch>` 標記區塊）才以 `fetch(new URL('../shaders/<name>', import.meta.url))` 讀取。
