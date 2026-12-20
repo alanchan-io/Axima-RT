@@ -66,6 +66,7 @@ const DEFAULT_OPTIONS = {
   msaa: 4,
   autoResize: true,
   emissiveSampling: true,
+  temporalReprojection: true, // M18：PT 相機移動時以 history 重投影（false = 舊行為，相機動即重置累積）
   atlasMaxSize: 4096,
   onLost: null,
   onStats: null,
@@ -154,6 +155,24 @@ function mergeOptions(raw) {
   const fogRaw = raw.fog === undefined || raw.fog === null || raw.fog === false ? false : (raw.fog === true ? {} : raw.fog);
   if (fogRaw !== false && (typeof fogRaw !== 'object' || Array.isArray(fogRaw))) throw new Error('PrismRT: fog must be false, true or an options object');
   o.fog = fogRaw === false ? false : { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1], ...fogRaw };
+  if (o.fog !== false) {
+    // M17：異質介質霧（3D noise 調變密度）
+    const nz = o.fog.noise;
+    if (nz === undefined || nz === null || nz === false) {
+      o.fog.noise = false;
+    } else {
+      const n = nz === true ? {} : nz;
+      if (typeof n !== 'object' || Array.isArray(n)) throw new Error('PrismRT: fog.noise must be false, true or an options object');
+      const noise = { amount: 0.6, scale: 0.15, ...n };
+      if (typeof noise.amount !== 'number' || !Number.isFinite(noise.amount) || noise.amount < 0 || noise.amount > 1) {
+        throw new Error('PrismRT: fog.noise.amount must be a finite number in [0,1]');
+      }
+      if (typeof noise.scale !== 'number' || !Number.isFinite(noise.scale) || !(noise.scale > 0)) {
+        throw new Error('PrismRT: fog.noise.scale must be a positive finite number');
+      }
+      o.fog.noise = noise;
+    }
+  }
   o.wind = { ...DEFAULT_OPTIONS.wind, ...(raw.wind || {}) };
   o.water = { ...DEFAULT_OPTIONS.water, ...(raw.water || {}) };
   o.sky = raw.sky === false ? false : { ...DEFAULT_SKY, ...(raw.sky || {}) };
@@ -169,6 +188,7 @@ function mergeOptions(raw) {
   if (!(o.resolutionScale > 0) || o.resolutionScale > 1) throw new Error('PrismRT: resolutionScale must be in (0,1]');
   if (![1, 2, 4].includes(o.msaa)) throw new Error('PrismRT: msaa must be 1, 2 or 4');
   if (typeof o.frustumCulling !== 'boolean') throw new Error('PrismRT: frustumCulling must be a boolean');
+  if (typeof o.temporalReprojection !== 'boolean') throw new Error('PrismRT: temporalReprojection must be a boolean');
   if (!Number.isInteger(o.shadowMapSize) || o.shadowMapSize < 64 || o.shadowMapSize > 8192) throw new Error('PrismRT: shadowMapSize must be an integer in [64,8192]');
   if (!Number.isInteger(o.spotShadowMapSize) || o.spotShadowMapSize < 64 || o.spotShadowMapSize > 4096) throw new Error('PrismRT: spotShadowMapSize must be an integer in [64,4096]');
   if (o.denoise) {
@@ -290,6 +310,13 @@ export class PrismRT {
     this.envHdrView = null;
     this.envHdrSampler = null;
     this._hdriActive = false;
+    // M18 temporal reprojection（PT history：上一幀 view-projection 128B UBO）
+    this._historyBuffer = null;
+    this._histProj = new Mat4();
+    this._histView = new Mat4();
+    this._histVP = new Mat4();
+    this._histScratch = new Float32Array(32);
+    this._prevVP = null;
     this.internalSize = { width: 0, height: 0 };
     this._sizeReady = false;
     this._resetAccum = true;
@@ -348,6 +375,8 @@ export class PrismRT {
 
     this.cameraBuffer = device.createBuffer({ label: 'PrismRT:cameraUBO', size: CAMERA_UBO_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.paramsBuffer = device.createBuffer({ label: 'PrismRT:frameParamsUBO', size: FRAME_PARAMS_UBO_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    // M18：PT temporal reprojection 用：prevViewProj (mat4x4f) + info vec4f
+    this._historyBuffer = device.createBuffer({ label: 'PrismRT:historyUBO', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
     this._createNoiseResources();
     this._createAtlasResources();
@@ -1086,6 +1115,7 @@ export class PrismRT {
     this._shadowDirty = true;
     // P0-A2：切回 hybrid 時重算 IBL（_createIblResources 已與啟動模式解耦，iblPass 在 init 就建好）
     if (mode === 'hybrid') this._iblDirty = true;
+    this._prevVP = null; // M18：模式切換後 history 失效
     this.stats.mode = mode;
     return this;
   }
@@ -1117,6 +1147,7 @@ export class PrismRT {
   resetAccumulation() {
     this._resetAccum = true;
     this._sampleIndex = 0;
+    this._prevVP = null; // M18：清空 history，下一幀不再重投影
     return this;
   }
 
@@ -1182,6 +1213,7 @@ export class PrismRT {
     if (windOn) flags |= FRAME_FLAG.WIND;
     if (skyOn) flags |= FRAME_FLAG.SKY;
     if (skyOn && this._hdriActive) flags |= FRAME_FLAG.HDRI;
+    if (this.options.temporalReprojection !== false) flags |= FRAME_FLAG.TEMPORAL;
     if (emissiveNEE) flags |= FRAME_FLAG.EMISSIVE_NEE;
     if (waterOn) flags |= FRAME_FLAG.WATER;
     if (fogOn) flags |= FRAME_FLAG.FOG;
@@ -1221,6 +1253,11 @@ export class PrismRT {
     if (fogOn) {
       f32[40] = fogCfg.density; f32[41] = fogCfg.heightMin; f32[42] = fogCfg.heightMax; f32[43] = fogCfg.anisotropy;
       f32[44] = fogCfg.albedo[0]; f32[45] = fogCfg.albedo[1]; f32[46] = fogCfg.albedo[2]; f32[47] = 0;
+      // M17：fogNoise @240 = (amount, scale, 0, 0)；amount=0 時維持原本均勻解析霧
+      if (fogCfg.noise && fogCfg.noise.amount > 0) {
+        f32[60] = fogCfg.noise.amount;
+        f32[61] = fogCfg.noise.scale;
+      }
     }
     // M11 天空雲層／星空（FrameParams skyClouds@192、skyStars@208；關閉時留 0）
     if (skyOn) {
@@ -1302,11 +1339,30 @@ export class PrismRT {
     const camF32 = this._packCamera();
     // 比較時排除 index 18（動畫時間；僅影響 wind）避免時間流動使 PT 每幀重置累積
     const camChanged = !this._prevCam || !f32EqualIgnoring(camF32, this._prevCam, 18);
+    const temporalOn = this.options.temporalReprojection !== false;
+    const temporalActive = temporalOn && this.mode === 'pathtrace';
     if (camChanged) {
       this._prevCam = camF32.slice();
-      this._resetAccum = true;
+      // M18：PT 開啟 temporal reprojection 時，相機移動不再清空累積（改由 shader 重投影 + 更新權重）
+      if (!temporalActive) this._resetAccum = true;
     }
     device.queue.writeBuffer(this.cameraBuffer, 0, camF32);
+    // M18：寫入上一幀 view-projection（history UBO）；hasPrev=info.x、camMoved=info.y
+    {
+      const aspect = W / H;
+      this.camera.getProjectionMatrix(aspect, this._histProj);
+      this.camera.getViewMatrix(this._histView);
+      this._histVP.multiplyMatrices(this._histProj, this._histView);
+      const hs = this._histScratch;
+      const hasPrev = !!(this._prevVP && temporalActive);
+      if (hasPrev) hs.set(this._prevVP, 0); else hs.fill(0, 0, 16);
+      hs[16] = hasPrev ? 1 : 0;                     // hasPrev
+      hs[17] = camChanged ? 1 : 0;                  // camMoved
+      hs[18] = (hasPrev && !camChanged) ? 1 : 0;    // camStatic（同像素精確累積路徑）
+      hs[19] = 0;
+      hs.fill(0, 20, 32);
+      device.queue.writeBuffer(this._historyBuffer, 0, hs);
+    }
 
     const timeChanged = this._lastTime !== undefined && this._lastTime !== this.time;
     const windActive = !!(this.options.wind && this.options.wind.enabled && this.options.wind.strength > 0) && this._hasWindInstances;
@@ -1358,6 +1414,13 @@ export class PrismRT {
       this.hybrid.encode(encoder, frame);
     }
     device.queue.submit([encoder.finish()]);
+    // M18：本幀 VP 成為下一幀的 history
+    if (temporalActive) {
+      if (!this._prevVP) this._prevVP = new Float32Array(16);
+      this._prevVP.set(this._histVP.elements);
+    } else {
+      this._prevVP = null;
+    }
     device.popErrorScope().then((err) => {
       if (err) {
         this.lastValidationError = err.message;
@@ -1447,6 +1510,7 @@ export class PrismRT {
       if (this.noiseTexture) this.noiseTexture.destroy();
       if (this.cameraBuffer) this.cameraBuffer.destroy();
       if (this.paramsBuffer) this.paramsBuffer.destroy();
+      if (this._historyBuffer) this._historyBuffer.destroy();
     } finally {
       if (this.device) this.device.destroy();
       this.device = null;

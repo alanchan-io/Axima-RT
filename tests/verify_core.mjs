@@ -765,8 +765,16 @@ test('texture atlas: shelf packing, padding, data copy, overflow', () => {
     }
   }
   assertThrows(() => new TextureAtlas({ maxSize: 100 }), /power of two/);
-  const small = new TextureAtlas({ maxSize: 64, padding: 2 });
+  const small = new TextureAtlas({ maxSize: 64, padding: 2, autoDownsample: false });
   assertThrows(() => small.add('big', makeTile(80, 10, 1)), /overflow/);
+  // M19：預設 autoDownsample 會把超限貼圖逐級 2x2 box 降採樣至可放入圖集
+  const auto = new TextureAtlas({ maxSize: 128, padding: 2 });
+  auto.add('big8k', makeTile(256, 128, 7));
+  auto.build();
+  const autoRect = auto.getRect('big8k');
+  assert(autoRect.w === 64 && autoRect.h === 32, `autoDownsample dims ${autoRect.w}x${autoRect.h}`);
+  assert(auto.tileCount === 1, 'autoDownsample tile count');
+  assertThrows(() => new TextureAtlas({ maxSize: 64, autoDownsample: 'yes' }), /autoDownsample/);
   const over = new TextureAtlas({ maxSize: 64, padding: 2 });
   over.add('x1', makeTile(40, 40, 1)); over.add('x2', makeTile(40, 40, 2));
   assertThrows(() => over.build(), /overflow/);
@@ -1731,8 +1739,8 @@ test('zero-ui: src/ 無 DOM 污染、shader_loader 僅開發模式 fetch', () =>
     { re: /\balert\s*\(/, allow: () => false, what: 'alert(' },
     { re: /\bwindow\s*[.[]/, allow: (rel) => rel === 'src/core/controls.js', what: 'window' },
     { re: /\bnavigator\b/, allow: (rel) => rel === 'src/renderer/renderer.js', what: 'navigator' },
-    { re: /\bcreateImageBitmap\b/, allow: (rel) => rel === 'src/importers/glb_loader.js' || rel === 'src/importers/obj_loader.js', what: 'createImageBitmap' },
-    { re: /\bnew\s+OffscreenCanvas\b/, allow: (rel) => rel === 'src/importers/glb_loader.js' || rel === 'src/importers/obj_loader.js', what: 'new OffscreenCanvas' },
+    { re: /\bcreateImageBitmap\b/, allow: (rel) => rel === 'src/importers/glb_loader.js' || rel === 'src/importers/obj_loader.js' || rel === 'src/importers/image_loader.js', what: 'createImageBitmap' },
+    { re: /\bnew\s+OffscreenCanvas\b/, allow: (rel) => rel === 'src/importers/glb_loader.js' || rel === 'src/importers/obj_loader.js' || rel === 'src/importers/image_loader.js', what: 'new OffscreenCanvas' },
   ];
   for (const file of srcFiles) {
     const rel = relative(ROOT, file).split('\\').join('/');
@@ -3916,7 +3924,7 @@ test('M12: Atlas mip 鏈（層尺寸、內缩無滲色、overflow）', () => {
     check(ra, false); // 紅區不得有藍
     check(rb, true);  // 藍區不得有紅
   }
-  assertThrows(() => new TextureAtlas({ maxSize: 64 }).add('big', { width: 65, height: 1, data: new Uint8ClampedArray(65 * 4) }), /overflow/);
+  assertThrows(() => new TextureAtlas({ maxSize: 64, autoDownsample: false }).add('big', { width: 65, height: 1, data: new Uint8ClampedArray(65 * 4) }), /overflow/);
 });
 
 test('M12: shader 拼接（atlas lod / ibl entry / binding 宣告）', async () => {
@@ -4038,6 +4046,71 @@ test('M16: HDRI loader（Radiance RGBE 解碼、RLE、翻轉、half-float、Sky/
   assert(rsrc.includes('sky.hdri'), 'renderer sky.hdri option');
   const bsrc = readFileSync(join(ROOT, 'scripts/bundle.mjs'), 'utf8');
   assert(bsrc.includes("'importers/hdr_loader.js'"), 'bundle rewrites hdr_loader fetch in standalone');
+});
+
+test('M17: 異質介質霧（fog.noise、3D 噪聲密度、數值積分反演）', () => {
+  assert(GB.FRAME_PARAM_OFFSETS.fogNoise === 240 && !('reserved3' in GB.FRAME_PARAM_OFFSETS), 'fogNoise offset 240');
+  const common = readFileSync(join(ROOT, 'src/shaders/common.wgsl'), 'utf8');
+  assert(common.includes('fogNoise: vec4f'), 'FrameParams.fogNoise field');
+  const bvh = readFileSync(join(ROOT, 'src/shaders/bvh.wgsl'), 'utf8');
+  assert(bvh.includes('fn fogNoiseAmount(') && bvh.includes('fn fogLocalDensity('), 'bvh fog noise helpers');
+  assert(bvh.includes('textureSampleLevel(noiseTex, noiseSampler'), 'fog density samples noise volume');
+  assert(bvh.includes('for (var i = 0; i < 12; i = i + 1)'), 'mediumTransmittance numeric integration');
+  const pt = readFileSync(join(ROOT, 'src/shaders/pathtrace.wgsl'), 'utf8');
+  assert(pt.includes('targetTau = -log(1.0 - uS)') && pt.includes('fogLocalDensity(ro + rd * tMid)'), 'heterogeneous free-flight inversion');
+  const rsrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  assert(rsrc.includes('f32[60] = fogCfg.noise.amount') && rsrc.includes('f32[61] = fogCfg.noise.scale'), 'renderer packs fogNoise');
+});
+
+test('M18: Temporal reprojection（history UBO、重投影累積、選項校驗）', async () => {
+  assert(GB.FRAME_FLAG.TEMPORAL === 256, 'FRAME_FLAG.TEMPORAL bit8');
+  const pt = readFileSync(join(ROOT, 'src/shaders/pathtrace.wgsl'), 'utf8');
+  assert(pt.includes('struct HistoryUBO') && pt.includes('prevViewProj: mat4x4f'), 'HistoryUBO struct');
+  assert(pt.includes('@binding(21) var<uniform> history'), 'PT binding 21 history');
+  assert(pt.includes('fn historyFetch(') && pt.includes('history.prevViewProj * vec4f(wpos, 1.0)'), 'reprojection math');
+  assert(pt.includes('clamp(historyDepth, 0.0, 1e6)'), 'accum alpha stores history depth');
+  const ptjs = readFileSync(join(ROOT, 'src/renderer/path_tracer.js'), 'utf8');
+  assert(ptjs.includes('binding: 21') && ptjs.includes('buffer: r._historyBuffer'), 'PT bind group 21 history buffer');
+  const rsrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  assert(rsrc.includes('temporalReprojection') && rsrc.includes('_historyBuffer'), 'renderer temporal option + buffer');
+  assert(rsrc.includes('this._prevVP.set(this._histVP.elements)'), 'renderer records previous view-projection');
+  const { PrismRT } = await import('../src/renderer/renderer.js');
+  const fakeCanvas = { getContext() { return null; } };
+  const mk = (extra) => new PrismRT({ canvas: fakeCanvas, scene: new S.Scene(), ...extra });
+  assertThrows(() => mk({ temporalReprojection: 'yes' }), /temporalReprojection/);
+  assertThrows(() => mk({ fog: { noise: { amount: 2 } } }), /fog\.noise\.amount/);
+  assertThrows(() => mk({ fog: { noise: { scale: 0 } } }), /fog\.noise\.scale/);
+  assert(mk({}).options.temporalReprojection === true, 'temporalReprojection default true');
+  assert(mk({ fog: { noise: true } }).options.fog.noise.amount === 0.6, 'fog noise defaults');
+});
+
+test('M20: 貼圖雙模式內聯（image_loader.resolveAssetURL + --html 資產表）', async () => {
+  const IMG = await import('../src/importers/image_loader.js');
+  assert(IMG.resolveAssetURL('assets/a.png') === 'assets/a.png', 'resolveAssetURL passthrough');
+  globalThis.__PRISM_INLINE_ASSETS__ = { 'assets/a.png': 'data:image/png;base64,AA==' };
+  assert(IMG.resolveAssetURL('assets/a.png') === 'data:image/png;base64,AA==', 'resolveAssetURL uses inline map');
+  delete globalThis.__PRISM_INLINE_ASSETS__;
+  assert(IMG.loadImagePixels && IMG.loadTextureInto, 'image_loader exports');
+
+  const tmp = mkdtempSync(join(tmpdir(), 'prismrt-asset-'));
+  try {
+    const srcSpec = relative(tmp, join(ROOT, 'src/index.js')).split('\\').join('/');
+    writeFileSync(join(tmp, 'tiny.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const page = `<!doctype html><html><body><canvas></canvas><script type="module">
+import { loadTextureInto, loadImagePixels } from '${srcSpec}';
+const p = ['./tiny.png'];
+window.__a = [typeof loadTextureInto, typeof loadImagePixels, p];
+</script></body></html>`;
+    writeFileSync(join(tmp, 'in.html'), page, 'utf8');
+    const outPath = join(tmp, 'out.html');
+    execFileSync(process.execPath, [join(ROOT, 'scripts/bundle.mjs'), '--html', join(tmp, 'in.html'), '--out', outPath], { cwd: ROOT, stdio: 'pipe' });
+    const html = readFileSync(outPath, 'utf8');
+    assert(html.includes('__PRISM_INLINE_ASSETS__'), 'inline asset table injected');
+    assert(html.includes('data:image/png;base64,'), 'local png inlined as data URI');
+    assert(html.includes('"./tiny.png"') && html.includes('iVBORw0KGgo'), 'asset key + png bytes embedded');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 // ============ 主執行器 ============

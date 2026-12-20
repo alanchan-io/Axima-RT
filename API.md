@@ -943,3 +943,23 @@ node scripts/bundle.mjs --html examples/minimal.html --out dist/minimal.standalo
 - `package.json`: `"types": "types/prismrt.d.ts"`, `"exports": { ".": { "types": "./types/prismrt.d.ts", "default": "./src/index.js" } }`.
 - No compilation needed: you can directly `import { PrismRT, Vec3, loadGLB } from 'prismrt'` (or a relative path to `src/index.js`) in a TypeScript project; `verify_core` checks that every exported name appears in the d.ts. Maintained manually; update it in sync whenever a public export is added.
 
+
+---
+
+## M15–M20 增補 / Addendum (M15–M20)
+
+### 中文摘要
+- **M15 發光體（`InstancedMesh`）**：`_uploadScene` 以每實例世界矩陣展開 InstancedMesh 的發光三角形入 `emissiveTris`（CDF + MIS），受 `MAX_EMISSIVE_TRIS = 65536` 限制；`emissiveSampling:false` 停用。
+- **M16 HDRI**：`parseHDR(input) -> { width, height, data: Float32Array, exposure }`（Radiance `.hdr` RGBE；新式 RLE / 舊式 1,1,1,E / 平坦 / ±Y±X 翻轉）；`loadHDR(source)`（URL/data URI/位元組/已解析）；`floatToHalf(v)`；`hdrToRGBA16F(hdr) -> Uint16Array`。選項 `sky.hdri = url | { url } | parsedHDR`（未指定 `sky.intensity` 時預設 1.0）；設後 `skyRadiance` 改取 HDRI（PT 天空／hybrid 天空／IBL 預濾波），不再加解析太陽盤面。
+- **M17 異質霧**：`fog.noise = false | true | { amount ∈ [0,1] (預設 0.6), scale > 0 (預設 0.15) }`（僅 PT）。
+- **M18 Temporal reprojection**：選項 `temporalReprojection: true`（布林，預設 true）；`resetAccumulation()` 觸發 history 失效。
+- **M19 TextureAtlas 自動降採樣**：`new TextureAtlas({ maxSize, padding, name, autoDownsample = true })`；超限單張貼圖逐級 2×2 box 降採樣；`autoDownsample:false` 恢復舊 throw；tile 另有 `sourceWidth/sourceHeight`。
+- **M20 貼圖雙模式**：`resolveAssetURL(src)`、`loadImagePixels(source, { mimeType }) -> Promise<{ width, height, data: Uint8Array }>`、`loadTextureInto(atlas, key, source, options)`；`bundle.mjs --html` 會把本地圖片字串字面量內聯為 `globalThis.__PRISM_INLINE_ASSETS__` 並注入頁面。
+
+### English Summary
+- **M15 emissive instancing**: `_uploadScene` expands emissive triangles of `InstancedMesh` per instance world matrix into `emissiveTris` (NEE CDF + MIS); `MAX_EMISSIVE_TRIS = 65536` cap; `emissiveSampling:false` disables.
+- **M16 HDRI**: `parseHDR(input) -> { width, height, data: Float32Array, exposure }` (Radiance `.hdr` RGBE; new RLE / old 1,1,1,E / flat / ±Y±X orientation); `loadHDR(source)` (URL/data URI/bytes/parsed); `floatToHalf(v)`; `hdrToRGBA16F(hdr) -> Uint16Array`. Option `sky.hdri = url | { url } | parsedHDR` (`sky.intensity` defaults to 1.0 when unspecified); when set, `skyRadiance` samples the HDRI instead (PT sky, hybrid sky, IBL prefilter) and the analytic sun disc is skipped.
+- **M17 heterogeneous fog**: `fog.noise = false | true | { amount in [0,1] (default 0.6), scale > 0 (default 0.15) }` (PT only).
+- **M18 temporal reprojection**: option `temporalReprojection: true` (boolean, default true); `resetAccumulation()` invalidates history.
+- **M19 TextureAtlas auto-downsampling**: `new TextureAtlas({ maxSize, padding, name, autoDownsample = true })`; oversized tiles are repeatedly box-downsampled 2×2; `autoDownsample:false` restores the old throw; tiles also expose `sourceWidth/sourceHeight`.
+- **M20 dual-mode textures**: `resolveAssetURL(src)`, `loadImagePixels(source, { mimeType }) -> Promise<{ width, height, data: Uint8Array }>`, `loadTextureInto(atlas, key, source, options)`; `bundle.mjs --html` inlines local image string literals into `globalThis.__PRISM_INLINE_ASSETS__` injected into the page.

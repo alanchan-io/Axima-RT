@@ -5,7 +5,7 @@
 //   node scripts/bundle.mjs --lib-only                            僅產生 dist/prismrt.js
 //   node scripts/bundle.mjs --html <輸入.html> --out <輸出.html>   將任一引入 src/index.js 或 dist/prismrt.js 的頁面壓成單檔 HTML
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
@@ -225,7 +225,7 @@ function buildInlineShadersCode(shaders) {
 // ---------------------------------------------------------------------------
 
 const DEV_FETCH_BLOCK = /\/\/ <prism-dev-fetch>[\s\S]*?\/\/ <\/prism-dev-fetch>/;
-const NET_FETCH_MODULES = new Set(['importers/obj_loader.js', 'importers/glb_loader.js', 'importers/hdr_loader.js']);
+const NET_FETCH_MODULES = new Set(['importers/obj_loader.js', 'importers/glb_loader.js', 'importers/hdr_loader.js', 'importers/image_loader.js']);
 
 function toStandaloneModule(id, body) {
   if (id === 'renderer/shader_loader.js') {
@@ -477,11 +477,42 @@ function inlineLocalStylesheets(html, inputPath, label) {
   });
 }
 
+const INLINE_IMAGE_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', hdr: 'image/vnd.radiance' };
+
+/**
+ * M20：掃描頁面內以字串字面量引用的本地圖片／HDR 檔（如 loadImagePixels('./assets/wood.png')、
+ * loadTextureInto(atlas, 'wood', 'tex/wood.png')、sky: { hdri: 'env.hdr' }），轉為 data: URI 表
+ * `globalThis.__PRISM_INLINE_ASSETS__`，令同一份場景程式碼在單檔模式也能取得貼圖（零外部請求）。
+ */
+function collectInlineImages(html, inputPath, label) {
+  const assets = {};
+  const re = /(['"])([^'"\n\r]+\.(?:png|jpe?g|webp|hdr))\1/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const spec = m[2];
+    if (spec.startsWith('data:') || /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.startsWith('//')) continue;
+    if (Object.prototype.hasOwnProperty.call(assets, spec)) continue;
+    const filePath = resolve(dirname(inputPath), spec);
+    if (!existsSync(filePath)) continue; // 可能只是輸出檔名或範例字串
+    try {
+      if (!statSync(filePath).isFile()) continue;
+    } catch (err) {
+      fail(`${label}: 無法讀取內聯圖片 "${spec}"（${filePath}）：${err.message}`);
+    }
+    const ext = spec.toLowerCase().split('.').pop();
+    const mime = INLINE_IMAGE_MIME[ext] || 'application/octet-stream';
+    assets[spec] = `data:${mime};base64,${readFileSync(filePath).toString('base64')}`;
+  }
+  return assets;
+}
+
 function packHtml(htmlText, { inputPath, label, libIife, exportNames }) {
   const exportSet = new Set(exportNames);
   let html = inlineLocalStylesheets(htmlText.replace(/\r\n/g, '\n'), inputPath, label);
   let injectedLib = false;
   let prismScripts = 0;
+  const inlineAssets = collectInlineImages(html, inputPath, label);
+  const inlineAssetsJson = Object.keys(inlineAssets).length > 0 ? JSON.stringify(inlineAssets) : null;
 
   html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi, (_whole, attrs, code) => {
     if (/\bsrc\s*=/i.test(attrs)) fail(`${label}: 單檔模式不支援外部 <script src=...>（${attrs.trim()}）`);
@@ -518,6 +549,9 @@ function packHtml(htmlText, { inputPath, label, libIife, exportNames }) {
     let out = '';
     if (!injectedLib) {
       injectedLib = true;
+      if (inlineAssetsJson) {
+        out += `<script>\nglobalThis.__PRISM_INLINE_ASSETS__ = ${escapeForScriptTag(inlineAssetsJson)};\n</script>\n`;
+      }
       out += `<script>\n${escapeForScriptTag(libIife)}</script>\n`;
     }
     out += `<script>\n${escapeForScriptTag(buildAppScript(stripped, finalBindings))}</script>`;

@@ -105,7 +105,7 @@ struct FrameParams {       // 256 bytes
   skyClouds: vec4f,        // 192 coverage, density, scale, speed
   skyStars: vec4f,         // 208 intensity, density, twinkle, pad
   envParams: vec4f,        // 224 M12 IBL：faceSize, mipCount, intensity, pad
-  reserved3: vec4f,        // 240
+  fogNoise: vec4f,         // 240 M17 異質霧：noiseAmount, noiseScale, pad, pad
 };
 
 struct ShadowUBO {         // 64 bytes

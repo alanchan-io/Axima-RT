@@ -164,7 +164,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | offset | 欄位 | 說明 |
 |---|---|---|
 | 0 | info (vec4u)：sampleIndex, maxBounces, lightCount, emissiveCount | sampleIndex 從 0 起算 |
-| 16 | flags (vec4u)：flags, seed, rrStartBounce, pad | flags：bit0 windEnabled、bit1 skyEnabled、bit2 emissiveNEE、bit3 waterEnabled、bit4 fogEnabled（§7 介質霧）、bit5 sunShadowEnabled（hybrid 方向光陰影貼圖有效；關閉時 `sampleSunShadow` 回傳 1）、bit6 iblEnabled（M12 hybrid 真 IBL；PT 不套用）、bit7 hdriEnabled（M16：`skyRadiance` 改取 HDRI 環境圖 `envHdrTex`；`sunDiscRadiance` 不再另加） |
+| 16 | flags (vec4u)：flags, seed, rrStartBounce, pad | flags：bit0 windEnabled、bit1 skyEnabled、bit2 emissiveNEE、bit3 waterEnabled、bit4 fogEnabled（§7 介質霧）、bit5 sunShadowEnabled（hybrid 方向光陰影貼圖有效；關閉時 `sampleSunShadow` 回傳 1）、bit6 iblEnabled（M12 hybrid 真 IBL；PT 不套用）、bit7 hdriEnabled（M16：`skyRadiance` 改取 HDRI 環境圖 `envHdrTex`；`sunDiscRadiance` 不再另加）、bit8 temporalEnabled（M18：PT temporal reprojection；0 時相機移動仍重置累積） |
 | 32 | clamp (vec4f)：clampIndirect, clampRadiance, rrFactor, pad | ≤0 表示停用 |
 | 48 | skySun (vec4f)：sunDirToSun.xyz, sunAngularRadiusDeg | 指向太陽的單位向量 |
 | 64 | skyParams (vec4f)：rayleigh, mie, mieG, intensity | |
@@ -178,7 +178,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | 192 | skyClouds (vec4f)：coverage, density, scale, speed | 程序化雲層（`skyRadiance`；coverage ≤ 0 停用；speed 與 `camera.lens.z` 相乘） |
 | 208 | skyStars (vec4f)：intensity, density, twinkle, pad | 星空（intensity ≤ 0 停用；僅太陽低於地平線時可見） |
 | 224 | envParams (vec4f)：faceSize, mipCount, intensity, pad | M12 IBL：預濾波 cubemap 單面尺寸、mip 數、強度（hybrid 用） |
-| 240 | reserved3 (vec4f) | 0 |
+| 240 | fogNoise (vec4f) | M17 異質霧：noiseAmount(0..1)、noiseScale(>0)、pad、pad；amount=0 走原本均勻解析霧 |
 
 ### 4.9 ShadowUBO（uniform，64 bytes）
 | offset | 欄位 |
@@ -272,6 +272,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | 18 | `var gbufAlbedo: texture_storage_2d<rgba32float, write>` |
 | 19 | `var envHdrTex: texture_2d<f32>`（M16：HDRI 環境圖 equirect；未啟用時綁 1×1 dummy、flags bit7=0 不取樣） |
 | 20 | `var envHdrSampler: sampler`（M16：HDRI 線性取樣器，U repeat / V clamp） |
+| 21 | `var<uniform> history: HistoryUBO`（M18：`prevViewProj: mat4x4f` + `info: vec4f`（x=hasPrev、y=camMoved、z=camStatic）；128B，temporal reprojection 用） |
 
 G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深度)`（線性深度 = 命中距離 × dot(rayDir, camForward)，天空 = 1e6；N 為降噪導引法線 `Surface.guideN`：geomN 經 normal map 後、未套 microBump／水面波紋，且面向相機側，避免高頻微凹凸阻斷 À-Trous 邊緣停止權重）；`gbufAlbedo = (最終 albedo.rgb, roughness)`（天空時 albedo = 天空輻射色、roughness = 1）。G-Buffer 為唯寫 storage texture，每個樣本直接覆寫（最新樣本值）；天空/未命中像素深度為 1e6、albedo 為天空色、roughness 為 1。
 
@@ -822,7 +823,7 @@ Attenuation contract: directional has no attenuation; point `E = color / max(d²
 | offset | Field | Description |
 |---|---|---|
 | 0 | info (vec4u): sampleIndex, maxBounces, lightCount, emissiveCount | sampleIndex starts from 0 |
-| 16 | flags (vec4u): flags, seed, rrStartBounce, pad | flags: bit0 windEnabled, bit1 skyEnabled, bit2 emissiveNEE, bit3 waterEnabled, bit4 fogEnabled (participating media fog, §7), bit5 sunShadowEnabled (hybrid directional light shadow map valid; when disabled `sampleSunShadow` returns 1), bit6 iblEnabled (M12 hybrid true IBL; not applied in PT), bit7 hdriEnabled (M16: `skyRadiance` samples the HDRI environment map `envHdrTex` instead; `sunDiscRadiance` is no longer added separately) |
+| 16 | flags (vec4u): flags, seed, rrStartBounce, pad | flags: bit0 windEnabled, bit1 skyEnabled, bit2 emissiveNEE, bit3 waterEnabled, bit4 fogEnabled (participating media fog, §7), bit5 sunShadowEnabled (hybrid directional light shadow map valid; when disabled `sampleSunShadow` returns 1), bit6 iblEnabled (M12 hybrid true IBL; not applied in PT), bit7 hdriEnabled (M16: `skyRadiance` samples the HDRI environment map `envHdrTex` instead; `sunDiscRadiance` is no longer added separately), bit8 temporalEnabled (M18: PT temporal reprojection; 0 keeps the legacy reset-on-camera-move behavior) |
 | 32 | clamp (vec4f): clampIndirect, clampRadiance, rrFactor, pad | ≤0 means disabled |
 | 48 | skySun (vec4f): sunDirToSun.xyz, sunAngularRadiusDeg | unit vector pointing toward the sun |
 | 64 | skyParams (vec4f): rayleigh, mie, mieG, intensity | |
@@ -836,7 +837,7 @@ Attenuation contract: directional has no attenuation; point `E = color / max(d²
 | 192 | skyClouds (vec4f): coverage, density, scale, speed | procedural clouds (`skyRadiance`; disabled when coverage ≤ 0; speed multiplied by `camera.lens.z`) |
 | 208 | skyStars (vec4f): intensity, density, twinkle, pad | stars (disabled when intensity ≤ 0; visible only when the sun is below the horizon) |
 | 224 | envParams (vec4f): faceSize, mipCount, intensity, pad | M12 IBL: prefiltered cubemap face size, mip count, intensity (used by hybrid) |
-| 240 | reserved3 (vec4f) | 0 |
+| 240 | fogNoise (vec4f) | M17 heterogeneous fog: noiseAmount (0..1), noiseScale (>0), pad, pad; amount=0 keeps the analytic uniform fog |
 
 ### 4.9 ShadowUBO (uniform, 64 bytes)
 | offset | Field |
@@ -930,6 +931,7 @@ Orthographic projection: `cx = dot(p−origin, right)/halfExtent`; `cy = dot(p�
 | 18 | `var gbufAlbedo: texture_storage_2d<rgba32float, write>` |
 | 19 | `var envHdrTex: texture_2d<f32>` (M16: HDRI environment map equirect; binds a 1×1 dummy when not enabled, flags bit7=0 so it is not sampled) |
 | 20 | `var envHdrSampler: sampler` (M16: HDRI linear sampler, U repeat / V clamp) |
+| 21 | `var<uniform> history: HistoryUBO` (M18: `prevViewProj: mat4x4f` + `info: vec4f` (x=hasPrev, y=camMoved, z=camStatic); 128B, for temporal reprojection) |
 
 G-Buffer output: `gbufNormalDepth = (Nworld.x, Nworld.y, Nworld.z, linear depth)` (linear depth = hit distance × dot(rayDir, camForward), sky = 1e6; N is the denoising guide normal `Surface.guideN`: geomN after normal map, without microBump/water ripple, and facing the camera side, to avoid high-frequency micro-bumps breaking À-Trous edge-stopping weights); `gbufAlbedo = (final albedo.rgb, roughness)` (sky: albedo = sky radiance color, roughness = 1). The G-Buffer is a write-only storage texture, overwritten directly by each sample (latest sample value); sky/miss pixels have depth 1e6, albedo = sky color, roughness = 1.
 
@@ -1295,3 +1297,23 @@ All generators `throw new Error('PrismRT: ...')` on invalid parameters; returned
 - Raycaster is CPU ray picking (BVH cache; after skinning/deformation invalidate via geometry.version); Frustum culling only applies to hybrid per-draw world AABB (conservative test, no occlusion culling); `types/prismrt.d.ts` is a manually maintained type declaration that must stay in sync with `src/index.js`.
 - Procedural clouds/starfield are analytic superpositions inside `skyRadiance` (not volumetric ray marching); clouds cast no shadows and do not occlude the sun disc; flare is a screen-space starburst approximation (not a physical lens model).
 - M11 new geometry builders (five-story pagoda / main hall / torii / arch bridge / stone lantern / lattice tower / buildings / street lamp / mountain) are procedural detailed models, not scanned or hand-made art assets; detail density is controlled by program parameters.
+
+---
+
+## M17–M20 增補（2026-12-20） / Addendum (M17–M20)
+
+### M17 異質介質霧 / Heterogeneous Fog
+- **中文**：`fog.noise = false | true | { amount ∈ [0,1], scale > 0 }`（預設 false；amount 預設 0.6、scale 預設 0.15）；`FrameParams.fogNoise @240 = (noiseAmount, noiseScale, pad, pad)`。σ(p) = σ_t · (1 − amount + amount · noise(p·scale))，noise 取 `noiseTex`（3D）R 通道（`textureSampleLevel` LOD 0）。`bvh.wgsl` 新增 `fogNoiseAmount` / `fogNoiseScale` / `fogLocalDensity`；`mediumTransmittance` 於 amount > 0 時改 12 步中點積分（均勻霧仍走解析式）；`pathtrace.wgsl` 自由飛行散射改 16 步光深度反演（`targetTau = −ln(1−uS)`）。`traceShadow` 已含數值穿透率（體積陰影近似）。預設關閉時與舊版逐位元等價。hybrid 不套用霧。
+- **English**: `fog.noise = false | true | { amount in [0,1], scale > 0 }` (default false; amount 0.6, scale 0.15); `FrameParams.fogNoise @240 = (noiseAmount, noiseScale, pad, pad)`. σ(p) = σ_t · (1 − amount + amount · noise(p·scale)) with noise taken from the R channel of `noiseTex` (3D, textureSampleLevel LOD 0). New helpers in bvh.wgsl: `fogNoiseAmount` / `fogNoiseScale` / `fogLocalDensity`; `mediumTransmittance` uses 12-step midpoint integration when amount > 0 (uniform fog stays analytic); `pathtrace.wgsl` free-flight sampling switches to a 16-step optical-depth inversion (`targetTau = −ln(1−uS)`). `traceShadow` includes the numeric transmittance (approximate volumetric shadows). Disabled by default = bit-identical to the previous behavior. Hybrid has no fog.
+
+### M18 Temporal Reprojection
+- **中文**：renderer 選項 `temporalReprojection`（布林，預設 true）。新增 128B `historyBuffer` UBO（PT binding 21，`HistoryUBO { prevViewProj: mat4x4f, info: vec4f }`；info.x = hasPrev、info.y = camMoved、info.z = camStatic）。`FRAME_FLAG.TEMPORAL = 1<<8`。`accum` 紋理 alpha 欄改存 primary 線性深度（天空 1e6）；`pathtrace.wgsl` `historyFetch` 以 4×textureLoad 雙線性讀上一幀累積；相機移動時以「世界點 → prevViewProj → UV」重投影，深度一致（相對誤差 ≤ 50% 或同為天空）才接受，混合權重 0.12；相機靜止走原本同像素 1/(sampleIdx+1) 累積（逐位元等價）；history 失效以當前樣本覆寫。`resetAccumulation()`、`setMode()` 清 `_prevVP`。
+- **English**: renderer option `temporalReprojection` (boolean, default true). New 128-byte `historyBuffer` UBO at PT binding 21 (`HistoryUBO { prevViewProj: mat4x4f, info: vec4f }`; info.x = hasPrev, y = camMoved, z = camStatic). `FRAME_FLAG.TEMPORAL = 1<<8`. The accum texture alpha channel now stores primary linear depth (sky = 1e6); `pathtrace.wgsl` `historyFetch` bilinearly samples the previous accumulation with 4×textureLoad; on camera motion a worldPos → prevViewProj → UV reprojection is accepted only when depth agrees (relative error ≤ 50% or both sky) with blend weight 0.12; a static camera uses the exact same-pixel 1/(sampleIdx+1) accumulation (bit-identical); invalid history is overwritten by the current sample. `resetAccumulation()` and `setMode()` clear `_prevVP`.
+
+### M19 TextureAtlas 自動降採樣 / Auto-downsampling
+- **中文**：`TextureAtlas` 新增 `autoDownsample`（布林，預設 true）。單張貼圖 `w+2·padding > maxSize` 或 `h+2·padding > maxSize` 時以 2×2 box filter 逐級降採樣至可放入（純像素、無 DOM）；`autoDownsample:false` 保留舊 throw；多張圖集排版超限時 `build()` 照樣 throw。tile 記錄 `sourceWidth/sourceHeight`。8K 貼圖入 4096 圖集受 padding 影響會降為 2048。
+- **English**: `TextureAtlas` gains `autoDownsample` (boolean, default true). When a single tile exceeds `maxSize` minus padding it is box-downsampled 2×2 repeatedly until it fits (pure pixel data, no DOM); `autoDownsample:false` restores the old throw; packing overflow of many tiles still throws in `build()`. Tiles record `sourceWidth/sourceHeight`. An 8K texture in a 4096 atlas becomes 2048 because of padding.
+
+### M20 貼圖雙模式內聯 / Dual-mode Texture Inlining
+- **中文**：新增 `src/importers/image_loader.js`（index.js 匯出）：`resolveAssetURL(src)`（命中 `globalThis.__PRISM_INLINE_ASSETS__` 時回傳 data: URI）、`loadImagePixels(source, { mimeType })`（URL/data URI/Blob/位元組 → `{ width, height, data: Uint8Array }`，以 createImageBitmap + OffscreenCanvas 解碼）、`loadTextureInto(atlas, key, source)`。`bundle.mjs`：`NET_FETCH_MODULES` 加入 `importers/image_loader.js`；`--html` 打包新增 `collectInlineImages`，掃描字串字面量中的本地 `.png/.jpg/.jpeg/.webp/.hdr`，存在檔案轉 base64 並注入 `globalThis.__PRISM_INLINE_ASSETS__ = { "<原字串>": "data:<mime>;base64,..." }`。同一份場景程式碼：開發模式 fetch 外部檔，單檔模式由資產表命中 data URI（零外部請求）。
+- **English**: new `src/importers/image_loader.js` (exported from index.js): `resolveAssetURL(src)` (returns a data: URI when `globalThis.__PRISM_INLINE_ASSETS__` matches), `loadImagePixels(source, { mimeType })` (URL/data URI/Blob/bytes → `{ width, height, data: Uint8Array }`, decoded with createImageBitmap + OffscreenCanvas), `loadTextureInto(atlas, key, source)`. `bundle.mjs`: `NET_FETCH_MODULES` now includes `importers/image_loader.js`; `--html` packing gains `collectInlineImages`, which scans string literals for local `.png/.jpg/.jpeg/.webp/.hdr` files, base64-encodes existing files and injects `globalThis.__PRISM_INLINE_ASSETS__ = { "<literal>": "data:<mime>;base64,..." }`. One scene codebase: dev mode fetches external files, standalone mode resolves data URIs from the asset table (zero external requests).

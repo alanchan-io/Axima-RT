@@ -389,3 +389,23 @@ Deliverables in `dist/`: `prismrt.js` (single-file ESM), `prismrt-standalone-tem
 
 ## Project structure
 See the Chinese section above: `src/core`, `src/builders`, `src/importers` (now includes `hdr_loader.js`), `src/exporters`, `src/renderer`, `src/shaders`, `examples`, `tests`, `.github/workflows/ci.yml`, `dist`.
+
+---
+
+## M15–M20 新增能力 / What's New (M15–M20)
+
+### 中文
+- **M15 發光體清單收錄 `InstancedMesh`**：大量發光窗可逐實例列入 NEE 取樣（CDF + MIS），直接服務城市夜景。
+- **M16 HDRI 環境圖**：`import { parseHDR, loadHDR } from 'prismrt'`；`new PrismRT({ ..., sky: { hdri: 'studio.hdr' } })`。Radiance `.hdr`（RGBE，RLE/翻轉）→ `rgba16float` equirect，供 PT 天空、hybrid 天空與 IBL 預濾波；單檔模式以 `data:` URI 內嵌。
+- **M17 異質介質霧（PT）**：`fog: { density: 0.05, heightMin: 0, heightMax: 6, noise: { amount: 0.7, scale: 0.15 } }`（3D 噪聲調變 σ、數值光深度反演、數值穿透率）。
+- **M18 Temporal reprojection（PT）**：`temporalReprojection: true`（預設）；相機移動不再直接清空累積，改以上一幀 view-projection + 深度重投影混合（深度檢查、heuristic 淘汰）；`temporalReprojection: false` 可回到舊行為。
+- **M19 TextureAtlas 自動降採樣**：8K 等超限貼圖自動 2×2 box 降採樣至可放入圖集（`autoDownsample` 預設 true）。
+- **M20 貼圖雙模式內聯**：`loadTextureInto(atlas, key, './assets/wood.png')` / `loadImagePixels(src)`；開發模式讀外部檔，`bundle.mjs --html` 自動把本地字串字面量圖片轉 `data:` URI 表（`__PRISM_INLINE_ASSETS__`），同一份場景單檔亦可執行。
+
+### English
+- **M15 emissive instancing**: `InstancedMesh` emissive triangles are expanded per instance into the NEE light list (CDF + MIS) — built for dense night-city window lighting.
+- **M16 HDRI environment maps**: `import { parseHDR, loadHDR } from 'prismrt'`; `new PrismRT({ ..., sky: { hdri: 'studio.hdr' } })`. Radiance `.hdr` (RGBE, RLE/orientation) → `rgba16float` equirect, used by PT sky, hybrid sky and IBL prefilter; standalone builds embed via `data:` URI.
+- **M17 heterogeneous fog (PT)**: `fog: { density: 0.05, heightMin: 0, heightMax: 6, noise: { amount: 0.7, scale: 0.15 } }` (3D-noise-modulated σ, numeric optical-depth inversion, numeric transmittance).
+- **M18 temporal reprojection (PT)**: `temporalReprojection: true` (default); camera motion no longer discards the accumulation — previous view-projection + depth reprojection with depth checks and heuristic rejection; `temporalReprojection: false` restores the legacy behavior.
+- **M19 TextureAtlas auto-downsampling**: oversized textures (e.g. 8K) are automatically 2×2 box-downsampled until they fit (`autoDownsample` defaults to true).
+- **M20 dual-mode texture inlining**: `loadTextureInto(atlas, key, './assets/wood.png')` / `loadImagePixels(src)`; dev mode fetches external files while `bundle.mjs --html` converts local image string literals into a `data:` URI table (`__PRISM_INLINE_ASSETS__`), so the same scene runs as a single HTML file.

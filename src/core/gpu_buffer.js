@@ -77,7 +77,7 @@ export const FRAME_PARAM_OFFSETS = {
   skyClouds: 192,
   skyStars: 208,
   envParams: 224,  // M12：IBL（faceSize, mipCount, intensity, pad）
-  reserved3: 240,
+  fogNoise: 240,   // M17：異質霧（noiseAmount, noiseScale, pad, pad）
 };
 export const SHADOW_UBO_OFFSETS = { right: 0, up: 16, dir: 32, origin: 48 };
 export const DENOISE_PARAM_OFFSETS = { info: 0, res: 16, sigmas: 32, mix: 48 };
@@ -107,6 +107,7 @@ export const FRAME_FLAG = {
   SUN_SHADOW: 1 << 5,
   IBL: 1 << 6,  // M12：hybrid 使用預濾波環境貼圖（IBL）而非解析天空多點取樣
   HDRI: 1 << 7, // M16：HDRI 環境圖（equirect）取代 skyRadiance 解析天空
+  TEMPORAL: 1 << 8, // M18：PT temporal reprojection（上一幀 VP 重投影累積）
 };
 
 export function alignTo(value, alignment) {

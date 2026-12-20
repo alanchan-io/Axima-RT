@@ -23,6 +23,12 @@
 // M16：HDRI 環境圖（equirect，rgba16float；skyRadiance 於 hdriEnabled 時取樣）
 @group(0) @binding(19) var envHdrTex: texture_2d<f32>;
 @group(0) @binding(20) var envHdrSampler: sampler;
+// M18：temporal reprojection 歷史（上一幀 view-projection + 資訊；binding 21）
+struct HistoryUBO {
+  prevViewProj: mat4x4f,
+  info: vec4f, // x = hasPrev, y = camMoved, z/w reserved
+};
+@group(0) @binding(21) var<uniform> history: HistoryUBO;
 
 // ---------------- 相機射線（薄透鏡景深） ----------------
 
@@ -47,6 +53,22 @@ fn cameraRay(pixel: vec2f, jitter: vec2f, u1: f32, u2: f32) -> LensSample {
   let disk = sampleDisk(u1, u2) * aperture;
   let origin = camera.camPos.xyz + camera.camRight.xyz * disk.x + camera.camUp.xyz * disk.y;
   return LensSample(origin, normalize(focalPoint - origin));
+}
+
+// M18：以雙線性（4 次 textureLoad，因 rgba32float 不可 filter）讀取上一幀累積（rgb = 顏色、a = 線性深度）
+fn historyFetch(uv: vec2f) -> vec4f {
+  let dims = vec2i(textureDimensions(accumPrev));
+  let maxI = dims - vec2i(1);
+  let p = clamp(uv, vec2f(0.0), vec2f(1.0)) * vec2f(dims) - vec2f(0.5);
+  let fl = floor(p);
+  let f = p - fl;
+  let i0 = vec2i(fl);
+  let i1 = i0 + vec2i(1);
+  let c00 = textureLoad(accumPrev, clamp(i0, vec2i(0), maxI), 0);
+  let c10 = textureLoad(accumPrev, clamp(vec2i(i1.x, i0.y), vec2i(0), maxI), 0);
+  let c01 = textureLoad(accumPrev, clamp(vec2i(i0.x, i1.y), vec2i(0), maxI), 0);
+  let c11 = textureLoad(accumPrev, clamp(i1, vec2i(0), maxI), 0);
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
 
@@ -343,6 +365,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var depthWritten = false;
   var skipInst: u32 = 0xFFFFFFFFu;
   var isFirstInteraction = true;
+  // M18：primary 命中線性深度（寫入 accum alpha 供下一幀重投影；天空 = 1e6）
+  var historyDepth: f32 = 1e6;
 
   let nLights = params.info.z;
   let nEmissive = params.info.w;
@@ -368,7 +392,25 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
             throughput = throughput * vec3f(exp(-sigmaT * segLen));
           } else {
             let uS = max(rngFloat(&rng), 1e-6);
-            let sFlight = -log(1.0 - uS) / sigmaT;
+            var sFlight: f32 = 1e9;
+            if (fogNoiseAmount() <= 0.0) {
+              sFlight = -log(1.0 - uS) / sigmaT;
+            } else {
+              // M17：異質霧 — 以 16 步中點積分反演光深度（targetTau = −ln(1−uS)）求散射位置
+              let targetTau = -log(1.0 - uS);
+              let dsM = segLen / 16.0;
+              var accTau = 0.0;
+              for (var k = 0; k < 16; k = k + 1) {
+                let tMid = span.x + (f32(k) + 0.5) * dsM;
+                let dTau = sigmaT * fogLocalDensity(ro + rd * tMid) * dsM;
+                if (accTau + dTau >= targetTau) {
+                  let frac = select(0.0, (targetTau - accTau) / max(dTau, 1e-12), dTau > 0.0);
+                  sFlight = f32(k) * dsM + clamp(frac, 0.0, 1.0) * dsM;
+                  break;
+                }
+                accTau = accTau + dTau;
+              }
+            }
             if (sFlight < segLen) {
               let tScatter = span.x + sFlight;
               let pScatter = ro + rd * tScatter;
@@ -480,6 +522,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       let gAlbedo = sanitizeColor(s.albedo * s.ao);
       textureStore(gbufNormalDepth, pix, vec4f(sanitizeColor(nView), d));
       textureStore(gbufAlbedo, pix, vec4f(gAlbedo, clamp(s.roughness, 0.0, 1.0)));
+      historyDepth = d;
       depthWritten = true;
     }
 
@@ -617,8 +660,45 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
   var acc = finalColor;
   if (sampleIdx > 0u) {
-    let prev = textureLoad(accumPrev, pix, 0).rgb;
-    acc = mix(prev, finalColor, 1.0 / (f32(sampleIdx) + 1.0));
+    var usedHistory = false;
+    if ((params.flags.x & 256u) != 0u && history.info.x > 0.5) {
+      if (history.info.z > 0.5) {
+        // M18：相機靜止——保持原同像素累積（與舊行為逐位元一致）
+        let prev = textureLoad(accumPrev, pix, 0).rgb;
+        acc = mix(prev, finalColor, 1.0 / (f32(sampleIdx) + 1.0));
+        usedHistory = true;
+      } else {
+        // M18：相機移動——以歷史線性深度重建世界點，投影回上一幀 UV 取樣（heuristic adaptive blend）
+        let isSky = historyDepth > 1e5;
+        let rayDir = safeNormalize(primaryDir, camera.camForward.xyz);
+        let cosF = max(dot(rayDir, camera.camForward.xyz), 1e-4);
+        let dist = select(historyDepth / cosF, 10000.0, isSky);
+        let wpos = camera.camPos.xyz + rayDir * dist;
+        let pc = history.prevViewProj * vec4f(wpos, 1.0);
+        if (pc.w > 1e-5) {
+          let ndc = pc.xy / pc.w;
+          let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+          if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
+            let prev4 = historyFetch(uv);
+            let prevDepth = prev4.a;
+            let prevIsSky = prevDepth > 1e5;
+            let depthOk = (isSky && prevIsSky) ||
+              (!isSky && !prevIsSky && abs(prevDepth - historyDepth) <= 0.5 * max(prevDepth, 0.05));
+            if (depthOk) {
+              acc = mix(prev4.rgb, finalColor, 0.12);
+              usedHistory = true;
+            }
+          }
+        }
+      }
+    } else {
+      let prev = textureLoad(accumPrev, pix, 0).rgb;
+      acc = mix(prev, finalColor, 1.0 / (f32(sampleIdx) + 1.0));
+      usedHistory = true;
+    }
+    if (!usedHistory) {
+      acc = finalColor;
+    }
   }
-  textureStore(accumOut, pix, vec4f(sanitizeColor(acc), 1.0));
+  textureStore(accumOut, pix, vec4f(sanitizeColor(acc), clamp(historyDepth, 0.0, 1e6)));
 }

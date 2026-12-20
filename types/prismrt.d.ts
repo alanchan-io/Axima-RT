@@ -917,6 +917,8 @@ export interface TextureAtlasOptions {
   maxSize?: number;
   padding?: number;
   name?: string;
+  /** M19：單張超限貼圖自動 2x2 box 降採樣至可放入（預設 true；false 則超限 throw） */
+  autoDownsample?: boolean;
 }
 
 export interface AtlasImage {
@@ -943,6 +945,7 @@ export class TextureAtlas {
   name: string;
   maxSize: number;
   padding: number;
+  autoDownsample: boolean;
   constructor(options?: TextureAtlasOptions);
   readonly tileCount: number;
   readonly isBuilt: boolean;
@@ -1792,6 +1795,20 @@ export function floatToHalf(value: number): number;
 export function hdrToRGBA16F(hdr: ParsedHDR): Uint16Array;
 
 // ============================================================================
+// Importers — src/importers/image_loader.js（M20：雙模式貼圖載入）
+// ============================================================================
+
+export interface DecodedImage {
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+export function resolveAssetURL(source: string): string;
+export function loadImagePixels(source: string | Blob | ArrayBuffer | ArrayBufferView, options?: { mimeType?: string }): Promise<DecodedImage>;
+export function loadTextureInto(atlas: TextureAtlas, key: string, source: string | Blob | ArrayBuffer | ArrayBufferView, options?: { mimeType?: string }): Promise<DecodedImage>;
+
+// ============================================================================
 // Exporters — src/exporters/glb_exporter.js
 // ============================================================================
 
@@ -1843,6 +1860,13 @@ export interface BloomOptions {
   strength?: number;
 }
 
+export interface FogNoiseOptions {
+  /** 密度調變強度（0 = 均勻解析霧；1 = 完全受 3D 噪聲調變） */
+  amount?: number;
+  /** 3D 噪聲世界頻率（> 0） */
+  scale?: number;
+}
+
 export interface FogOptions {
   enabled?: boolean;
   density?: number;
@@ -1850,6 +1874,8 @@ export interface FogOptions {
   heightMax?: number;
   anisotropy?: number;
   albedo?: [number, number, number];
+  /** M17：異質介質霧（false 關閉 / true 用預設 amount=0.6 scale=0.15） */
+  noise?: FogNoiseOptions | boolean;
 }
 
 export interface SkyOptions {
@@ -1861,6 +1887,8 @@ export interface SkyOptions {
   groundColor?: number | [number, number, number];
   horizonBlend?: number;
   sunAngularRadius?: number;
+  /** M16：HDRI 環境圖（URL / { url } / parseHDR 結果）；設定後取代解析天空與雲星 */
+  hdri?: string | { url: string } | ParsedHDR | null;
 }
 
 export interface WindOptions {
@@ -1948,6 +1976,8 @@ export interface RendererOptions {
   frustumCulling?: boolean;
   msaa?: 1 | 2 | 4;
   emissiveSampling?: boolean;
+  /** M18：PT temporal reprojection（預設 true；false 恢復「相機移動即重置累積」） */
+  temporalReprojection?: boolean;
   atlasMaxSize?: number;
   onLost?: ((info: GPUDeviceLostInfo) => void) | null;
   onStats?: ((stats: RendererStats) => void) | null;

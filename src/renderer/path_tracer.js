@@ -356,6 +356,8 @@ export class PathTracerPass {
         // M16：HDRI 環境圖（equirect rgba16float）+ 線性取樣器（未啟用時綁 1×1 dummy，flag bit7=0）
         { binding: 19, visibility: vis, texture: { sampleType: 'float', viewDimension: '2d' } },
         { binding: 20, visibility: vis, sampler: { type: 'filtering' } },
+        // M18：temporal reprojection history（prevViewProj mat4 + info vec4，128B）
+        { binding: 21, visibility: vis, buffer: { type: 'uniform' } },
       ],
     });
     this.denoiseLayout = device.createBindGroupLayout({
@@ -434,6 +436,8 @@ export class PathTracerPass {
       // M16：HDRI 環境圖（未啟用時為 1×1 dummy；flags bit7 控制是否取樣）
       { binding: 19, resource: r.envHdrView },
       { binding: 20, resource: r.envHdrSampler },
+      // M18：temporal reprojection history UBO
+      { binding: 21, resource: { buffer: r._historyBuffer } },
     ];
     const make = (label, readView, writeView) => device.createBindGroup({
       label,

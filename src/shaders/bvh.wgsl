@@ -229,13 +229,41 @@ fn mediumSlabSpan(o: vec3f, d: vec3f, tMax: f32) -> vec2f {
   return vec2f(ta, tb);
 }
 
+// M17：異質介質霧 — σ(p) = σ_t · (1 − amount + amount · noise(p·scale))（noise 取 3D 體噪聲 R 通道）
+fn fogNoiseAmount() -> f32 {
+  return clamp(params.fogNoise.x, 0.0, 1.0);
+}
+
+fn fogNoiseScale() -> f32 {
+  return max(params.fogNoise.y, 1e-3);
+}
+
+fn fogLocalDensity(p: vec3f) -> f32 {
+  let amt = fogNoiseAmount();
+  if (amt <= 0.0) {
+    return 1.0;
+  }
+  let n = textureSampleLevel(noiseTex, noiseSampler, p * fogNoiseScale(), 0.0).r;
+  return 1.0 - amt + amt * clamp(n, 0.0, 1.0);
+}
+
 fn mediumTransmittance(o: vec3f, d: vec3f, tMax: f32) -> vec3f {
   if ((params.flags.x & 16u) == 0u || params.misc.x <= 0.0) {
     return vec3f(1.0);
   }
   let span = mediumSlabSpan(o, d, tMax);
   let slabLen = max(span.y - span.x, 0.0);
-  return vec3f(exp(-max(params.misc.x, 0.0) * slabLen));
+  if (fogNoiseAmount() <= 0.0) {
+    return vec3f(exp(-max(params.misc.x, 0.0) * slabLen));
+  }
+  // M17：固定 12 步中點數值積分（確定性；只用於異質霧，均勻霧仍走解析式）
+  let ds = slabLen / 12.0;
+  var integral = 0.0;
+  for (var i = 0; i < 12; i = i + 1) {
+    let tMid = span.x + (f32(i) + 0.5) * ds;
+    integral += fogLocalDensity(o + d * tMid) * ds;
+  }
+  return vec3f(exp(-max(params.misc.x, 0.0) * integral));
 }
 
 // 陰影射線：回傳穿透率（1=無遮擋；玻璃/薄片依材質部分穿透，最多 16 次穿透事件）

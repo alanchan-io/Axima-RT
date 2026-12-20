@@ -9,13 +9,36 @@ function isPowerOfTwo(n) {
   return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
 }
 
+/** 2x2 box filter 降採樣（RGBA8；奇數尺寸沿用邊緣像素；回傳新陣列，不改原資料） */
+function downsampleImage(image) {
+  const { width, height, data } = image;
+  const w = Math.max(1, width >> 1);
+  const h = Math.max(1, height >> 1);
+  const out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.min(y * 2, height - 1);
+    const y1 = Math.min(y * 2 + 1, height - 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.min(x * 2, width - 1);
+      const x1 = Math.min(x * 2 + 1, width - 1);
+      const i00 = (y0 * width + x0) * 4, i10 = (y0 * width + x1) * 4;
+      const i01 = (y1 * width + x0) * 4, i11 = (y1 * width + x1) * 4;
+      const o = (y * w + x) * 4;
+      for (let c = 0; c < 4; c++) {
+        out[o + c] = Math.round((data[i00 + c] + data[i10 + c] + data[i01 + c] + data[i11 + c]) * 0.25);
+      }
+    }
+  }
+  return { width: w, height: h, data: out };
+}
+
 export class TextureAtlas {
   /** @param {{maxSize?: number, padding?: number, name?: string}} [options] */
   constructor(options = {}) {
     if (options === null || typeof options !== 'object' || Array.isArray(options)) {
       throw new Error('PrismRT: TextureAtlas options must be an object');
     }
-    const { maxSize = 4096, padding = 2, name = 'atlas' } = options;
+    const { maxSize = 4096, padding = 2, name = 'atlas', autoDownsample = true } = options;
     if (!isPowerOfTwo(maxSize) || maxSize < 16) {
       throw new Error(`PrismRT: TextureAtlas maxSize ${maxSize} must be a power of two >= 16`);
     }
@@ -25,9 +48,13 @@ export class TextureAtlas {
     if (typeof name !== 'string') {
       throw new Error('PrismRT: TextureAtlas name must be a string');
     }
+    if (typeof autoDownsample !== 'boolean') {
+      throw new Error('PrismRT: TextureAtlas autoDownsample must be a boolean');
+    }
     this.name = name;
     this.maxSize = maxSize;
     this.padding = padding;
+    this.autoDownsample = autoDownsample;
     this._tiles = new Map(); // key -> { key, width, height, data, order }
     this._rects = null;
     this._pixels = null;
@@ -65,10 +92,24 @@ export class TextureAtlas {
       throw new Error(`PrismRT: TextureAtlas "${this.name}" tile "${key}" data length ${data.length} !== width*height*4 (${expected})`);
     }
     const pad = this.padding;
-    if (width + pad * 2 > this.maxSize || height + pad * 2 > this.maxSize) {
-      throw new Error(`PrismRT: TextureAtlas overflow: tile "${key}" ${width}x${height} with padding ${pad} exceeds maxSize ${this.maxSize}`);
+    let w = width, h = height, d = data;
+    if (w + pad * 2 > this.maxSize || h + pad * 2 > this.maxSize) {
+      if (!this.autoDownsample) {
+        throw new Error(`PrismRT: TextureAtlas overflow: tile "${key}" ${width}x${height} with padding ${pad} exceeds maxSize ${this.maxSize}`);
+      }
+      // M19：單張超限貼圖（例如 8K 掃描貼圖）以 2x2 box filter 逐級降採樣至可放入圖集
+      while (w + pad * 2 > this.maxSize || h + pad * 2 > this.maxSize) {
+        if (w <= 1 && h <= 1) {
+          throw new Error(`PrismRT: TextureAtlas overflow: tile "${key}" cannot fit maxSize ${this.maxSize} with padding ${pad}`);
+        }
+        const ds = downsampleImage({ width: w, height: h, data: d });
+        w = ds.width; h = ds.height; d = ds.data;
+      }
     }
-    this._tiles.set(key, { key, width, height, data, order: this._tiles.size });
+    this._tiles.set(key, {
+      key, width: w, height: h, data: d, order: this._tiles.size,
+      sourceWidth: width, sourceHeight: height,
+    });
     // 新增 tile 使既有佈局失效，需重新 build()
     this._rects = null;
     this._pixels = null;
