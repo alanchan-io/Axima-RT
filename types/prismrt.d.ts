@@ -1413,6 +1413,185 @@ export function createLeafGeometry(params?: LeafGeometryParams): Geometry;
 export function createTree(params?: TreeParams): Group;
 export function createLeafCluster(params?: LeafClusterParams): Group;
 
+export interface SakuraTreeParams {
+  seed?: number;
+  height?: number;
+  trunkRadius?: number;
+  levels?: number;
+  branchesPerLevel?: number;
+  branchLengthDecay?: number;
+  branchRadiusDecay?: number;
+  blossomCount?: number;
+  blossomLength?: number;
+  blossomWidth?: number;
+  blossomFold?: number;
+  blossomDroop?: number;
+  petioleLength?: number;
+  petioleRadius?: number;
+  leafMaterial?: Material | null;
+  barkMaterial?: Material | null;
+  wind?: boolean;
+  radialSegments?: number;
+  crownSpread?: number;
+}
+
+export function createSakuraTree(params?: SakuraTreeParams): Group;
+
+// ============================================================================
+// Builders — src/builders/east_asian_builder.js (M11)
+// ============================================================================
+
+export interface EastAsianMaterials {
+  vermilion?: Material | null;
+  darkWood?: Material | null;
+  plaster?: Material | null;
+  roof?: Material | null;
+  gold?: Material | null;
+  stone?: Material | null;
+  lantern?: Material | null;
+}
+
+export interface PagodaParams {
+  tiers?: number;
+  baseWidth?: number;
+  tierHeight?: number;
+  baseTierHeight?: number;
+  taper?: number;
+  roofOverhang?: number;
+  roofThickness?: number;
+  eaveLift?: number;
+  eaveCurve?: number;
+  columnRadius?: number;
+  railing?: boolean;
+  brackets?: boolean;
+  lanterns?: boolean;
+  spireHeight?: number;
+  core?: boolean;
+  materials?: EastAsianMaterials | null;
+}
+
+export interface TempleHallParams {
+  width?: number;
+  depth?: number;
+  height?: number;
+  roofHeight?: number;
+  roofOverhang?: number;
+  eaveLift?: number;
+  eaveCurve?: number;
+  columns?: number;
+  wallPanels?: boolean;
+  steps?: number;
+  ridgeOrnaments?: boolean;
+  materials?: EastAsianMaterials | null;
+}
+
+export interface ToriiGateParams {
+  width?: number;
+  height?: number;
+  pillarRadius?: number;
+  topBeam?: number;
+  materials?: EastAsianMaterials | null;
+}
+
+export interface RedBridgeParams {
+  span?: number;
+  width?: number;
+  rise?: number;
+  segments?: number;
+  railHeight?: number;
+  railPosts?: number;
+  deckThickness?: number;
+  materials?: EastAsianMaterials | null;
+}
+
+export interface StoneLanternParams {
+  height?: number;
+  baseWidth?: number;
+  lightColor?: number;
+  lightStrength?: number;
+  material?: Material | null;
+}
+
+export interface PaperLanternParams {
+  radius?: number;
+  height?: number;
+  color?: number;
+  strength?: number;
+  ribs?: number;
+}
+
+export function createPagoda(params?: PagodaParams): Group;
+export function createTempleHall(params?: TempleHallParams): Group;
+export function createToriiGate(params?: ToriiGateParams): Group;
+export function createRedBridge(params?: RedBridgeParams): Group;
+export function createStoneLantern(params?: StoneLanternParams): Group;
+export function createPaperLantern(params?: PaperLanternParams): Mesh;
+
+// ============================================================================
+// Builders — src/builders/city_builder.js (M11)
+// ============================================================================
+
+export interface LatticeTowerParams {
+  height?: number;
+  baseWidth?: number;
+  topWidth?: number;
+  segments?: number;
+  legRadius?: number;
+  braceRadius?: number;
+  style?: 'tokyo' | 'skytree';
+  deckFloors?: number[];
+  deckRadius?: number;
+  antennaHeight?: number;
+  materials?: EastAsianMaterials | null;
+}
+
+export interface BuildingBlockParams {
+  width?: number;
+  depth?: number;
+  height?: number;
+  floors?: number;
+  style?: 'office' | 'apartment' | 'shop';
+  facadeMaterial?: Material | null;
+  windowMaterial?: Material | null;
+  ledge?: number;
+  parapet?: number;
+  rooftop?: boolean;
+  windowMargin?: number;
+  windowHeight?: number;
+}
+
+export interface StreetLampParams {
+  height?: number;
+  armLength?: number;
+  doubleArm?: boolean;
+  poleRadius?: number;
+  headColor?: number;
+  headStrength?: number;
+  materials?: EastAsianMaterials | null;
+}
+
+export function createLatticeTower(params?: LatticeTowerParams): Group;
+export function createBuildingBlock(params?: BuildingBlockParams): Group;
+export function createStreetLamp(params?: StreetLampParams): Group;
+
+// ============================================================================
+// Builders — src/builders/landscape_builder.js (M11)
+// ============================================================================
+
+export interface MountainParams {
+  radius?: number;
+  height?: number;
+  radialSegments?: number;
+  rings?: number;
+  craterRadius?: number;
+  craterDepth?: number;
+  ridgeNoise?: number;
+  seed?: number;
+  shoulder?: number;
+}
+
+export function createMountain(params?: MountainParams): Geometry;
+
 // ============================================================================
 // Builders — src/builders/env_builder.js
 // ============================================================================
@@ -1697,6 +1876,18 @@ export interface RendererStats {
   fps: number;
 }
 
+export interface FlareOptions {
+  enabled?: boolean;
+  threshold?: number;
+  strength?: number;
+  arms?: number;
+  length?: number;
+  sharpness?: number;
+  halo?: number;
+  rotation?: number;
+  tint?: [number, number, number];
+}
+
 export interface RendererOptions {
   mode?: RenderMode;
   exposure?: number;
@@ -1719,6 +1910,8 @@ export interface RendererOptions {
   spotShadowMapSize?: number;
   ssao?: SsaoOptions | false;
   bloom?: BloomOptions | false;
+  /** 螢幕空間星芒眩光（flare.wgsl，PT 與 hybrid 共用 blit） */
+  flare?: FlareOptions | false;
   /** hybrid 逐 draw 世界 AABB 視錐體剔除（預設 true） */
   frustumCulling?: boolean;
   msaa?: 1 | 2 | 4;

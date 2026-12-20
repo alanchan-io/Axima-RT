@@ -43,8 +43,10 @@ src/core/raycaster.js    Raycaster（CPU 射線拾取，BVH 快取，支援 Mesh
 src/core/frustum.js      Frustum（6 平面視錐體剔除測試）
 types/prismrt.d.ts       TypeScript 型別宣告（涵蓋 src/index.js 全部具名匯出）
 src/builders/arch_builder.js / hard_surface_builder.js / botany_builder.js / env_builder.js
+src/builders/east_asian_builder.js / city_builder.js / landscape_builder.js  （M11：五重塔/寺廟/鳥居/拱橋/石燈籠；格構塔/樓宇/路燈；山體）
 src/importers/obj_loader.js / glb_loader.js
 src/exporters/glb_exporter.js  exportGLB（場景 → GLB 2.0）
+src/shaders/common.wgsl / procedural.wgsl / bsdf.wgsl / bvh.wgsl / pathtrace.wgsl / denoise_atrous.wgsl / blit.wgsl / bloom.wgsl / flare.wgsl / hybrid.wgsl / hybrid_ao.wgsl / hybrid_composite.wgsl
 src/renderer/renderer.js       PrismRT 主類別（device、swapchain、場景上傳、雙模式切換、hooks、dispose）
 src/renderer/shader_loader.js  WGSL 匯入解析、拼接、自訂程序化片段注入
 src/renderer/path_tracer.js    PT compute、累積 ping-pong、降噪鏈、BlitPass
@@ -171,7 +173,9 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | 144 | emissive (vec4f)：totalArea, selectionProb, pad, pad | selectionProb = 每條路徑選擇發光體 NEE 的機率 |
 | 160 | misc (vec4f)：fogDensity, fogHeightMin, fogHeightMax, fogAnisotropy | 均勻介質霧（水平 slab y∈[heightMin, heightMax]，σ_t = fogDensity；anisotropy = HG g）；未啟用時為 0 |
 | 176 | fogAlbedo (vec4f)：fogAlbedoColor.rgb, pad | 介質散射 albedo（ω ∈ [0,1]³；0 = 純吸收） |
-| 192..256 | reserved (4×vec4f) | 0 |
+| 192 | skyClouds (vec4f)：coverage, density, scale, speed | 程序化雲層（`skyRadiance`；coverage ≤ 0 停用；speed 與 `camera.time` 相乘） |
+| 208 | skyStars (vec4f)：intensity, density, twinkle, pad | 星空（intensity ≤ 0 停用；僅太陽低於地平線時可見） |
+| 224..256 | reserved (2×vec4f) | 0 |
 
 ### 4.9 ShadowUBO（uniform，64 bytes）
 | offset | 欄位 |
@@ -196,8 +200,8 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 |---|---|
 | 0 | resolution (vec4f)：srcW, srcH, dstW, dstH |
 | 16 | output (vec4f)：exposure(線性倍率，已含 EV), tonemapMode(0=AgX, 1=Khronos Neutral), bloomStrength(0=停用), pad |
-| 32 | reserved (0,0,0,0) |
-| 48 | reserved (0,0,0,0) |
+| 32 | reserved0 (vec4f)：flareStrength(0=停用), flareW, flareH, pad | flare 合成（見 §5.9）；未啟用時全 0 |
+| 48 | reserved1 (0,0,0,0) | |
 
 ### 4.12 SSAOParams（uniform，64 bytes）
 | offset | 欄位 |
@@ -222,13 +226,24 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 ### 4.15 BloomParams 結構（`common.wgsl`）
 `struct BloomParams { res: vec4f, params: vec4f, reserved0: vec4f, reserved1: vec4f };`（64 bytes）。
 
+### 4.16 FlareParams（uniform，64 bytes）
+| offset | 欄位 | 說明 |
+|---|---|---|
+| 0 | res (vec4f)：srcW, srcH, dstW, dstH | 來源（HDR，可 rgba32float/rgba16float）與目標（半解析度 `max(1, floor(src/2))`）解析度 |
+| 16 | params (vec4f)：threshold, length, sharpness, halo | 亮度門檻；星芒長度（相對於 max(dstW,dstH) 的比例 0..0.6）；衰減銳度（越大越短越快衰減）；環形光暈強度 0..1 |
+| 32 | dir (vec4f)：rotation(rad), arms, pad, pad | 星芒旋轉角；星芒臂數（2..12 偶數，預設 6） |
+| 48 | color (vec4f)：tint.rgb, pad | 星芒染色（線性 rgb） |
+
+### 4.15b FlareParams 結構（`common.wgsl`）
+`struct FlareParams { res: vec4f, params: vec4f, dir: vec4f, color: vec4f };`（64 bytes）。
+
 ## 5. WGSL 組裝、Binding 與全域符號契約
 
-- WGSL 無 include：`shader_loader.js` 以固定順序**拼接**：`common.wgsl` →（自訂程序化片段注入處）→ `procedural.wgsl` → `bsdf.wgsl` →（PT 才加）`bvh.wgsl` → entry 檔（`pathtrace.wgsl` / `hybrid.wgsl`）。`denoise_atrous.wgsl`、`blit.wgsl`、`bloom.wgsl`、`hybrid_ao.wgsl`、`hybrid_composite.wgsl` 只拼接 `common.wgsl` + entry。`common.wgsl` 內不得引用 `camera`／`params` 等 entry 全域（`skyRadiance` 位於 `bsdf.wgsl`、`cameraRay` 位於 `pathtrace.wgsl`）。
+- WGSL 無 include：`shader_loader.js` 以固定順序**拼接**：`common.wgsl` →（自訂程序化片段注入處）→ `procedural.wgsl` → `bsdf.wgsl` →（PT 才加）`bvh.wgsl` → entry 檔（`pathtrace.wgsl` / `hybrid.wgsl`）。`denoise_atrous.wgsl`、`blit.wgsl`、`bloom.wgsl`、`flare.wgsl`、`hybrid_ao.wgsl`、`hybrid_composite.wgsl` 只拼接 `common.wgsl` + entry。`common.wgsl` 內不得引用 `camera`／`params` 等 entry 全域（`skyRadiance` 位於 `bsdf.wgsl`、`cameraRay` 位於 `pathtrace.wgsl`）。
 - WGSL 模組層級宣告順序無關；共用函式（`common/procedural/bsdf.wgsl`）只能引用下列**同名全域**（由各 entry 檔以各自的 binding 編號宣告）：
   `camera: CameraUBO`、`params: FrameParams`、`materials: array<Material>`、`lights: array<Light>`、`atlasAlbedo/atlasNormal/atlasOrm: texture_2d<f32>`、`noiseTex: texture_3d<f32>`、`noiseSampler: sampler`。
 - 僅 `bvh.wgsl` 可引用：`vertices: array<Vertex>`、`triIndices: array<u32>`、`blasNodes: array<BVHNode>`、`tlasNodes: array<BVHNode>`、`instances: array<Instance>`、`emissiveTris: array<EmissiveTri>`。
-- 全部結構定義（Vertex、BVHNode、Instance、Material、Light、EmissiveTri、CameraUBO、FrameParams、ShadowUBO、DenoiseParams、BlitParams、SpotShadowUBO、SpotLayerUBO、SSAOParams、Surface、ProcSample、HitInfo、Rng）集中在 `common.wgsl`。
+- 全部結構定義（Vertex、BVHNode、Instance、Material、Light、EmissiveTri、CameraUBO、FrameParams、ShadowUBO、DenoiseParams、BlitParams、SpotShadowUBO、SpotLayerUBO、SSAOParams、BloomParams、FlareParams、Surface、ProcSample、HitInfo、Rng）集中在 `common.wgsl`。
 
 ### 5.1 pathtrace.wgsl（compute，workgroup 8×8×1，entry `main`）
 | binding | 宣告 |
@@ -299,12 +314,13 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 | 0 | `var<uniform> bp: BlitParams` |
 | 1 | `var srcTex: texture_2d<f32>` |
 | 2 | `var bloomTex: texture_2d<f32>`（bloom 結果；未啟用時綁定 src 本身且 `bp.output.z = 0`） |
+| 3 | `var flareTex: texture_2d<f32>`（flare 結果；未啟用時綁定 src 本身且 `bp.reserved0.x = 0`、`bp.reserved0.yz = 0`） |
 
-手動雙線性 `textureLoad` 縮放（支援 resolutionScale），AgX / Khronos Neutral 色調映射後手動 sRGB 編碼（canvas 格式通常為非 sRGB 的 bgra8unorm）。合成：`color = (bilinear(src) + bilinear(bloomTex) · max(bp.output.z, 0)) · exposure`（bloom 取樣同樣以 texel 為單位手動雙線性，bloomTex 解析度可小於 src）。
+手動雙線性 `textureLoad` 縮放（支援 resolutionScale），AgX / Khronos Neutral 色調映射後手動 sRGB 編碼（canvas 格式通常為非 sRGB 的 bgra8unorm）。合成：`color = (bilinear(src) + bilinear(bloomTex, bp.resolution.xy) · max(bp.output.z, 0) + bilinear(flareTex, bp.reserved0.yz) · max(bp.reserved0.x, 0)) · exposure`（bloom / flare 取樣同樣以各自解析度 texel 為單位手動雙線性，可小於 src；flare 取樣解析度由 `bp.reserved0.yz = (flareW, flareH)` 傳入）。
 
 ### 5.5 WGSL 技術規則
 - 有界迴圈（FBM octave ≤ 8、BVH stack `array<u32, 64>`、lights ≤ 64、自訂程序化固定運算量）；禁止遞迴（WGSL 也不支援）。
-- 所有除法、`normalize`、`sqrt` 需防呆（`max(x, 1e-8)`、`safeNormalize`）；最終顏色必須以 `select`/`isNan`/`isInf` 清洗，嚴禁 NaN 污染累積。
+- 所有除法、`normalize`、`sqrt` 需防呆（`max(x, 1e-8)`、`safeNormalize`）；最終顏色必須以 `sanitizeColor`（或 `select`/`isNan`/`isInf` 等價方式）清洗，嚴禁 NaN 污染累積。
 - `textureSampleLevel` 僅用於 `noiseTex`（含 sampler）；Atlas 一律 `textureLoad` + 手動 wrap/clamp（見 §6）。
 - 不依賴任何 optional feature（float32-filterable、subgroups、f16 等）。
 
@@ -338,6 +354,19 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 - mode 1/2：可分離 9-tap Gaussian（Pascal 權重 `[1,8,28,56,70,56,28,8,1]/256`、步距 = `spread` texel，邊界 clamp），水平／垂直各一次；BlitPass 以 spread = 1, 2, 3 執行三輪（ping-pong A/B），最終結果寫入 A。
 - BlitPass 將最終 bloom 紋理（binding 2）與 `bp.output.z = strength` 交給 `blit.wgsl` 合成；`bloom` 關閉時不編碼 bloom pass，binding 2 綁定 src 本身且 strength = 0。
 
+### 5.9 flare.wgsl（compute 8×8×1，entry `main`；與 `common.wgsl` 拼接；BlitPass 於每次最終 blit 前編碼，PT 與 hybrid 共用）
+| binding | 宣告 |
+|---|---|
+| 0 | `var<uniform> fp: FlareParams` |
+| 1 | `var srcTex: texture_2d<f32>`（layout `unfilterable-float`，一律 `textureLoad`） |
+| 2 | `var dstOut: texture_storage_2d<rgba16float, write>` |
+
+- 螢幕空間鏡頭星芒（starburst）近似：目標紋理為半解析度 `max(1, floor(src/2))`；每個 dst texel 對應來源中心 `c = (dst.xy + 0.5) * (srcW/dstW, srcH/dstH)`。
+- 亮源門檻：`lum(c) - threshold`（`lum = max(r,g,b)`）；臂方向 `θ_k = rotation + k·π/arms`，`k = 0..arms-1`（`arms` clamp 2..12 取偶數整數）。
+- 星芒：對每條臂沿 ±方向以 `steps = 24` 取樣（距中心 `r ∈ [1, lengthPx]`，`lengthPx = length · max(dstW, dstH)`；來源以 `src` 解析度 texel 對應取樣，步距指數或線性均可），累積 `excess = max(lum(sample) - threshold, 0)` 乘衰減 `w = (1 - r/lengthPx)^2 / (1 + sharpness · r / max(lengthPx, 1) · 8)`（或等效平滑遞減），亮部顏色取樣本 RGB 正規化方向並乘 `tint.rgb`；繞中心兩側各半。
+- 環形光暈（halo）：在中心周圍 8 個方向取樣半徑 `r = 0.02..0.06 · max(dstW,dstH)` 的亮部，乘 `halo` 加到結果。
+- 輸出 `vec4f(sanitizeColor(result), 1.0)`（clamp 0..60000）；無亮源時為 0。BlitPass 以 `bp.reserved0 = (strength, dstW, dstH, 0)` 交給 blit 合成（`flare` 關閉時不編碼 flare pass，binding 3 綁定 src 本身且 strength = 0）。
+
 ## 6. TextureAtlas 規則
 
 - Shelf packing（依高度降序、左到右、換列），像素格式 RGBA8。預設 `maxSize = 4096`（可由 renderer option 調低）。單張圖或總高度超過 `maxSize` → `throw Error('PrismRT: TextureAtlas overflow ...')`（防呆，不小聲截斷）。
@@ -369,7 +398,7 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 - 顏色參數：`color`／`emissiveColor` 等 hex 別名為 sRGB → 線性；`baseColor`、`emissive`、`attenuationColor`、`sheenColor`、`subsurfaceColor`、`translucencyColor` 接受線性 `[r,g,b]` 或 hex 數值。未知參數一律 throw。
 
 ### 8.1 Procedural IDs（`material.js` 與 `procedural.wgsl` 必須一致）
-`0 none、1 concrete（清水模：板縫/對拉孔/細砂孔）、2 wood（年輪/纖維/導管）、3 brushedMetal（方向性髮絲）、4 fabric（經緯織紋）、5 stone、6 asphalt、7 soil、8 moss、9 plaster、10 leaf（葉脈/色偏）、11 glassMicro（微塵/水漬）、12 ceramic（釉面波紋）、13 jade（絮狀紋理）。`
+`0 none、1 concrete（清水模：板縫/對拉孔/細砂孔）、2 wood（年輪/纖維/導管）、3 brushedMetal（方向性髮絲）、4 fabric（經緯織紋）、5 stone、6 asphalt、7 soil、8 moss、9 plaster、10 leaf（葉脈/色偏）、11 glassMicro（微塵/水漬）、12 ceramic（釉面波紋）、13 jade（絮狀紋理）、14 brick（錯縫磚牆+砂漿縫）、15 roofTile（和瓦疊瓦波紋/瓦溝；日本瓦片）。`
 自訂註冊（`registerProceduralTexture`）ID 從 64 起，於 shader 編譯時注入 case。
 
 `ProcSample { albedoMul: vec3f, height: f32, roughnessAdd: f32, ao: f32 }`；`evalProcedural(id, p, n, curv, seed, scale, detail, strength)` 以 triplanar（`micro.proceduralScale`）與 3D 噪聲體積評估，座標為**世界空間**（PT 與 hybrid 使用世界空間位置，實例以世界座標評估以保持連續；`seed` 為 instance instMeta.w 或 material.seed，用於葉片色偏等逐實例變化）。自訂程序化片段簽章固定為 `fn prismProc_<name>(p, n, curv, seed)`。
@@ -399,7 +428,11 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 - `blit.wgsl` 手動 sRGB 編碼輸出。
 
 ### 8.5 物理天空（`bsdf.wgsl` 的 `skyRadiance`；因依賴 `params`，與 `cameraRay` 一併移出 `common.wgsl` 以保持 denoise/blit 僅拼 common 即可編譯）
-Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧化至 `skyGround` 色）；`|dir − sunDir| < sunAngularRadius` 的太陽盤面在 `skyRadiance` 回傳 0（粗糙/漫反射 NEE 由解析燈處理避免重複）；`params.flags bit1` 關閉時不貢獻。另提供 `sunDiscRadiance(dir) -> vec3f`（同檔）：當 `skyEnabled()`（`params.flags bit1`）且 `skySun.w > 0`、`lights[0].lightType == 0u`，`c = dot(safeNormalize(dir), safeNormalize(skySun.xyz))` 落在盤面半角 `halfAngle = radians(skySun.w)` 時回傳 `lights[0].color.rgb / (π · max(sin²(halfAngle), 1e-8)) · smoothstep(cosA − 0.0015, cosA + 0.0005, c)`（`cosA = cos(halfAngle)`；徑向邊緣抗鋸齒，盤外 0），與解析方向光 NEE 能量一致。使用處：PT 天空逃逸當 `lastSpecular`（primary 射線初始為 true＝相機直視；鏡面反射後仍為 true；漫反射彈跳或介質霧散射後為 false）時加上 `skyRadiance(rd) + sunDiscRadiance(rd)`，非鏡面逃逸只加 `skyRadiance`（G-Buffer 天空 albedo 仍只存 `skyRadiance`）；hybrid `fsSky` 加上 `sunDiscRadiance(dir)`。renderer 僅在存在有效方向光（`sunLight` 且 intensity > 0）時傳入 `sky.sunAngularRadius`，否則傳 0（天空以 `skyRadiance` 自身太陽輝光顯示，不挖黑盤）。同檔另提供介質霧相位函式：`phaseHG(cosTheta, g) -> f32 = (1−g²)/(4π·(1+g²−2g·cosθ)^1.5)`（`g` clamp 至 ±0.95）與 `sampleHG(g, u1, u2) -> vec3f`（回傳區域座標 +Z 為主軸的取樣方向，呼叫端以 `buildONB(rd)` 轉世界座標）。
+Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧化至 `skyGround` 色）；`|dir − sunDir| < sunAngularRadius` 的太陽盤面在 `skyRadiance` 回傳 0（粗糙/漫反射 NEE 由解析燈處理避免重複）；`params.flags bit1` 關閉時不貢獻。另提供 `sunDiscRadiance(dir) -> vec3f`（同檔）：當 `skyEnabled()`（`params.flags bit1`）且 `skySun.w > 0`、`lights[0].lightType == 0u`，`c = dot(safeNormalize(dir), safeNormalize(skySun.xyz))` 落在盤面半角 `halfAngle = radians(skySun.w)` 時回傳 `lights[0].color.rgb / (π · max(sin²(halfAngle), 1e-8)) · smoothstep(cosA − 0.0015, cosA + 0.0005, c)`（`cosA = cos(halfAngle)`；徑向邊緣抗鋸齒，盤外 0），與解析方向光 NEE 能量一致。
+**程序化雲層與星空（M11，同檔 `skyRadiance` 內、受 `params.flags bit1` 控制）：**
+- 雲層（`params.skyClouds = (coverage, density, scale, speed)`，`coverage > 0` 啟用）：將視線方向投影至雲平面 `uv = dir.xz / max(dir.y + 0.12, 0.06) · scale + vec2(camera.time · speed, 0)`（或等效天穹投影），以 `noiseTex` 取 2–3 層 FBM（octave ≤ 5，time 漂移）得密度 `d`；`cover = smoothstep(1 - coverage - 0.15, 1 - coverage + 0.25, d) · smoothstep(0.02, 0.18, dir.y) · clamp(density, 0, 2)`；著色：`ambient` 取天空基部色（地平附近 `skyGround`/天頂平均），朝太陽方向取樣密度梯度或 `pow(max(dot(dir, sunDir), 0), 4)` 作前向散射亮邊；`lit = ambient + lights[0].color.rgb · 0.06 · sunTint`（`sunTint` 隨 `sunDir.y` 由暖橙轉白，太陽低於地平線時轉為暗藍灰）；`col = mix(col, cloudColor, clamp(cover, 0, 1))`。夜間（`sunDir.y < -0.05`）雲呈暗冷灰藍，不發光。
+- 星空（`params.skyStars = (intensity, density, twinkle, pad)`，`intensity > 0` 啟用）：以方向向量量化至 3D 細胞格（尺度 ~ density·160），每格以 hash 決定是否存在星點與亮度（`pow(hash, 6..10)`），距格中心角度小者形成星點（`smoothstep` 半徑 ~0.03 格），亮度 × `intensity` × `twinkle` 隨 `camera.time` 閃爍；再乘 `nightFactor = smoothstep(0.05, -0.15, sunDir.y)`（太陽低於地平線才出現）與 `smoothstep(0.0, 0.12, dir.y)`（地平線以下淡出）；星色偏冷白/淡藍黃隨 hash 微調。
+- 使用處不變：PT 天空逃逸 `skyRadiance(rd)`（含雲/星）依 `lastSpecular` 加 `sunDiscRadiance`；hybrid `fsSky` = `skyRadiance(dir) + sunDiscRadiance(dir)`；`sky` 選項關閉（flags bit1 = 0）時雲與星皆不貢獻。renderer `sky.clouds = false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 }`（驗證：coverage ∈ [0,1]、density/speed finite ≥ 0、scale 為有限數且 > 0）、`sky.stars = false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 }`（intensity/density/twinkle finite ≥ 0）；未啟用時天空槽寫 0。使用處：PT 天空逃逸當 `lastSpecular`（primary 射線初始為 true＝相機直視；鏡面反射後仍為 true；漫反射彈跳或介質霧散射後為 false）時加上 `skyRadiance(rd) + sunDiscRadiance(rd)`，非鏡面逃逸只加 `skyRadiance`（G-Buffer 天空 albedo 仍只存 `skyRadiance`）；hybrid `fsSky` 加上 `sunDiscRadiance(dir)`。renderer 僅在存在有效方向光（`sunLight` 且 intensity > 0）時傳入 `sky.sunAngularRadius`，否則傳 0（天空以 `skyRadiance` 自身太陽輝光顯示，不挖黑盤）。同檔另提供介質霧相位函式：`phaseHG(cosTheta, g) -> f32 = (1−g²)/(4π·(1+g²−2g·cosθ)^1.5)`（`g` clamp 至 ±0.95）與 `sampleHG(g, u1, u2) -> vec3f`（回傳區域座標 +Z 為主軸的取樣方向，呼叫端以 `buildONB(rd)` 轉世界座標）。
 
 ### 8.6 Hybrid 環境光、陰影與 SSAO（`hybrid.wgsl` + `hybrid_ao.wgsl` + `hybrid_composite.wgsl`）
 - 環境光（IBL 近似）：`skyPrefilter(R, N, roughness)` 以多點天空取樣模擬粗糙度模糊；鏡面用 `fresnelSchlickRoughness` + Karis `envBRDFApprox(f0, roughness, NoV)` split-sum 近似；漫射用 `skyDiffuse(N)`（5 點半球取樣，含 `skyGround` 地平線處理）；整體乘 `ao · skyVis`（`skyVis` 由方向光陰影可見度近似室內遮蔽）。
@@ -446,7 +479,7 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 `class TLAS { constructor({maxLeafSize=1}); build(boxes: {min:[x,y,z],max:[x,y,z]}[]); nodes; nodeCount; bounds; }`
 
 ### material.js
-`class Material { constructor(params) }`；欄位同 §4.4 語意（camelCase）；`maps: {albedo?: {rect:[u0,v0,u1,v1], tile?}, normal?, orm?, emissive?}`；`Material.fromPreset(name, overrides)`；`Material.toGPU(material, outF32, outU32, floatOffset, uintOffset)`；`registerMaterialPreset/getMaterialPreset/listMaterialPresets`；`registerProceduralTexture/getProceduralId/listProceduralTextures`；常數 `PROCEDURAL_IDS`。內建 presets 至少：`default, concrete, wood, oak, brushedMetal, steel, aluminum, fabric, linen, stone, slate, asphalt, soil, moss, plaster, glass, water, leaf, jade, ceramic, rubber, brass, copper, carPaint, emissive`。
+`class Material { constructor(params) }`；欄位同 §4.4 語意（camelCase）；`maps: {albedo?: {rect:[u0,v0,u1,v1], tile?}, normal?, orm?, emissive?}`；`Material.fromPreset(name, overrides)`；`packMaterialBuffer(materials) -> ArrayBuffer` / `writeMaterialToViews(material, f32View, u32View, byteOffset, index?)`；`registerMaterialPreset/getMaterialPreset/listMaterialPresets`；`registerProceduralTexture/getProceduralId/listProceduralTextures`；常數 `PROCEDURAL_IDS`。內建 presets：`default, concrete, wood, oak, walnut, teak, pine, birch, bamboo, darkWood, lacqueredWood, vermilion, brushedMetal, steel, aluminum, brass, copper, bronze, gold, silver, chrome, iron, rust, titanium, fabric, linen, velvet, suede, silk, leather, stone, slate, marble, granite, limestone, sandstone, brick, terracotta, roofTile, gravel, sand, stucco, drywall, asphalt, soil, moss, plaster, glass, frostedGlass, acrylic, ice, mirror, water, leaf, sakura, jade, ceramic, rubber, plastic, glossyPlastic, carPaint, paper, cardboard, wax, foam, cork, snow, emissive`（全部以既有或新增程序化紋理 + PBR 欄位組合；sakura 為淡粉花瓣：translucency/sheen/subsurface 偏高、doubleSided、castShadow false；vermilion 為朱漆木、roofTile 為和瓦、frostedGlass/acrylic/ice 為透射材質）。
 
 ### scene.js
 `Object3D、Group、Mesh(geometry, material)、InstancedMesh(geometry, material, count | transforms[])（setMatrixAt/getMatrixAt/setTransformAt/setSeeds？/computeBounds，wind 旗標；`instanceSeeds: Uint32Array|null` 逐實例 seed 覆寫，未設時 renderer 使用 `(material.seed + i + 1)`）、Light(type, params)（setDirection/lookAt）、Camera({fov,near,far,aspect,aperture,focusDistance})（lookAt/getViewMatrix/getProjectionMatrix）、Scene、attachToSocket(socketOwner, socketName, child, {preserveWorld=false})`。
@@ -489,6 +522,24 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
   - `createReflectingPool({ width=3.0, depth=2.2, rimWidth=0.14, rimHeight=0.08, basinDepth=0.1, waterDrop=0.025, bevel=0.01, bevelSegments=3, rimMaterial?, basinMaterial?, waterMaterial? } = {}) -> Group`：需 `rimHeight > waterDrop` 且 `basinDepth > waterDrop`（否則 throw，水面須高於池底）；`Group('reflecting_pool')` 含四個混凝土池沿（或單一帶孔 `beveledExtrude`）+ 池底 `Mesh('pool_basin')` + 水面 `Mesh('pool_water')`（`water: true`、材質預設 `Material.fromPreset('water', ...)`、`waterSurface=true`）；水面 y = rimHeight − waterDrop；水面尺寸 = 內緣尺寸。
   - `createStonePath({ path=[[-2,0],[0,0.2],[2,0]], slabWidth=0.62, slabLength=0.46, thickness=0.04, gap=0.07, jitter=0.03, rotJitter=0.1, bevel=0.01, bevelSegments=2, seed=7, heightFn?, material? } = {}) -> Group`：`Group('stone_path')` 內含單一 `InstancedMesh('stone_path_slabs')`，沿折線路徑等距放置踩石（每塊 `beveledBox` 石板、略有高低錯落/旋轉抖動；`heightFn` 存在時貼合高度場）；預設 `slate` 或 `stone` 材質。
   - `createGrassPatch({ bounds={ minX:-3, maxX:3, minZ:-3, maxZ:3 }, count=2000, seed=11, bladeHeight=0.14, bladeWidth=0.012, heightFn?, material?, minSpacing=0.0, wind=true } = {}) -> InstancedMesh`：葉叢（每叢為 3 片交叉/彎折三角葉片合併的 `Geometry`，約 3–6 三角形；`scatterOnHeightField` 散佈，`wind` 旗標）；預設材質基於 `leaf` preset 的草綠色（`color` 調亮）。
+- **botany_builder.js（M11 修正與新增）**：
+  - `createTree` 修正：主幹改為**單一連續漸細 sweep**（由根部單段路徑依 `trunkRadius` 連續錐度至第一分叉，不再以多段獨立 sweep 疊接），所有分枝基部起點內縮嵌入母枝半徑內（避免端蓋外露/接縫階差）；`leafCount = 0` 時不建立葉片與葉柄（枯枝模式，僅 `tree_bark`）。其餘參數/seed 色彩分類/回傳結構不變（既有測試須維持通過）。
+  - `createSakuraTree({ seed = 7, height = 2.6, trunkRadius = 0.11, levels = 5, branchesPerLevel = 3, branchLengthDecay = 0.74, branchRadiusDecay = 0.6, blossomCount = 7000, blossomLength = 0.055, blossomWidth = 0.048, blossomFold = 0.3, blossomDroop = 0.22, petioleLength = 0.02, petioleRadius = 0.0014, leafMaterial?, barkMaterial?, wind = true, radialSegments = 8, crownSpread = 1.05 } = {}) -> Group`：以 `createSakuraTree` 專用稠密枝條＋粉紅花瓣（預設 `Material.fromPreset('sakura')`，沿用 8 三角葉片幾何縮小比例；`Group('sakura_tree')`，`userData` 同 `createTree`：`leafCount/blossomCount/leafMesh/barkMesh/petioleMesh`），花瓣分佈於整棵樹冠、帶白色/淡粉/深粉色偏（靠 `Material.color` 以實例 seed 在 `procedural.wgsl` 或 `leaf` 程序化可調；至少 80% 以上 `blossomCount` 有效實例）。
+- **east_asian_builder.js（新檔；日式建築，純 CPU，非法參數 throw）**：
+  - `createPagoda({ tiers = 5, baseWidth = 4.2, tierHeight = 2.3, baseTierHeight = 2.9, taper = 0.86, roofOverhang = 0.95, roofThickness = 0.14, eaveLift = 0.34, eaveCurve = 0.22, columnRadius = 0.11, railing = true, brackets = true, lanterns = true, spireHeight = 4.6, core = true, materials? } = {}) -> Group('pagoda')`：五重塔——每層：朱紅柱（`vermilion`）＋白灰泥牆（`plaster`）＋深木格柵窗（`darkWood`）＋陽台欄杆（`vermilion`）；歇山/攢尖式曲線屋頂（自訂網格：四坡/攢尖凹曲屋面 `eaveCurve` + 四角起翹 `eaveLift` + 屋脊/瓦壟細節，使用 `roofTile` 材質、厚 `roofThickness`，底面檐椽/斗拱以合併 beveledBox 排列）；每層角懸掛發光燈籠（小 lathe/球 + `emissive` 暖色材質，`lanterns`）；頂部相輪（`spire`：lathe 九輪 + 寶珠，金/銅材質）；底層石基座（`stone`/`granite`）。子物件命名：`pagoda_base`、`pagoda_tier_<i>`、`roof_<i>`、`spire` 等；`group.userData = { tiers, tierHeight, topY, spireTop }`；`materials` 可覆寫 `{ vermilion, darkWood, plaster, roof, gold, stone, lantern }`（未給用 preset）。三角面數建議 20k–120k（精細；`brackets`/`railing`/`lanterns` 可關）。
+  - `createTempleHall({ width = 10, depth = 6.5, height = 4.2, roofHeight = 2.7, roofOverhang = 1.1, eaveLift = 0.32, eaveCurve = 0.25, columns = 6, wallPanels = true, steps = 4, ridgeOrnaments = true, materials? } = {}) -> Group('temple_hall')`：本堂/大殿——朱紅柱列、白壁、格柵門窗、入母屋風曲線大屋頂（`roofTile`）、正脊與鬼瓦端飾、石階、檐下斗拱；子物件 `temple_base/hall_body/roof/ridge_*/steps` 等；`userData = { width, depth, height, roofTop }`。
+  - `createToriiGate({ width = 3.4, height = 3.4, pillarRadius = 0.17, topBeam = 0.34, materials? } = {}) -> Group('torii')`：朱紅鳥居——兩柱（微微內傾可選）、貫（nuki）、笠木/島木（上緣微翹曲線）、額束；`vermilion`/`darkWood`。
+  - `createRedBridge({ span = 6, width = 1.7, rise = 1.15, segments = 28, railHeight = 0.85, railPosts = 9, deckThickness = 0.08, materials? } = {}) -> Group('red_bridge')`：朱紅拱橋——拱形橋面（分段 beveledBox 或 sweep 幾何）、欄杆（扶手曲線 sweep + 立柱 + 頂端寶珠）、橋墩；`vermilion` 主體、`darkWood` 橋面。
+  - `createStoneLantern({ height = 1.5, baseWidth = 0.62, lightColor = 0xffc880, lightStrength = 0, material? } = {}) -> Group('stone_lantern')`：石燈籠（`lathe` 基座/竿/中台/火袋/笠/寶珠）；火袋四面開窗（發光內芯材質 `lightStrength > 0` 時 `emissiveStrength = lightStrength`，否則 0）；預設 `granite`/`stone`。
+  - `createPaperLantern({ radius = 0.14, height = 0.36, color = 0xff5a3c, strength = 6, ribs = 12 } = {}) -> Mesh`：紙燈籠（lathe 略鼓筒形 + 竹骨環；發光色 × `strength`，`emissive` 材質）。
+- **city_builder.js（新檔；都市，純 CPU，非法參數 throw）**：
+  - `createLatticeTower({ height = 36, baseWidth = 7.5, topWidth = 1.8, segments = 16, legRadius = 0.22, braceRadius = 0.055, style = 'tokyo' | 'skytree', deckFloors = [0.36, 0.62], deckRadius = 2.2, antennaHeight = 6, materials? } = {}) -> Group('lattice_tower')`：格構塔——四腳（或三腳圓形格構）漸縮主腿 sweep、每節段水平環樑與 X 斜撐（合併或 InstancedMesh）、觀景台圓盤（多層）+ 塔身核心筒、天線桅杆；`style = 'tokyo'` 紅白分段塗裝（沿高度交替 `vermilion`/白色材質，以不同高度區段 mesh 或 material）、`'skytree'` 淺色格構 + 兩個觀景艙。細節：每段 4 面都有斜撐；`userData = { height, segments, deckHeights }`；三角面數 > 8k。
+  - `createBuildingBlock({ width = 8, depth = 8, height = 22, floors = 8, floorHeight = 2.9?, style = 'office' | 'apartment' | 'shop', facadeMaterial?, windowMaterial?, ledge = 0.12, parapet = 0.5, rooftop = true } = {}) -> Group('building')`：樓宇——主體盒（混凝土/灰泥等）、每層窗帶/窗格（合併或 InstancedMesh 窗框 + 玻璃/暗窗，`windowMaterial` 可為發光窗 preset 供夜景）、層間線腳、屋頂女兒牆與設備箱；子物件 `building_body/windows/roof_details`；`userData = { width, depth, height, floors }`。
+  - `createStreetLamp({ height = 6.2, armLength = 1.5, doubleArm = true, poleRadius = 0.07, headColor = 0xfff2dc, headStrength = 40, materials? } = {}) -> Group('street_lamp')`：路燈——漸細燈桿、彎曲雙臂（sweep）、燈頭（外殼 + 發光面 `emissive`）；`userData = { height, arms: [Vector3 燈頭位置...] }`（供場景放置燈源）。
+  - `createTrafficLight`（可選）略。
+- **landscape_builder.js（新檔；自然地形，純 CPU）**：
+  - `createMountain({ radius = 60, height = 26, radialSegments = 96, rings = 48, craterRadius = 0.07, craterDepth = 0.05, ridgeNoise = 0.06, seed = 1, shoulder = 0.32 } = {}) -> Geometry`：富士山型成層火山——半徑比例 r∈[0,1] 的徑向網格；高度輪廓 `h(r) = height · (1 - r)^1.7`（凹曲錐形；`shoulder` 控制肩部弧度）＋山頂火山口微凹（`craterRadius`/`craterDepth`）＋低頻徑向山脊起伏（`ridgeNoise`，PRNG(seed) 決定性）；UV：u = 角度/2π、v = r；法線平滑 `computeNormals`、bounds 計算；底部封閉至 y=0。`userData`? 回傳 `Geometry`，`name = 'mountain'`。
+  - `createPineTree` 等可選略。
 
 ### importers
 - `parseOBJ(text, {mtlText?, flipV=true}) -> { root: Group, materials: Material[], warnings: string[], textureRequests: { material: Material, kind: 'albedo'|'emissive'|'normal'|'roughness', path: string }[] }`、`loadOBJ(url, opts?) -> Promise<Group>`（`opts.mtlUrl?`、`opts.flipV?`、`opts.decodeImage?`、`opts.loadTexture?`：`loadTexture(path) -> Promise<{width,height,data:Uint8Array RGBA}>` 覆寫預設載入器；`root.userData.warnings`、`root.userData.materials`、`root.userData.prismAtlases = { albedo, normal, orm } | null`）。支援 `v/vt/vn/f`（含負索引、任意多邊形三角化）、`o/g` 分組、`usemtl/mtllib`；MTL 支援 `Kd/Ks/Ns/d/Pr/Pm/Ke/Ni/illum` 與貼圖指令 `map_Kd`（albedo）、`map_Ke`（emissive）、`map_Bump`/`bump`（normal）、`map_Ns`/`map_Pr`（roughness；解析 `-s/-o/-bm` 等選項後取最後路徑 token），其餘 `map_*` 與未知指令記入 `warnings`（不靜默丟棄）。`parseOBJ` 同步、不解碼貼圖，只回傳 `textureRequests`；`loadOBJ` 非同步取得貼圖：`opts.loadTexture` 優先，否則瀏覽器端以 `fetch` + `decodeImage`（預設 `createImageBitmap` + `OffscreenCanvas`，於函式內以 `typeof createImageBitmap !== 'undefined'` 防護）解碼；Node 無解碼器時記 warning 並跳過該貼圖。貼圖以 `TextureAtlas` 打包（albedo 含 baseColor+emissive、normal、orm＝R AO 255 / G roughness / B metallic 0；無任何貼圖時 `prismAtlases = null`），`material.maps.<kind> = { rect: atlas.uvRect(key), tile: true }`（`kind` 為 `albedo`/`emissive`/`normal`；roughness 貼圖寫入 `material.maps.orm`，`textureRequests[].kind` 為 `'roughness'`）。法線：作者 `vn` 一律保留，缺 `vn` 的頂點逐頂點以 `computeNormals` 補齊；`s off`／`s 0` 時缺 vn 的面以平面法線（面內去重）；其餘 `s` 群組視為平滑。`Ke` 拆分為正規化 `emissive = Ke / max(Ke)` 與 `emissiveStrength = max(Ke)`（最終發光 `emissive × emissiveStrength = Ke`；`Ke = 0` → `emissive [0,0,0]`、strength 1）。
@@ -541,6 +592,8 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 - `ssao` 預設 `{ enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 }`（`false` 停用）；僅 hybrid 使用。
 - `bloom` 預設 `{ enabled: true, threshold: 1.1, strength: 0.07 }`（`false` 停用）；套用於 PT 與 hybrid 的最終 blit（見 §5.8）。驗證：threshold 有限 ≥ 0、strength 有限 ≥ 0，否則 throw。
 - `fog` 預設 `false`；啟用時 `{ enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1,1,1] }`（見 §7 介質霧）。
+- `flare` 預設 `false`；啟用時 `{ enabled: true, threshold: 1.0, strength: 0.35, arms: 6, length: 0.35, sharpness: 2.5, halo: 0.25, rotation: 0, tint: [1,1,1] }`（見 §5.9、§4.16；驗證：threshold/strength/length/sharpness/halo/rotation finite、threshold ≥ 0、strength ≥ 0、length ∈ (0, 0.6]、arms 整數 2..12、tint 為 3 個有限非負數）。BlitPass 於 bloom 後編碼 flare compute；blit 合成 `bp.reserved0 = (strength, flareW, flareH, 0)`。
+- `sky` 另支援 `clouds: false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 }` 與 `stars: false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 }`（見 §8.5；打包進 `FrameParams.skyClouds @192`／`skyStars @208`；未啟用寫 0；非法值 throw `PrismRT: sky.clouds...`）。
 - 光照順序：`sunLight` = 首個 `type === 'directional'` 且 `castShadow !== false` 的光；`_packLightData` 將其排為 `lights[0]`，其餘保持原順序；渲染器 `stats` 增加 `spotShadowCount`。
 - `frustumCulling` 預設 `true`（boolean，非法 throw）：僅 hybrid 使用；`_uploadScene` 為每個 draw 記錄 `boundsWorld`（`Mesh` = geometry bounds 經 `matrixWorld`；`InstancedMesh` = 所有實例世界 bounds 聯集，風旗標外擴沿用）；`HybridPass` 每幀以相機 view-projection 建 `Frustum`，於主 pass 與 SSAO 深度預處理剔除不相交的 draw；陰影 pass 與 PT 不做剔除。`stats.culled` 為當幀被剔除的 hybrid draw 數（PT 為 0）；`stats.drawCalls` 只計實際繪製的 draw。
 - `types/prismrt.d.ts` + `package.json`：`"types": "types/prismrt.d.ts"`、`exports["."] = { "types": "./types/prismrt.d.ts", "default": "./src/index.js" }`；d.ts 必須宣告 `src/index.js` 全部具名匯出（`verify_core` 逐一掃描匯出名稱存在於 d.ts）。
@@ -570,3 +623,5 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 - 動畫、蒙皮、morph target 以 CPU 更新幾何後由呼叫端 `renderer.markDirty()` 重新上傳 GPU（無 GPU skinning）；大量頂點即時蒙皮效能有限。
 - `exportGLB` 不匯出貼圖與 skin（`SkinnedMesh` 匯出當前變形後的靜態網格）。
 - Raycaster 為 CPU 射線拾取（BVH 快取；蒙皮/變形後需 geometry.version 失效）；Frustum culling 僅作用於 hybrid 逐 draw 世界 AABB（保守測試，無遮擋剔除）；`types/prismrt.d.ts` 為手動維護的型別宣告，需與 `src/index.js` 同步。
+- 程序化雲層／星空為 `skyRadiance` 內的解析疊加近似（非體積光線行進），雲不投射陰影、不遮蔽太陽盤面；flare 為螢幕空間星芒近似（非物理鏡頭模型）。
+- M11 新幾何 builders（五重塔／本堂／鳥居／拱橋／石燈籠／格構塔／樓宇／路燈／山體）為程序化精細模型，非掃描或手工美術資產，細節密度以程式參數控制。

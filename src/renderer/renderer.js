@@ -27,6 +27,10 @@ const DEFAULT_SKY = {
   sunAngularRadius: 0.53,
 };
 
+const SKY_CLOUDS_DEFAULTS = { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 };
+const SKY_STARS_DEFAULTS = { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 };
+const FLARE_DEFAULTS = { enabled: true, threshold: 1.0, strength: 0.35, arms: 6, length: 0.35, sharpness: 2.5, halo: 0.25, rotation: 0, tint: [1, 1, 1] };
+
 const DEFAULT_OPTIONS = {
   mode: 'pathtrace',
   exposure: 1.0,
@@ -39,13 +43,14 @@ const DEFAULT_OPTIONS = {
   denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 },
   wind: { enabled: false, strength: 0.03, speed: 1.6, turbulence: 2.0 },
   water: { enabled: true, scale: 6.0, strength: 0.35 },
-  sky: { ...DEFAULT_SKY },
+  sky: { ...DEFAULT_SKY, clouds: false, stars: false },
   resolutionScale: 1.0,
   maxPixelRatio: 2,
   shadowMapSize: 2048,
   spotShadowMapSize: 1024,
   ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 },
   bloom: { enabled: true, threshold: 1.1, strength: 0.07 },
+  flare: false,
   fog: false,
   frustumCulling: true,
   msaa: 4,
@@ -56,18 +61,83 @@ const DEFAULT_OPTIONS = {
   onStats: null,
 };
 
+function normalizeSkyClouds(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return { ...SKY_CLOUDS_DEFAULTS };
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('PrismRT: sky.clouds must be false, true or an options object');
+  const c = { ...SKY_CLOUDS_DEFAULTS, ...value };
+  if (typeof c.enabled !== 'boolean') throw new Error('PrismRT: sky.clouds.enabled must be a boolean');
+  if (typeof c.coverage !== 'number' || !Number.isFinite(c.coverage) || c.coverage < 0 || c.coverage > 1) {
+    throw new Error('PrismRT: sky.clouds.coverage must be a finite number in [0,1]');
+  }
+  if (typeof c.density !== 'number' || !Number.isFinite(c.density) || c.density < 0) {
+    throw new Error('PrismRT: sky.clouds.density must be a finite number >= 0');
+  }
+  if (typeof c.scale !== 'number' || !Number.isFinite(c.scale) || !(c.scale > 0)) {
+    throw new Error('PrismRT: sky.clouds.scale must be a positive finite number');
+  }
+  if (typeof c.speed !== 'number' || !Number.isFinite(c.speed)) {
+    throw new Error('PrismRT: sky.clouds.speed must be a finite number');
+  }
+  return c;
+}
+
+function normalizeSkyStars(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return { ...SKY_STARS_DEFAULTS };
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('PrismRT: sky.stars must be false, true or an options object');
+  const s = { ...SKY_STARS_DEFAULTS, ...value };
+  if (typeof s.enabled !== 'boolean') throw new Error('PrismRT: sky.stars.enabled must be a boolean');
+  if (typeof s.intensity !== 'number' || !Number.isFinite(s.intensity) || s.intensity < 0) {
+    throw new Error('PrismRT: sky.stars.intensity must be a finite number >= 0');
+  }
+  if (typeof s.density !== 'number' || !Number.isFinite(s.density) || s.density < 0) {
+    throw new Error('PrismRT: sky.stars.density must be a finite number >= 0');
+  }
+  if (typeof s.twinkle !== 'number' || !Number.isFinite(s.twinkle) || s.twinkle < 0) {
+    throw new Error('PrismRT: sky.stars.twinkle must be a finite number >= 0');
+  }
+  return s;
+}
+
+function normalizeFlare(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return { ...FLARE_DEFAULTS, tint: [...FLARE_DEFAULTS.tint] };
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('PrismRT: flare must be false, true or an options object');
+  const f = { ...FLARE_DEFAULTS, ...value };
+  f.tint = Array.isArray(value.tint) ? [...value.tint] : [...FLARE_DEFAULTS.tint];
+  if (typeof f.enabled !== 'boolean') throw new Error('PrismRT: flare.enabled must be a boolean');
+  if (typeof f.threshold !== 'number' || !Number.isFinite(f.threshold) || f.threshold < 0) throw new Error('PrismRT: flare.threshold must be a finite number >= 0');
+  if (typeof f.strength !== 'number' || !Number.isFinite(f.strength) || f.strength < 0) throw new Error('PrismRT: flare.strength must be a finite number >= 0');
+  if (!Number.isInteger(f.arms) || f.arms < 2 || f.arms > 12) throw new Error('PrismRT: flare.arms must be an integer in [2,12]');
+  if (typeof f.length !== 'number' || !Number.isFinite(f.length) || f.length <= 0 || f.length > 0.6) throw new Error('PrismRT: flare.length must be a finite number in (0,0.6]');
+  if (typeof f.sharpness !== 'number' || !Number.isFinite(f.sharpness)) throw new Error('PrismRT: flare.sharpness must be a finite number');
+  if (typeof f.halo !== 'number' || !Number.isFinite(f.halo) || f.halo < 0 || f.halo > 1) throw new Error('PrismRT: flare.halo must be a finite number in [0,1]');
+  if (typeof f.rotation !== 'number' || !Number.isFinite(f.rotation)) throw new Error('PrismRT: flare.rotation must be a finite number');
+  if (!Array.isArray(f.tint) || f.tint.length !== 3 || !f.tint.every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
+    throw new Error('PrismRT: flare.tint must be an array of 3 finite non-negative numbers');
+  }
+  return f;
+}
+
 function mergeOptions(raw) {
   if (raw === null || typeof raw !== 'object') throw new Error('PrismRT: options must be an object');
   const o = { ...DEFAULT_OPTIONS, ...raw };
   o.denoise = raw.denoise === false ? false : { ...DEFAULT_OPTIONS.denoise, ...(raw.denoise || {}) };
   o.ssao = raw.ssao === false ? false : { ...DEFAULT_OPTIONS.ssao, ...(raw.ssao || {}) };
   o.bloom = raw.bloom === false ? false : { ...DEFAULT_OPTIONS.bloom, ...(raw.bloom || {}) };
+  o.flare = normalizeFlare(raw.flare);
   const fogRaw = raw.fog === undefined || raw.fog === null || raw.fog === false ? false : (raw.fog === true ? {} : raw.fog);
   if (fogRaw !== false && (typeof fogRaw !== 'object' || Array.isArray(fogRaw))) throw new Error('PrismRT: fog must be false, true or an options object');
   o.fog = fogRaw === false ? false : { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1], ...fogRaw };
   o.wind = { ...DEFAULT_OPTIONS.wind, ...(raw.wind || {}) };
   o.water = { ...DEFAULT_OPTIONS.water, ...(raw.water || {}) };
   o.sky = raw.sky === false ? false : { ...DEFAULT_SKY, ...(raw.sky || {}) };
+  if (o.sky) {
+    const rawSky = (raw.sky && typeof raw.sky === 'object') ? raw.sky : {};
+    o.sky.clouds = normalizeSkyClouds(rawSky.clouds);
+    o.sky.stars = normalizeSkyStars(rawSky.stars);
+  }
   if (o.mode !== 'pathtrace' && o.mode !== 'hybrid') throw new Error(`PrismRT: unknown render mode "${o.mode}"`);
   if (o.tonemap !== 'agx' && o.tonemap !== 'neutral') throw new Error(`PrismRT: unknown tonemap "${o.tonemap}" (use 'agx' or 'neutral')`);
   if (!(o.exposure > 0) || !Number.isFinite(o.exposure)) throw new Error('PrismRT: exposure must be a positive finite number');
@@ -860,6 +930,17 @@ export class PrismRT {
     if (fogOn) {
       f32[40] = fogCfg.density; f32[41] = fogCfg.heightMin; f32[42] = fogCfg.heightMax; f32[43] = fogCfg.anisotropy;
       f32[44] = fogCfg.albedo[0]; f32[45] = fogCfg.albedo[1]; f32[46] = fogCfg.albedo[2]; f32[47] = 0;
+    }
+    // M11 天空雲層／星空（FrameParams skyClouds@192、skyStars@208；關閉時留 0）
+    if (skyOn) {
+      const clouds = o.sky.clouds;
+      if (clouds && clouds.enabled) {
+        f32[48] = clouds.coverage; f32[49] = clouds.density; f32[50] = clouds.scale; f32[51] = clouds.speed;
+      }
+      const stars = o.sky.stars;
+      if (stars && stars.enabled) {
+        f32[52] = stars.intensity; f32[53] = stars.density; f32[54] = stars.twinkle; f32[55] = 0;
+      }
     }
     return f32;
   }

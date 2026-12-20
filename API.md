@@ -127,9 +127,9 @@ new Material({
 - 顏色：`color`/`emissiveColor` 為 sRGB hex 別名；`baseColor`/`emissive`/`attenuationColor`/`sheenColor`/`subsurfaceColor`/`translucencyColor` 接受線性 `[r,g,b]` 或 hex 數值（視為 sRGB → 線性）。未知參數 throw。
 - 欄位型別：`baseColor/emissive/attenuationColor/sheenColor/subsurfaceColor/translucencyColor: Vec3`、`uvScale/uvOffset: Vec2`，其餘數值。
 - `Material.fromPreset(name, overrides?)`、`Material.fromParams(m)`、`material.clone()`。
-- 內建 preset：`default, concrete, wood, oak, walnut, brushedMetal, steel, aluminum, brass, copper, fabric, linen, velvet, stone, slate, marble, asphalt, soil, moss, plaster, glass, water, leaf, jade, ceramic, rubber, carPaint, emissive`。
+- 內建 preset（67 個）：`default, concrete, wood, oak, walnut, teak, pine, birch, bamboo, darkWood, lacqueredWood, vermilion, brushedMetal, steel, aluminum, brass, copper, bronze, gold, silver, chrome, iron, rust, titanium, fabric, linen, velvet, suede, silk, leather, stone, slate, marble, granite, limestone, sandstone, brick, terracotta, roofTile, gravel, sand, stucco, drywall, asphalt, soil, moss, plaster, glass, frostedGlass, acrylic, ice, mirror, water, leaf, sakura, jade, ceramic, rubber, plastic, glossyPlastic, carPaint, paper, cardboard, wax, foam, cork, snow, emissive`。
 - 登錄 API：`registerMaterialPreset(name, paramsOrFactory)`（factory `(overrides) => params`）、`getMaterialPreset(name)`、`hasMaterialPreset(name)`、`listMaterialPresets()`。
-- 程序化：`PROCEDURAL_IDS`（`none:0, concrete:1, wood:2, brushedMetal:3, fabric:4, stone:5, asphalt:6, soil:7, moss:8, plaster:9, leaf:10, glassMicro:11, ceramic:12, jade:13`）；`registerProceduralTexture(name, { wgsl })`（name 需為 WGSL 識別碼、wgsl 必須定義 `fn prismProc_<name>(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample`；ID 自 64 起；同名重註冊覆寫並遞增 `getProceduralVersion()`）；`getProceduralId(name)`、`getCustomProceduralEntries()`、`getProceduralVersion()`、`listProceduralTextures()`。
+- 程序化：`PROCEDURAL_IDS`（`none:0, concrete:1, wood:2, brushedMetal:3, fabric:4, stone:5, asphalt:6, soil:7, moss:8, plaster:9, leaf:10, glassMicro:11, ceramic:12, jade:13, brick:14, roofTile:15`）；`registerProceduralTexture(name, { wgsl })`（name 需為 WGSL 識別碼、wgsl 必須定義 `fn prismProc_<name>(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample`；ID 自 64 起；同名重註冊覆寫並遞增 `getProceduralVersion()`）；`getProceduralId(name)`、`getCustomProceduralEntries()`、`getProceduralVersion()`、`listProceduralTextures()`。
 - `ProcSample { albedoMul: vec3f, height: f32, roughnessAdd: f32, ao: f32 }`；`evalProcedural(id, p, n, curv, seed, scale, detail, strength)`。
 - `Material.fromPreset('glass')` 預設 `thickness=0.006, transmission=1, doubleSided=true, castShadow=false`；`water` preset 具 `waterSurface=true`、`ior=1.333`、`thickness=0`。
 
@@ -230,6 +230,35 @@ renderer.onUpdate = (dt) => controls.update(dt);
 - `createGrassPatch({ bounds={ minX:-3, maxX:3, minZ:-3, maxZ:3 }, count=2000, seed=11, bladeHeight=0.14, bladeWidth=0.012, heightFn?, material?, minSpacing=0.0, wind=true } = {}) -> InstancedMesh`
   `grass_patch`：3 片葉 × 2 三角（6 三角）草叢，`scatterOnHeightField` 散佈，`wind` 旗標。
 
+### east_asian_builder.js（日式建築）
+
+- `createPagoda({ tiers=5, baseWidth=4.2, tierHeight=2.3, baseTierHeight=2.9, taper=0.86, roofOverhang=0.95, roofThickness=0.14, eaveLift=0.34, eaveCurve=0.22, columnRadius=0.11, railing=true, brackets=true, lanterns=true, spireHeight=4.6, core=true, materials? } = {}) -> Group`
+  `pagoda`：石基座、逐層朱紅柱＋灰泥壁＋深木格柵窗＋欄杆、曲線起翹屋頂（`roofTile`）、斗拱、懸掛燈籠、相輪；子物件 `pagoda_base / pagoda_tier_<i> / pagoda_roof_<i> / pagoda_lantern_* / pagoda_spire`；`materials` 可覆寫 `{ vermilion, darkWood, plaster, roof, gold, stone, lantern }`（未給用 preset）；`userData = { tiers, tierHeight, topY, spireTop }`。
+- `createTempleHall({ width=10, depth=6.5, height=4.2, roofHeight=2.7, roofOverhang=1.1, eaveLift=0.32, eaveCurve=0.25, columns=6, wallPanels=true, steps=4, ridgeOrnaments=true, materials? } = {}) -> Group`
+  `temple_hall`：柱列、白壁與格柵門窗、入母屋風曲線大屋頂、正脊與鬼瓦、石階；`userData = { width, depth, height, roofTop }`。
+- `createToriiGate({ width=3.4, height=3.4, pillarRadius=0.17, topBeam=0.34, materials? } = {}) -> Group`（`torii`）
+- `createRedBridge({ span=6, width=1.7, rise=1.15, segments=28, railHeight=0.85, railPosts=9, deckThickness=0.08, materials? } = {}) -> Group`（`red_bridge`：拱形橋面、扶手 sweep、立柱與寶珠）
+- `createStoneLantern({ height=1.5, baseWidth=0.62, lightColor=0xffc880, lightStrength=0, material? } = {}) -> Group`（`stone_lantern`：lathe 基座/竿/中台/火袋/笠/寶珠；`lightStrength > 0` 時火袋內芯發光）
+- `createPaperLantern({ radius=0.14, height=0.36, color=0xff5a3c, strength=6, ribs=12 } = {}) -> Mesh`（`paper_lantern`，發光）
+
+### city_builder.js（都市）
+
+- `createLatticeTower({ height=36, baseWidth=7.5, topWidth=1.8, segments=16, legRadius=0.22, braceRadius=0.055, style='tokyo'|'skytree', deckFloors=[0.36,0.62], deckRadius=2.2, antennaHeight=6, materials? } = {}) -> Group`
+  `lattice_tower`：四腳漸縮格構塔（主腿、水平環樑、四面 X 斜撐、核心筒、觀景台圓盤、天線）；`tokyo` 紅白分段、`skytree` 淺色格構＋觀景艙；`userData = { height, segments, deckHeights }`。
+- `createBuildingBlock({ width=8, depth=8, height=22, floors=8, style='office'|'apartment'|'shop', facadeMaterial?, windowMaterial?, ledge=0.12, parapet=0.5, rooftop=true, windowMargin=0.18, windowHeight=0.55 } = {}) -> Group`
+  `building`：主體、層間線腳、四面窗格（合併幾何）、屋頂女兒牆與設備；`userData = { width, depth, height, floors }`。
+- `createStreetLamp({ height=6.2, armLength=1.5, doubleArm=true, poleRadius=0.07, headColor=0xfff2dc, headStrength=40, materials? } = {}) -> Group`
+  `street_lamp`：燈桿、彎臂、發光燈頭；`userData = { height, arms: [Vec3...] }`。
+
+### landscape_builder.js（自然地形）
+
+- `createMountain({ radius=60, height=26, radialSegments=96, rings=48, craterRadius=0.07, craterDepth=0.05, ridgeNoise=0.06, seed=1, shoulder=0.32 } = {}) -> Geometry`（`mountain`：富士山型成層火山徑向網格，含山頂火山口、低頻山脊、封閉底面、UV 與平滑法線；材質可搭配自訂 `registerProceduralTexture` 做雪線）。
+
+### botany_builder.js（M11 補充）
+
+- `createTree`：主幹改為單一連續漸細 sweep（修正主幹/分枝接縫）、分枝基部內縮嵌入母枝；`leafCount = 0` 為枯枝模式（不建葉與葉柄，`userData.leafMesh = null`、`petioleMesh = null`）。
+- `createSakuraTree({ seed=7, height=2.6, trunkRadius=0.11, levels=5, branchesPerLevel=3, branchLengthDecay=0.74, branchRadiusDecay=0.6, blossomCount=7000, blossomLength=0.055, blossomWidth=0.048, blossomFold=0.3, blossomDroop=0.22, petioleLength=0.02, petioleRadius=0.0014, leafMaterial?, barkMaterial?, wind=true, radialSegments=8, crownSpread=1.05 } = {}) -> Group`（`sakura_tree`：`sakura_tree_bark / sakura_tree_blossoms / sakura_tree_petioles`；預設粉紅 `sakura` 材質；`userData = { leafCount: blossomCount, blossomCount, leafMesh, barkMesh, petioleMesh }`）。
+
 ---
 
 ## 11. Importers / Exporters（`src/importers/*`、`src/exporters/*`）
@@ -312,7 +341,10 @@ const renderer = new PrismRT({
   maxBounces: 5,                          // 1..16
   clampIndirect: 8.0, clampRadiance: 24.0, rrStartBounce: 3, rrFactor: 0.9,
   denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 } | false,
-  sky: { rayleigh: 1.0, mie: 0.05, mieG: 0.8, intensity: 0.6, groundColor: 0x8a877e, horizonBlend: 0.16, sunAngularRadius: 0.53 } | false,
+  sky: { rayleigh: 1.0, mie: 0.05, mieG: 0.8, intensity: 0.6, groundColor: 0x8a877e, horizonBlend: 0.16, sunAngularRadius: 0.53,
+         clouds: false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 },
+         stars: false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 } } | false,
+  flare: false | { enabled: true, threshold: 1.0, strength: 0.35, arms: 6, length: 0.35, sharpness: 2.5, halo: 0.25, rotation: 0, tint: [1, 1, 1] }, // 螢幕空間星芒眩光（見 §5.9）
   fog: false | { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1] }, // PT 介質霧（水平 slab）；hybrid 不套用
   wind: { enabled: false, strength: 0.03, speed: 1.6, turbulence: 2.0 },
   water: { enabled: true, scale: 6.0, strength: 0.35 },
@@ -331,6 +363,8 @@ const renderer = new PrismRT({
 
 - `fog`：`false`（預設）停用；物件（或 `true` 使用預設值）啟用 PT 介質霧。`density` 為 extinction σ_t（≥ 0，1/m）；霧僅存在於世界 y ∈ [heightMin, heightMax]（`heightMin < heightMax`）；`anisotropy` 為 HG g ∈ (−1, 1)；`albedo` 為 3 分量 [0,1] 散射 albedo（`[0,0,0]` = 純吸收）。非法值 throw `PrismRT: fog...`。啟用時 `FrameParams.flags` bit4 與 `misc`/`fogAlbedo` 打包，PT 於自由飛行散射事件做 HG 相位 NEE，`traceShadow` 乘上解析穿透率；太陽盤面／天空逃逸語意見 AGENTS §7、§8.5。
 - `bloom`：`false` 或 `{ enabled, threshold, strength }`；`threshold`/`strength` 必須為有限且 ≥ 0 的數，否則 throw。BlitPass 先以 `bloom.wgsl` 擷取亮部並三輪可分離 Gaussian（spread 1/2/3），再於 `blit.wgsl` 以 `src + bloom · strength` 合成後套曝光與色調映射。
+- `sky.clouds`：`false` 或 `{ enabled, coverage ∈ [0,1], density ≥ 0, scale > 0, speed }`（`skyRadiance` 內程序化 FBM 雲層；白日白灰、日落暖橙粉、夜間暗藍灰；不投影）；`sky.stars`：`false` 或 `{ enabled, intensity ≥ 0, density ≥ 0, twinkle ≥ 0 }`（僅太陽低於地平線時可見的細胞雜湊星空，隨 `camera.time` 閃爍）。非法值 throw `PrismRT: sky.clouds... / sky.stars...`；打包進 `FrameParams.skyClouds @192`、`skyStars @208`。PT 與 hybrid 共用。
+- `flare`：`false` 或 `{ enabled, threshold ≥ 0, strength ≥ 0, arms ∈ 2..12 整數, length ∈ (0, 0.6], sharpness ≥ 0, halo ∈ [0,1], rotation, tint:[r,g,b] }`；BlitPass 於 bloom 後以 `flare.wgsl` 產生半解析度星芒（放射狀光條＋環形光暈），於 blit 以 `+ flare · strength` 合成（`BlitParams.reserved0`）。非法值 throw `PrismRT: flare...`。
 - `Light` 另支援 `castShadow`（預設 `true`）：決定 hybrid 方向光（`sunLight` = 首個 directional 光，排為 `lights[0]`）與 spot 光是否繪製陰影貼圖；spot 最多 4 盞（依順序配發 layer 0..3）。
 
 ### 方法與屬性

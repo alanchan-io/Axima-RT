@@ -74,13 +74,14 @@ export const FRAME_PARAM_OFFSETS = {
   emissive: 144,
   misc: 160,
   fogAlbedo: 176,
-  reserved0: 192,
-  reserved1: 208,
+  skyClouds: 192,
+  skyStars: 208,
   reserved2: 224,
   reserved3: 240,
 };
 export const SHADOW_UBO_OFFSETS = { right: 0, up: 16, dir: 32, origin: 48 };
 export const DENOISE_PARAM_OFFSETS = { info: 0, res: 16, sigmas: 32, mix: 48 };
+// reserved0 (offset 32) 用作 flare：(flareStrength, flareW, flareH, pad)
 export const BLIT_PARAM_OFFSETS = { resolution: 0, output: 16, reserved0: 32, reserved1: 48 };
 export const SSAO_PARAM_OFFSETS = { res: 0, params: 16, reserved0: 32, reserved1: 48 };
 

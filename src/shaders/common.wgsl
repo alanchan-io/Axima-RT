@@ -101,8 +101,8 @@ struct FrameParams {       // 256 bytes
   emissive: vec4f,         // 144 totalArea, selectionProb, pad, pad
   misc: vec4f,             // 160 fogDensity, fogHeightMin, fogHeightMax, fogAnisotropy
   fogAlbedo: vec4f,        // 176 fogAlbedoColor.rgb, pad
-  reserved0: vec4f,        // 192
-  reserved1: vec4f,        // 208
+  skyClouds: vec4f,        // 192 coverage, density, scale, speed
+  skyStars: vec4f,         // 208 intensity, density, twinkle, pad
   reserved2: vec4f,        // 224
   reserved3: vec4f,        // 240
 };
@@ -128,7 +128,7 @@ struct DenoiseParams {     // 64 bytes
 struct BlitParams {        // 64 bytes
   resolution: vec4f,       // 0  srcW, srcH, dstW, dstH
   output: vec4f,           // 16 exposure, tonemapMode, bloomStrength (0 = off), pad
-  reserved0: vec4f,        // 32
+  reserved0: vec4f,        // 32 flareStrength, flareW, flareH, pad
   reserved1: vec4f,        // 48
 };
 
@@ -137,6 +137,13 @@ struct BloomParams {       // 64 bytes
   params: vec4f,           // 16 mode (0 extract, 1 H blur, 2 V blur), threshold, spread, pad
   reserved0: vec4f,        // 32
   reserved1: vec4f,        // 48
+};
+
+struct FlareParams {       // 64 bytes
+  res: vec4f,              // 0  srcW, srcH, dstW, dstH（目標為半解析度）
+  params: vec4f,           // 16 threshold, length, sharpness, halo
+  dir: vec4f,              // 32 rotation(rad), arms, pad, pad
+  color: vec4f,            // 48 tint.rgb, pad
 };
 
 struct SpotShadowUBO {     // 256 bytes（4×mat4x4f，依 shadowLayer 0..3 索引；不可用 array<mat4x4f,4>）

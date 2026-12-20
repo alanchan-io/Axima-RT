@@ -1,19 +1,20 @@
 // PrismRT — 單檔 ESM 打包產物（由 scripts/bundle.mjs 自動生成，請勿手動編輯）
 // 內聯全部模組與 WGSL；來源：src/
-// modules: 25, shaders: 11
+// modules: 28, shaders: 12
 
 const INLINED_SHADERS = {
-  "blit.wgsl": "// PrismRT blit.wgsl — 全螢幕輸出：手動雙線性縮放、bloom 合成、曝光、AgX / Khronos Neutral 色調映射、sRGB 編碼\n// 組裝順序：common.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> bp: BlitParams;\n@group(0) @binding(1) var srcTex: texture_2d<f32>;\n@group(0) @binding(2) var bloomTex: texture_2d<f32>;\n\nstruct BlitVSOut {\n  @builtin(position) pos: vec4f,\n  @location(0) uv: vec2f,\n};\n\nfn bilinearLoad(tex: texture_2d<f32>, uv: vec2f) -> vec3f {\n  let size = vec2f(textureDimensions(tex));\n  let x = uv * size - vec2f(0.5);\n  let fl = floor(x);\n  let f = x - fl;\n  let i0 = vec2i(fl);\n  let maxI = vec2i(size) - vec2i(1, 1);\n  let ia = clamp(i0, vec2i(0, 0), maxI);\n  let ib = clamp(i0 + vec2i(1, 0), vec2i(0, 0), maxI);\n  let ic = clamp(i0 + vec2i(0, 1), vec2i(0, 0), maxI);\n  let id = clamp(i0 + vec2i(1, 1), vec2i(0, 0), maxI);\n  let c00 = textureLoad(tex, ia, 0).rgb;\n  let c10 = textureLoad(tex, ib, 0).rgb;\n  let c01 = textureLoad(tex, ic, 0).rgb;\n  let c11 = textureLoad(tex, id, 0).rgb;\n  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);\n}\n\n@vertex\nfn vsMain(@builtin(vertex_index) vi: u32) -> BlitVSOut {\n  var out: BlitVSOut;\n  let uv = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));\n  out.uv = uv;\n  out.pos = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);\n  return out;\n}\n\n@fragment\nfn fsMain(in: BlitVSOut) -> @location(0) vec4f {\n  var color = bilinearLoad(srcTex, in.uv);\n  let bloomStrength = max(bp.output.z, 0.0);\n  if (bloomStrength > 0.0) {\n    color = color + max(bilinearLoad(bloomTex, in.uv), vec3f(0.0)) * bloomStrength;\n  }\n  color = max(color, vec3f(0.0)) * max(bp.output.x, 0.0);\n  color = applyTonemap(color, u32(bp.output.y));\n  color = linearToSrgb(color);\n  return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);\n}\n",
+  "blit.wgsl": "// PrismRT blit.wgsl — 全螢幕輸出：手動雙線性縮放、bloom 合成、曝光、AgX / Khronos Neutral 色調映射、sRGB 編碼\n// 組裝順序：common.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> bp: BlitParams;\n@group(0) @binding(1) var srcTex: texture_2d<f32>;\n@group(0) @binding(2) var bloomTex: texture_2d<f32>;\n@group(0) @binding(3) var flareTex: texture_2d<f32>;\n\nstruct BlitVSOut {\n  @builtin(position) pos: vec4f,\n  @location(0) uv: vec2f,\n};\n\nfn bilinearLoad(tex: texture_2d<f32>, uv: vec2f) -> vec3f {\n  let size = vec2f(textureDimensions(tex));\n  let x = uv * size - vec2f(0.5);\n  let fl = floor(x);\n  let f = x - fl;\n  let i0 = vec2i(fl);\n  let maxI = vec2i(size) - vec2i(1, 1);\n  let ia = clamp(i0, vec2i(0, 0), maxI);\n  let ib = clamp(i0 + vec2i(1, 0), vec2i(0, 0), maxI);\n  let ic = clamp(i0 + vec2i(0, 1), vec2i(0, 0), maxI);\n  let id = clamp(i0 + vec2i(1, 1), vec2i(0, 0), maxI);\n  let c00 = textureLoad(tex, ia, 0).rgb;\n  let c10 = textureLoad(tex, ib, 0).rgb;\n  let c01 = textureLoad(tex, ic, 0).rgb;\n  let c11 = textureLoad(tex, id, 0).rgb;\n  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);\n}\n\n@vertex\nfn vsMain(@builtin(vertex_index) vi: u32) -> BlitVSOut {\n  var out: BlitVSOut;\n  let uv = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));\n  out.uv = uv;\n  out.pos = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);\n  return out;\n}\n\n@fragment\nfn fsMain(in: BlitVSOut) -> @location(0) vec4f {\n  var color = bilinearLoad(srcTex, in.uv);\n  let bloomStrength = max(bp.output.z, 0.0);\n  if (bloomStrength > 0.0) {\n    color = color + max(bilinearLoad(bloomTex, in.uv), vec3f(0.0)) * bloomStrength;\n  }\n  let flareStrength = max(bp.reserved0.x, 0.0);\n  if (flareStrength > 0.0) {\n    color = color + bilinearLoad(flareTex, in.uv) * flareStrength;\n  }\n  color = max(color, vec3f(0.0)) * max(bp.output.x, 0.0);\n  color = applyTonemap(color, u32(bp.output.y));\n  color = linearToSrgb(color);\n  return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);\n}\n",
   "bloom.wgsl": "// PrismRT bloom.wgsl — HDR 亮部擷取（下採樣）與可分離 9-tap 高斯模糊（半解析度）\n// 組裝順序：common.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> bp: BloomParams;\n@group(0) @binding(1) var srcTex: texture_2d<f32>;\n@group(0) @binding(2) var dstOut: texture_storage_2d<rgba16float, write>;\n\nfn bloomLoad(p: vec2i, dims: vec2i) -> vec3f {\n  let q = clamp(p, vec2i(0, 0), dims - vec2i(1, 1));\n  return max(textureLoad(srcTex, q, 0).rgb, vec3f(0.0));\n}\n\nfn bloomBlurTap(pix: vec2i, dir: vec2i, spread: f32, k: i32, dims: vec2i) -> vec3f {\n  let q = pix + dir * i32(round(f32(k) * spread));\n  return bloomLoad(q, dims);\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3u) {\n  let srcDims = vec2i(i32(bp.res.x), i32(bp.res.y));\n  let dstDims = vec2i(i32(bp.res.z), i32(bp.res.w));\n  let pix = vec2i(i32(gid.x), i32(gid.y));\n  if (pix.x >= dstDims.x || pix.y >= dstDims.y) {\n    return;\n  }\n  let mode = u32(bp.params.x + 0.5);\n  var col = vec3f(0.0);\n  if (mode == 0u) {\n    // 亮部擷取：2×2 區塊平均 + soft-knee 門檻（knee = 0.5）\n    let threshold = max(bp.params.y, 0.0);\n    let ratioX = max(bp.res.x / max(bp.res.z, 1.0), 1.0);\n    let ratioY = max(bp.res.y / max(bp.res.w, 1.0), 1.0);\n    let base = vec2i(i32(floor(f32(pix.x) * ratioX)), i32(floor(f32(pix.y) * ratioY)));\n    // 2×2 盒式下採樣（相鄰 texel；ratio=2 時完整覆蓋）\n    let c = (bloomLoad(base, srcDims)\n      + bloomLoad(base + vec2i(1, 0), srcDims)\n      + bloomLoad(base + vec2i(0, 1), srcDims)\n      + bloomLoad(base + vec2i(1, 1), srcDims)) * 0.25;\n    let b = max(c.r, max(c.g, c.b));\n    let knee = 0.5;\n    let soft = clamp(b - threshold + knee, 0.0, 2.0 * knee);\n    let contrib = max(soft * soft / (4.0 * knee), b - threshold) / max(b, 1e-4);\n    col = c * max(contrib, 0.0);\n  } else {\n    // 可分離高斯：Pascal 9-tap 權重 [1,8,28,56,70,56,28,8,1]/256\n    let spread = max(bp.params.z, 0.0);\n    let dir = select(vec2i(0, 1), vec2i(1, 0), mode == 1u);\n    let t0 = bloomBlurTap(pix, dir, spread, -4, srcDims);\n    let t1 = bloomBlurTap(pix, dir, spread, -3, srcDims);\n    let t2 = bloomBlurTap(pix, dir, spread, -2, srcDims);\n    let t3 = bloomBlurTap(pix, dir, spread, -1, srcDims);\n    let t4 = bloomLoad(pix, srcDims);\n    let t5 = bloomBlurTap(pix, dir, spread, 1, srcDims);\n    let t6 = bloomBlurTap(pix, dir, spread, 2, srcDims);\n    let t7 = bloomBlurTap(pix, dir, spread, 3, srcDims);\n    let t8 = bloomBlurTap(pix, dir, spread, 4, srcDims);\n    col = (t0 + t8) * 0.00390625\n      + (t1 + t7) * 0.03125\n      + (t2 + t6) * 0.109375\n      + (t3 + t5) * 0.21875\n      + t4 * 0.2734375;\n  }\n  let clean = clamp(sanitizeColor(col), vec3f(0.0), vec3f(60000.0));\n  textureStore(dstOut, pix, vec4f(clean, 1.0));\n}\n",
-  "bsdf.wgsl": "// PrismRT bsdf.wgsl — Surface 建構（Atlas + 程序化 + 舊化 + 法線貼圖 + 微凹凸）與 Uber BSDF\n// 依賴全域：materials / atlasAlbedo / atlasNormal / atlasOrm / noiseTex / noiseSampler / params（由 entry 宣告）\n\n// ---------------- 物理天空（Rayleigh + Mie 解析近似） ----------------\n\nfn skyEnabled() -> bool {\n  return (params.flags.x & 2u) != 0u;\n}\n\nfn skyRadiance(dirIn: vec3f) -> vec3f {\n  if (!skyEnabled()) {\n    return vec3f(0.0);\n  }\n  let dir = normalize(dirIn);\n  let sunDir = normalize(params.skySun.xyz);\n  let rayleigh = params.skyParams.x;\n  let mie = params.skyParams.y;\n  let mieG = params.skyParams.z;\n  let intensity = params.skyParams.w;\n\n  let ground = params.skyGround.rgb;\n  let horizonBlend = max(params.skyGround.w, 1e-3);\n\n  // 太陽盤面由 directional light NEE 負責，天空在此排除避免重複計算\n  let sunCos = dot(dir, sunDir);\n  let sunAngle = max(params.skySun.w, 0.0) * 0.0174532925199433;\n  if (sunAngle > 0.0 && sunCos > cos(sunAngle)) {\n    return vec3f(0.0);\n  }\n\n  let betaR = vec3f(0.058, 0.135, 0.331) * rayleigh;\n  let betaM = vec3f(0.21) * mie;\n  let sigma = betaR + betaM;\n\n  // 平面平行大氣近似：airmass = 1 / max(elevation + 0.03, 0.02)\n  let viewM = 1.0 / max(dir.y + 0.03, 0.02);\n  let sunM = 1.0 / max(sunDir.y + 0.03, 0.02);\n  let transView = exp(-sigma * viewM);\n  let transSun = exp(-sigma * sunM);\n\n  // 相位函數\n  let cosTheta = clamp(sunCos, -1.0, 1.0);\n  let phaseR = (3.0 / (16.0 * PI)) * (1.0 + cosTheta * cosTheta);\n  let g = clamp(mieG, -0.95, 0.95);\n  let denom = 1.0 + g * g - 2.0 * g * cosTheta;\n  let phaseM = (1.0 - g * g) / (4.0 * PI * pow(max(denom, 1e-4), 1.5));\n\n  let inscatter = (betaR * phaseR + betaM * phaseM) / max(sigma, vec3f(1e-5));\n  var sky = inscatter * (vec3f(1.0) - transView) * transSun * intensity * SKY_SCALE;\n\n  // 地平線以下過渡到地面反照近似色\n  let below = smoothstep(0.0, horizonBlend, -dir.y);\n  let groundRadiance = ground * intensity * (0.35 + 0.65 * max(sunDir.y, 0.0));\n  sky = mix(sky, groundRadiance, below);\n  return max(sky, vec3f(0.0));\n}\n\n// 太陽盤面輻射：僅當天空啟用、有首個方向光（lights[0]）且 sunAngularRadiusDeg > 0。\n// 天空 skyRadiance 在盤面內回傳 0，此處以 ω = π·sin²A 將方向光換算為盤面 radiance（能量守恆）。\nfn sunDiscRadiance(dirIn: vec3f) -> vec3f {\n  if (!skyEnabled()) {\n    return vec3f(0.0);\n  }\n  let angDeg = params.skySun.w;\n  if (angDeg <= 0.0 || params.info.z == 0u) {\n    return vec3f(0.0);\n  }\n  let l0 = lights[0];\n  if (l0.lightType != 0u) {\n    return vec3f(0.0);\n  }\n  let sunDir = safeNormalize(params.skySun.xyz, vec3f(0.0, 1.0, 0.0));\n  let dir = safeNormalize(dirIn, sunDir);\n  let ang = angDeg * 0.0174532925199433;\n  let cosA = cos(ang);\n  let c = dot(dir, sunDir);\n  if (c <= cosA - 0.0015) {\n    return vec3f(0.0);\n  }\n  let edge = smoothstep(cosA - 0.0015, cosA + 0.0005, c);\n  let sinA = max(sin(ang), 1e-4);\n  let omega = PI * sinA * sinA;\n  return max(l0.color.rgb, vec3f(0.0)) / max(omega, 1e-8) * edge;\n}\n\n// ---------------- 介質霧相位函數（Henyey-Greenstein） ----------------\n\nfn phaseHG(cosTheta: f32, gIn: f32) -> f32 {\n  let g = clamp(gIn, -0.95, 0.95);\n  let d = max(1.0 + g * g - 2.0 * g * cosTheta, 1e-4);\n  return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));\n}\n\n// 回傳以 +Z 為入射方向的局部座標單位向量（cosθ 分布精確符合 phaseHG）\nfn sampleHG(gIn: f32, u1: f32, u2: f32) -> vec3f {\n  let g = clamp(gIn, -0.95, 0.95);\n  var cosTheta: f32;\n  if (abs(g) < 1e-3) {\n    cosTheta = 1.0 - 2.0 * u1;\n  } else {\n    let s = (1.0 - g * g) / max(1.0 - g + 2.0 * g * u1, 1e-5);\n    cosTheta = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);\n  }\n  let sinT = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));\n  let phi = TWO_PI * u2;\n  return vec3f(sinT * cos(phi), sinT * sin(phi), cosTheta);\n}\n\nstruct SurfaceInput {\n  matIndex: u32,\n  seed: u32,\n  pos: vec3f,\n  geomN: vec3f,\n  tangent: vec4f,\n  uv: vec2f,\n  curvature: f32,\n  V: vec3f,\n  waterSurface: bool,\n  highDetail: bool,\n};\n\nstruct BSDFSample {\n  wi: vec3f,\n  weight: vec3f,\n  pdf: f32,\n  ok: bool,\n};\n\nstruct GlassSample {\n  dir: vec3f,\n  weight: vec3f,\n  transmitted: bool,\n  tir: bool,\n};\n\nstruct LobeProbs {\n  diff: f32,\n  spec: f32,\n  coat: f32,\n  sheen: f32,\n  trans: f32,\n};\n\n// ---------------- Surface 建構 ----------------\n\nfn buildSurface(inp: SurfaceInput) -> Surface {\n  let mat = materials[inp.matIndex];\n  let procId = mat.flags.x;\n  let texFlags = mat.flags.y;\n  let seed = select(mat.flags.w, inp.seed, inp.seed != 0u);\n\n  var albedo = mat.baseColor.rgb;\n  var roughness = mat.pbr.y;\n  var metallic = mat.pbr.x;\n  var ao: f32 = 1.0;\n\n  let uv = inp.uv * mat.uvParams.xy + mat.uvParams.zw;\n\n  if ((texFlags & 1u) != 0u) {\n    let a = atlasSample(atlasAlbedo, mat.albedoRect, uv, (texFlags & 16u) != 0u);\n    albedo = albedo * srgbToLinear(a.rgb);\n  }\n  if ((texFlags & 4u) != 0u) {\n    let o = atlasSample(atlasOrm, mat.ormRect, uv, (texFlags & 64u) != 0u);\n    ao = o.r;\n    roughness = roughness * o.g;\n    metallic = metallic * o.b;\n  }\n\n  let gN = safeNormalize(inp.geomN, vec3f(0.0, 1.0, 0.0));\n\n  // 切線正交化並建立 bitangent\n  let rawT = inp.tangent.xyz - gN * dot(inp.tangent.xyz, gN);\n  var Tn = safeNormalize(rawT, vec3f(0.0, 0.0, 0.0));\n  if (dot(Tn, Tn) < 0.5) {\n    let ax = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(gN.x) < 0.9);\n    Tn = normalize(cross(gN, ax));\n  }\n  let handed = select(-1.0, 1.0, inp.tangent.w >= 0.0);\n  let Bn = cross(gN, Tn) * handed;\n\n  var N = gN;\n  if ((texFlags & 2u) != 0u) {\n    let nt = atlasSample(atlasNormal, mat.normalRect, uv, (texFlags & 32u) != 0u).xyz * 2.0 - vec3f(1.0);\n    N = normalize(Tn * (nt.x * mat.pbr.w) + Bn * (nt.y * mat.pbr.w) + gN * max(nt.z, 0.05));\n  }\n\n  // 3D 程序化微紋理\n  let proc = evalProcedural(procId, inp.pos, gN, inp.curvature, seed, mat.micro.y, mat.micro.z, mat.micro.w);\n  albedo = albedo * proc.albedoMul;\n  roughness = roughness + proc.roughnessAdd;\n  ao = ao * proc.ao;\n\n  // 舊化層\n  let wr = applyWeathering(mat, inp.pos, gN, inp.curvature, seed);\n  albedo = albedo * wr.albedoMul;\n  roughness = roughness + wr.roughnessAdd;\n\n  // 粗糙度細微擾動\n  let rv = mat.translucency.w;\n  if (rv > 0.0) {\n    let rn = texNoise(inp.pos * max(mat.micro.y, 0.05) * 2.3).g;\n    roughness = roughness + (rn - 0.5) * rv * 2.0;\n  }\n  roughness = clamp(roughness, 0.015, 1.0);\n\n  // 水面波紋或微凹凸\n  let guideN0 = N;\n  if (inp.waterSurface) {\n    let rn = waterRippleNormal(inp.pos.xz, params.water.z, params.water.x, params.water.y);\n    N = select(-rn, rn, dot(gN, rn) >= 0.0);\n  } else if (inp.highDetail && mat.micro.x > 0.0) {\n    N = microBumpNormal(N, Tn, Bn, inp.pos, mat, seed);\n  }\n\n  // 各向異性方向旋轉\n  let phi = mat.aniso.y;\n  let cp = cos(phi);\n  let sp = sin(phi);\n  let Tr = Tn * cp + Bn * sp;\n  let Br = -Tn * sp + Bn * cp;\n\n  var s: Surface;\n  s.pos = inp.pos;\n  s.geomN = gN;\n  s.guideN = select(-guideN0, guideN0, dot(guideN0, inp.V) >= 0.0);\n  s.N = N;\n  s.T = Tr;\n  s.B = Br;\n  s.V = safeNormalize(inp.V, vec3f(0.0, 1.0, 0.0));\n  s.albedo = max(albedo, vec3f(0.0));\n  s.metallic = clamp(metallic, 0.0, 1.0);\n  s.roughness = roughness;\n  s.ior = mat.pbr.z;\n  s.anisotropy = clamp(mat.aniso.x, -0.95, 0.95);\n  s.clearcoat = clamp(mat.coat.x, 0.0, 1.0);\n  s.clearcoatRoughness = mat.coat.y;\n  s.sheen = clamp(mat.coat.z, 0.0, 1.0);\n  s.sheenRoughness = mat.sheenColor.w;\n  s.sheenColor = mat.sheenColor.rgb;\n  s.transmission = clamp(mat.coat.w, 0.0, 1.0);\n  s.thickness = mat.aniso.z;\n  s.dispersion = mat.aniso.w;\n  s.attenuationColor = mat.attenuationColor.rgb;\n  s.attenuationDistance = mat.attenuationColor.w;\n  s.subsurface = clamp(mat.subsurfaceColor.w, 0.0, 1.0);\n  s.subsurfaceColor = mat.subsurfaceColor.rgb;\n  s.translucency = clamp(mat.weather2.w, 0.0, 1.0);\n  s.translucencyColor = mat.translucency.rgb;\n  var emissive = mat.emissive.rgb * mat.emissive.w;\n  if ((texFlags & 8u) != 0u) {\n    // emissive 貼圖以 sRGB 打包在 albedo atlas（bit3 存在、bit7 tile）\n    let e = srgbToLinear(atlasSample(atlasAlbedo, mat.emissiveRect, uv, (texFlags & 128u) != 0u).rgb);\n    emissive = emissive * max(e, vec3f(0.0));\n  }\n  s.emissive = emissive;\n  s.ao = clamp(ao, 0.0, 1.0);\n  s.materialId = inp.matIndex;\n  s.seed = seed;\n  s.opacity = clamp(mat.baseColor.w, 0.0, 1.0);\n  s.waterSurface = select(0.0, 1.0, inp.waterSurface);\n  return s;\n}\n\n// ---------------- Fresnel / 微面分布 ----------------\n\nfn fresnelSchlickScalar(cosTheta: f32, f0: f32) -> f32 {\n  return f0 + (1.0 - f0) * pow5(clamp(1.0 - cosTheta, 0.0, 1.0));\n}\n\nfn fresnelSchlick(cosTheta: f32, f0: vec3f) -> vec3f {\n  let c = clamp(1.0 - cosTheta, 0.0, 1.0);\n  let c5 = pow5(c);\n  return f0 + (vec3f(1.0) - f0) * c5;\n}\n\nfn fresnelDielectric(cosI: f32, etaI: f32, etaT: f32) -> f32 {\n  let sinI2 = max(0.0, 1.0 - cosI * cosI);\n  let eta = etaI / etaT;\n  let sinT2 = eta * eta * sinI2;\n  if (sinT2 >= 1.0) {\n    return 1.0;\n  }\n  let cosT = sqrt(max(0.0, 1.0 - sinT2));\n  let rs = (etaI * cosI - etaT * cosT) / (etaI * cosI + etaT * cosT);\n  let rp = (etaT * cosI - etaI * cosT) / (etaT * cosI + etaI * cosT);\n  return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);\n}\n\nfn alphaFromRoughness(r: f32) -> f32 {\n  let x = clamp(r, 0.0, 1.0);\n  return max(x * x, 0.0025);\n}\n\nfn anisotropicAlphas(s: Surface) -> vec2f {\n  let a = alphaFromRoughness(s.roughness);\n  let an = clamp(s.anisotropy, -0.95, 0.95);\n  let ax = max(a * (1.0 + an), 0.002);\n  let ay = max(a * (1.0 - an), 0.002);\n  return vec2f(ax, ay);\n}\n\nfn D_GGX(NoH: f32, alpha: f32) -> f32 {\n  let a2 = alpha * alpha;\n  let d = NoH * NoH * (a2 - 1.0) + 1.0;\n  return a2 / (PI * d * d + 1e-9);\n}\n\nfn D_GGX_Aniso(ToH: f32, BoH: f32, NoH: f32, ax: f32, ay: f32) -> f32 {\n  let d = (ToH * ToH) / (ax * ax) + (BoH * BoH) / (ay * ay) + NoH * NoH;\n  return 1.0 / (PI * ax * ay * d * d + 1e-9);\n}\n\nfn V_SmithGGXCorrelated(NoV: f32, NoL: f32, alpha: f32) -> f32 {\n  let a2 = alpha * alpha;\n  let gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);\n  let gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);\n  return 0.5 / max(gv + gl, 1e-6);\n}\n\nfn lambdaGGXAniso(ax: f32, ay: f32, ToX: f32, BoX: f32, NoX: f32) -> f32 {\n  let a2 = ax * ax * ToX * ToX + ay * ay * BoX * BoX;\n  let n2 = max(NoX * NoX, 1e-6);\n  return 0.5 * (-1.0 + sqrt(1.0 + a2 / n2));\n}\n\nfn V_SmithGGXCorrelated_Aniso(NoV: f32, NoL: f32, ToV: f32, BoV: f32, ToL: f32, BoL: f32, ax: f32, ay: f32) -> f32 {\n  let lv = lambdaGGXAniso(ax, ay, ToV, BoV, NoV);\n  let ll = lambdaGGXAniso(ax, ay, ToL, BoL, NoL);\n  return 1.0 / max(1.0 + lv + ll, 1e-6);\n}\n\nfn D_Charlie(r: f32, NoH: f32) -> f32 {\n  let invR = 1.0 / max(r, 0.02);\n  let sin2h = max(1.0 - NoH * NoH, 0.0);\n  return (2.0 + invR) * pow(sin2h, invR * 0.5) / (2.0 * PI);\n}\n\n// 多散射能量補償近似（Turquin 風格）；粗糙金屬掠射角補回單散射損失\nfn energyCompensation(NoV: f32, alpha: f32, f0: vec3f) -> vec3f {\n  let Ess = clamp(1.0 - 0.42 * alpha * (1.0 - clamp(NoV, 0.0, 1.0)), 0.35, 1.0);\n  return vec3f(1.0) + f0 * ((1.0 - Ess) / Ess);\n}\n\nfn f0Of(s: Surface) -> vec3f {\n  return mix(vec3f(0.04), s.albedo, s.metallic);\n}\n\nfn sameSide(s: Surface, wi: vec3f) -> bool {\n  return dot(s.geomN, wi) > 0.0;\n}\n\nfn effectiveShadingN(s: Surface, wi: vec3f) -> vec3f {\n  if (dot(s.N, wi) > 0.0) { return s.N; }\n  return s.geomN;\n}\n\nfn evalTransmission(s: Surface) -> vec3f {\n  let tWeight = s.translucency;\n  let sWeight = s.subsurface * 0.4;\n  if (tWeight <= 0.0 && sWeight <= 0.0) {\n    return vec3f(0.0);\n  }\n  let diffuseAlbedo = mix(s.albedo, s.subsurfaceColor, s.subsurface * 0.3 + s.subsurface * 0.4);\n  return diffuseAlbedo * (s.translucencyColor * tWeight + s.subsurfaceColor * sWeight) * INV_PI;\n}\n\n// ---------------- Uber BSDF 評估 ----------------\n\nfn evalOpaqueBsdf(s: Surface, wiIn: vec3f) -> vec3f {\n  let wi = normalize(wiIn);\n  let wo = s.V;\n  let opaqueW = 1.0 - clamp(s.transmission, 0.0, 1.0);\n  if (opaqueW <= 0.0) {\n    return vec3f(0.0);\n  }\n  if (!sameSide(s, wi)) {\n    return evalTransmission(s) * opaqueW;\n  }\n  var Nsh = s.N;\n  var NoL = dot(Nsh, wi);\n  if (NoL <= 0.0) {\n    Nsh = s.geomN;\n    NoL = dot(Nsh, wi);\n    if (NoL <= 0.0) {\n      return vec3f(0.0);\n    }\n  }\n  let NoV = max(dot(Nsh, wo), 1e-4);\n  let H = normalize(wi + wo);\n  let NoH = max(dot(Nsh, H), 0.0);\n  let VoH = max(dot(wo, H), 1e-4);\n\n  let ToH = dot(s.T, H);\n  let BoH = dot(s.B, H);\n  let ToV = dot(s.T, wo);\n  let BoV = dot(s.B, wo);\n  let ToL = dot(s.T, wi);\n  let BoL = dot(s.B, wi);\n\n  let f0 = f0Of(s);\n  let alphas = anisotropicAlphas(s);\n  let ax = alphas.x;\n  let ay = alphas.y;\n  let alphaAvg = sqrt(ax * ay);\n\n  let D = D_GGX_Aniso(ToH, BoH, NoH, ax, ay);\n  let V = V_SmithGGXCorrelated_Aniso(NoV, NoL, ToV, BoV, ToL, BoL, ax, ay);\n  let F = fresnelSchlick(VoH, f0);\n  let ms = energyCompensation(NoV, alphaAvg, f0);\n  let spec = D * V * F * ms;\n\n  let diffAlbedo = mix(s.albedo, s.subsurfaceColor, s.subsurface * 0.3) * (1.0 - s.metallic);\n  let diff = diffAlbedo * INV_PI * (vec3f(1.0) - fresnelSchlick(NoL, f0));\n\n  var result = diff + spec;\n\n  if (s.sheen > 0.0) {\n    let Dc = D_Charlie(s.sheenRoughness, NoH);\n    let Vsh = 1.0 / (4.0 * (NoL + NoV - NoL * NoV) + 1e-4);\n    result = result + s.sheenColor * (s.sheen * Dc * Vsh);\n  }\n\n  if (s.clearcoat > 0.0) {\n    let ac = alphaFromRoughness(s.clearcoatRoughness);\n    let Dc = D_GGX(NoH, ac);\n    let Vc = V_SmithGGXCorrelated(NoV, NoL, ac);\n    let Fc = fresnelSchlickScalar(VoH, 0.04) * s.clearcoat;\n    let coat = Dc * Vc * Fc;\n    let coatAtten = 1.0 - s.clearcoat * fresnelSchlickScalar(NoV, 0.04);\n    result = result * coatAtten + vec3f(coat);\n  }\n\n  return result * opaqueW;\n}\n\nfn lobeProbs(s: Surface) -> LobeProbs {\n  let diffAlbedo = mix(s.albedo, s.subsurfaceColor, s.subsurface * 0.3) * (1.0 - s.metallic);\n  let f0 = f0Of(s);\n  let transFrac = clamp(s.translucency + s.subsurface * 0.4, 0.0, 0.95);\n  let transTint = luminance(mix(vec3f(1.0), s.translucencyColor, 0.5));\n  var wTrans: f32 = 0.0;\n  if (transFrac > 0.0) {\n    wTrans = luminance(diffAlbedo) * transFrac * (0.4 + 0.6 * transTint) + 1e-4;\n  }\n  let wDiff = luminance(diffAlbedo) * (1.0 - transFrac) + 1e-4;\n  let wSpec = luminance(f0) * 1.2 + 0.02;\n  var wCoat: f32 = 0.0;\n  if (s.clearcoat > 0.0) { wCoat = s.clearcoat * 0.4; }\n  var wSheen: f32 = 0.0;\n  if (s.sheen > 0.0) { wSheen = s.sheen * 0.35 * luminance(s.sheenColor) + 1e-4; }\n  let sum = max(wDiff + wTrans + wSpec + wCoat + wSheen, 1e-6);\n  var lp: LobeProbs;\n  lp.diff = wDiff / sum;\n  lp.spec = wSpec / sum;\n  lp.coat = wCoat / sum;\n  lp.sheen = wSheen / sum;\n  lp.trans = wTrans / sum;\n  return lp;\n}\n\nfn opaqueBsdfPdf(s: Surface, wiIn: vec3f) -> f32 {\n  let wi = normalize(wiIn);\n  let lp = lobeProbs(s);\n  if (!sameSide(s, wi)) {\n    let cosT = abs(dot(s.N, wi)) + 1e-5;\n    return lp.trans * cosT * INV_PI;\n  }\n  var Nsh = s.N;\n  var NoL = dot(Nsh, wi);\n  if (NoL <= 0.0) {\n    Nsh = s.geomN;\n    NoL = dot(Nsh, wi);\n    if (NoL <= 0.0) {\n      return 0.0;\n    }\n  }\n  let wo = s.V;\n  let H = normalize(wi + wo);\n  let NoH = max(dot(Nsh, H), 0.0);\n  let VoH = max(dot(wo, H), 1e-4);\n  let alphas = anisotropicAlphas(s);\n  let D = D_GGX_Aniso(dot(s.T, H), dot(s.B, H), NoH, alphas.x, alphas.y);\n  let pdfSpec = D * NoH / max(4.0 * VoH, 1e-5);\n  var pdfCoat: f32 = 0.0;\n  if (s.clearcoat > 0.0) {\n    let ac = alphaFromRoughness(s.clearcoatRoughness);\n    pdfCoat = D_GGX(NoH, ac) * NoH / max(4.0 * VoH, 1e-5);\n  }\n  let pdfCos = NoL * INV_PI;\n  return lp.diff * pdfCos + lp.spec * pdfSpec + lp.coat * pdfCoat + lp.sheen * pdfCos;\n}\n\nfn finalizeOpaqueSample(s: Surface, wi: vec3f) -> BSDFSample {\n  let f = evalOpaqueBsdf(s, wi);\n  let pdf = opaqueBsdfPdf(s, wi);\n  let Nsh = effectiveShadingN(s, wi);\n  let cosL = abs(dot(Nsh, wi));\n  var w = vec3f(0.0);\n  var ok = false;\n  if (pdf > 1e-7 && cosL > 1e-6) {\n    w = f * (cosL / pdf);\n    let m = maxComponent3(w);\n    ok = (m <= 1e12) && (w.x >= 0.0) && (w.y >= 0.0) && (w.z >= 0.0);\n    if (!ok) {\n      w = vec3f(0.0);\n    }\n  }\n  return BSDFSample(wi, w, pdf, ok);\n}\n\nfn sampleOpaqueBsdf(s: Surface, rng: ptr<function, Rng>) -> BSDFSample {\n  let lp = lobeProbs(s);\n  let r = rngFloat(rng);\n  let onb = buildONB(s.N);\n  var acc = lp.diff;\n  if (r < acc) {\n    let local = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    return finalizeOpaqueSample(s, safeNormalize(onb * local, s.N));\n  }\n  acc = acc + lp.spec;\n  if (r < acc) {\n    let alphas = anisotropicAlphas(s);\n    let h0 = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    let hl = normalize(vec3f(alphas.x * h0.x, alphas.y * h0.y, max(h0.z, 1e-5)));\n    let H = normalize(s.T * hl.x + s.B * hl.y + s.N * hl.z);\n    let wi = normalize(reflect(-s.V, H));\n    if (dot(wi, s.N) <= 0.0) {\n      return BSDFSample(wi, vec3f(0.0), 0.0, false);\n    }\n    return finalizeOpaqueSample(s, wi);\n  }\n  acc = acc + lp.coat;\n  if (r < acc) {\n    let ac = alphaFromRoughness(s.clearcoatRoughness);\n    let h0 = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    let hl = normalize(vec3f(ac * h0.x, ac * h0.y, max(h0.z, 1e-5)));\n    let H = normalize(s.T * hl.x + s.B * hl.y + s.N * hl.z);\n    let wi = normalize(reflect(-s.V, H));\n    if (dot(wi, s.N) <= 0.0) {\n      return BSDFSample(wi, vec3f(0.0), 0.0, false);\n    }\n    return finalizeOpaqueSample(s, wi);\n  }\n  acc = acc + lp.sheen;\n  if (r < acc) {\n    let local = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    return finalizeOpaqueSample(s, safeNormalize(onb * local, s.N));\n  }\n  // 薄片透射瓣（另一側）\n  let local = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n  let wi = safeNormalize(onb * vec3f(local.x, local.y, -local.z), -s.N);\n  return finalizeOpaqueSample(s, wi);\n}\n\n// ---------------- 介電介面（玻璃 / 水 / 晶體） ----------------\n\nfn sampleDielectric(s: Surface, entering: bool, iorEff: f32, rng: ptr<function, Rng>) -> GlassSample {\n  var h = s.N;\n  let alpha = alphaFromRoughness(s.roughness);\n  if (s.roughness > 0.04) {\n    let h0 = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    let hl = normalize(vec3f(alpha * h0.x, alpha * h0.y, max(h0.z, 1e-4)));\n    h = normalize(s.T * hl.x + s.B * hl.y + s.N * hl.z);\n  }\n  let wo = s.V;\n  let cosI = dot(wo, h);\n  if (cosI <= 1e-5) {\n    let d = normalize(reflect(-wo, s.N));\n    return GlassSample(d, vec3f(1.0), false, false);\n  }\n  let etaI = select(iorEff, 1.0, entering);\n  let etaT = select(1.0, iorEff, entering);\n  let F = fresnelDielectric(cosI, etaI, etaT);\n  let r = rngFloat(rng);\n  if (r < F) {\n    let d = normalize(reflect(-wo, h));\n    // 分支機率已等於 Fresnel 反射率 F → 權重為 1（否則期望值變成 F²）\n    return GlassSample(d, vec3f(1.0), false, false);\n  }\n  let eta = etaI / etaT;\n  let k = 1.0 - eta * eta * (1.0 - cosI * cosI);\n  if (k < 0.0) {\n    let d = normalize(reflect(-wo, h));\n    return GlassSample(d, vec3f(1.0), false, true);\n  }\n  let I = -wo;\n  let d = normalize(eta * I + (eta * cosI - sqrt(k)) * h);\n  return GlassSample(d, vec3f(1.0), true, false);\n}\n\n// Beer-Lambert 介質吸收係數 σ = -ln(attenuationColor) / attenuationDistance\nfn absorptionSigma(attenuationColor: vec3f, attenuationDistance: f32) -> vec3f {\n  if (attenuationDistance <= 0.0) {\n    return vec3f(0.0);\n  }\n  let c = clamp(attenuationColor, vec3f(0.001), vec3f(1.0));\n  return -log(c) / attenuationDistance;\n}\n\nfn beerLambertTransmittance(sigma: vec3f, distance: f32) -> vec3f {\n  return exp(-sigma * max(distance, 0.0));\n}\n",
+  "bsdf.wgsl": "// PrismRT bsdf.wgsl — Surface 建構（Atlas + 程序化 + 舊化 + 法線貼圖 + 微凹凸）與 Uber BSDF\n// 依賴全域：materials / atlasAlbedo / atlasNormal / atlasOrm / noiseTex / noiseSampler / camera / params（由 entry 宣告）\n\n// ---------------- 物理天空（Rayleigh + Mie 解析近似） ----------------\n\nfn skyEnabled() -> bool {\n  return (params.flags.x & 2u) != 0u;\n}\n\n// ---------------- M11 天空雲層與星空 ----------------\n\nfn skyHash33(p: vec3f) -> vec3f {\n  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));\n  q = q + vec3f(dot(q, q.yxz + vec3f(33.33)));\n  return fract((q.xxy + q.yxx) * q.zyx);\n}\n\n// 星空：以方向球面格點產生星點位置與亮度；僅太陽低於地平線時可見\nfn skyStarsRadiance(dir: vec3f, sunDir: vec3f) -> vec3f {\n  let intensity = max(params.skyStars.x, 0.0);\n  let density = max(params.skyStars.y, 0.0);\n  let twinkleAmt = clamp(params.skyStars.z, 0.0, 1.0);\n  let nightF = 1.0 - smoothstep(-0.15, 0.05, sunDir.y);\n  let horizonF = smoothstep(0.0, 0.12, dir.y);\n  let fade = nightF * horizonF;\n  if (fade <= 0.0 || intensity <= 0.0) {\n    return vec3f(0.0);\n  }\n  let scale = max(density, 1e-3) * 160.0;\n  let p = dir * scale;\n  let cell = floor(p);\n  let f = p - cell;\n  let h = skyHash33(cell);\n  let present = smoothstep(0.56, 0.76, h.y);\n  let starPos = vec3f(0.15) + 0.7 * h.yzx;\n  let dist = length(f - starPos);\n  let radius = 0.09 + 0.11 * h.z;\n  let core = 1.0 - smoothstep(0.0, radius, dist);\n  let twinkle = 1.0 + twinkleAmt * sin(camera.time * (1.2 + 2.4 * h.x) + h.y * TWO_PI);\n  let mag = 0.3 + 0.7 * h.z * h.z;\n  let brightness = present * core * mag * twinkle;\n  let tint = mix(vec3f(0.70, 0.82, 1.0), vec3f(1.0, 0.92, 0.80), h.x);\n  let stars = tint * max(intensity * brightness * fade, 0.0);\n  if (!(stars.r >= 0.0 && stars.g >= 0.0 && stars.b >= 0.0 && stars.r <= 1e20 && stars.g <= 1e20 && stars.b <= 1e20)) {\n    return vec3f(0.0);\n  }\n  return stars;\n}\n\n// 4-octave FBM（取 3D 噪聲體積 R 通道低頻 FBM），回傳 [0,1]\nfn skyCloudFbm(uv: vec2f, zOff: f32) -> f32 {\n  var sum = 0.0;\n  var amp = 0.5;\n  var p = vec3f(uv, zOff);\n  for (var i = 0; i < 4; i++) {\n    sum = sum + amp * textureSampleLevel(noiseTex, noiseSampler, p, 0.0).r;\n    p = p * 2.03 + vec3f(13.7, 7.1, 5.3);\n    amp = amp * 0.5;\n  }\n  return clamp(sum * (1.0 / 0.9375), 0.0, 1.0);\n}\n\n// 回傳 (cloudRGB, alpha)；coverage = skyClouds.x、density = .y、scale = .z、speed = .w\nfn skyCloudsLayer(dir: vec3f, sunDir: vec3f) -> vec4f {\n  let cov = clamp(params.skyClouds.x, 0.0, 1.0);\n  let density = clamp(params.skyClouds.y, 0.0, 2.0);\n  let scale = max(params.skyClouds.z, 1e-3);\n  let horizonF = smoothstep(0.02, 0.18, dir.y) * smoothstep(0.0, 0.06, cov);\n  if (horizonF <= 0.0 || density <= 0.0) {\n    return vec4f(0.0);\n  }\n  let drift = camera.time * params.skyClouds.w;\n  let denom = max(dir.y + 0.12, 0.06);\n  let uv = dir.xz / denom * scale + vec2f(drift, 0.0);\n  // 原始 FBM 分佈集中於 0.45 附近；線性擴張使 coverage 對應實際雲量\n  let d = clamp(0.5 + (skyCloudFbm(uv, 0.0) - 0.45) * 1.9, 0.0, 1.0);\n  let dSun = clamp(0.5 + (skyCloudFbm(uv + sunDir.xz * 0.06, 0.0) - 0.45) * 1.9, 0.0, 1.0);\n  let mask = smoothstep(1.0 - cov - 0.15, 1.0 - cov + 0.25, d);\n  let alpha = clamp(mask * horizonF * density, 0.0, 1.0);\n\n  let elev = sunDir.y;\n  let dayF = smoothstep(-0.08, 0.25, elev);\n  let sunsetF = smoothstep(-0.18, 0.0, elev) * (1.0 - smoothstep(0.02, 0.35, abs(elev)));\n  let sunCol = vec3f(1.0, 0.52, 0.26) * (sunsetF * 2.2) + vec3f(1.0, 0.97, 0.92) * (dayF * 1.4);\n  let nightCol = vec3f(0.03, 0.04, 0.06) * max(params.skyParams.w, 0.0);\n  let shade = clamp(0.5 + (d - dSun) * 2.5 + max(dot(dir, sunDir), 0.0) * 0.25, 0.0, 1.0);\n  let cloudLit = sunCol * shade + nightCol;\n  let cloudDark = sunCol * 0.25 * shade + nightCol;\n  let cloudCol = max(mix(cloudDark, cloudLit, clamp(dayF + 0.15, 0.0, 1.0)), vec3f(0.0));\n  if (!(cloudCol.r >= 0.0 && cloudCol.g >= 0.0 && cloudCol.b >= 0.0 && cloudCol.r <= 1e20 && cloudCol.g <= 1e20 && cloudCol.b <= 1e20)) {\n    return vec4f(vec3f(0.0), 0.0);\n  }\n  if (!(alpha >= 0.0 && alpha <= 1.0)) {\n    return vec4f(vec3f(0.0), 0.0);\n  }\n  return vec4f(cloudCol, alpha);\n}\n\nfn skyRadiance(dirIn: vec3f) -> vec3f {\n  if (!skyEnabled()) {\n    return vec3f(0.0);\n  }\n  let dir = normalize(dirIn);\n  let sunDir = normalize(params.skySun.xyz);\n  let rayleigh = params.skyParams.x;\n  let mie = params.skyParams.y;\n  let mieG = params.skyParams.z;\n  let intensity = params.skyParams.w;\n\n  let ground = params.skyGround.rgb;\n  let horizonBlend = max(params.skyGround.w, 1e-3);\n\n  // 太陽盤面由 directional light NEE 負責，天空在此排除避免重複計算\n  let sunCos = dot(dir, sunDir);\n  let sunAngle = max(params.skySun.w, 0.0) * 0.0174532925199433;\n  if (sunAngle > 0.0 && sunCos > cos(sunAngle)) {\n    return vec3f(0.0);\n  }\n\n  let betaR = vec3f(0.058, 0.135, 0.331) * rayleigh;\n  let betaM = vec3f(0.21) * mie;\n  let sigma = betaR + betaM;\n\n  // 平面平行大氣近似：airmass = 1 / max(elevation + 0.03, 0.02)\n  let viewM = 1.0 / max(dir.y + 0.03, 0.02);\n  let sunM = 1.0 / max(sunDir.y + 0.03, 0.02);\n  let transView = exp(-sigma * viewM);\n  let transSun = exp(-sigma * sunM);\n\n  // 相位函數\n  let cosTheta = clamp(sunCos, -1.0, 1.0);\n  let phaseR = (3.0 / (16.0 * PI)) * (1.0 + cosTheta * cosTheta);\n  let g = clamp(mieG, -0.95, 0.95);\n  let denom = 1.0 + g * g - 2.0 * g * cosTheta;\n  let phaseM = (1.0 - g * g) / (4.0 * PI * pow(max(denom, 1e-4), 1.5));\n\n  let inscatter = (betaR * phaseR + betaM * phaseM) / max(sigma, vec3f(1e-5));\n  var sky = inscatter * (vec3f(1.0) - transView) * transSun * intensity * SKY_SCALE;\n\n  // 地平線以下過渡到地面反照近似色\n  let below = smoothstep(0.0, horizonBlend, -dir.y);\n  let groundRadiance = ground * intensity * (0.35 + 0.65 * max(sunDir.y, 0.0));\n  sky = mix(sky, groundRadiance, below);\n  sky = max(sky, vec3f(0.0));\n  // M11：星空與雲層（參數為 0 時直接跳過，結果與原天空一致）\n  if (params.skyStars.x > 0.0 && params.skyStars.y > 0.0) {\n    sky = sky + skyStarsRadiance(dir, sunDir);\n  }\n  if (params.skyClouds.x > 0.0 && params.skyClouds.y > 0.0) {\n    let cloud = skyCloudsLayer(dir, sunDir);\n    sky = mix(sky, cloud.rgb, cloud.a);\n  }\n  return max(sky, vec3f(0.0));\n}\n\n// 太陽盤面輻射：僅當天空啟用、有首個方向光（lights[0]）且 sunAngularRadiusDeg > 0。\n// 天空 skyRadiance 在盤面內回傳 0，此處以 ω = π·sin²A 將方向光換算為盤面 radiance（能量守恆）。\nfn sunDiscRadiance(dirIn: vec3f) -> vec3f {\n  if (!skyEnabled()) {\n    return vec3f(0.0);\n  }\n  let angDeg = params.skySun.w;\n  if (angDeg <= 0.0 || params.info.z == 0u) {\n    return vec3f(0.0);\n  }\n  let l0 = lights[0];\n  if (l0.lightType != 0u) {\n    return vec3f(0.0);\n  }\n  let sunDir = safeNormalize(params.skySun.xyz, vec3f(0.0, 1.0, 0.0));\n  let dir = safeNormalize(dirIn, sunDir);\n  let ang = angDeg * 0.0174532925199433;\n  let cosA = cos(ang);\n  let c = dot(dir, sunDir);\n  if (c <= cosA - 0.0015) {\n    return vec3f(0.0);\n  }\n  let edge = smoothstep(cosA - 0.0015, cosA + 0.0005, c);\n  let sinA = max(sin(ang), 1e-4);\n  let omega = PI * sinA * sinA;\n  return max(l0.color.rgb, vec3f(0.0)) / max(omega, 1e-8) * edge;\n}\n\n// ---------------- 介質霧相位函數（Henyey-Greenstein） ----------------\n\nfn phaseHG(cosTheta: f32, gIn: f32) -> f32 {\n  let g = clamp(gIn, -0.95, 0.95);\n  let d = max(1.0 + g * g - 2.0 * g * cosTheta, 1e-4);\n  return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));\n}\n\n// 回傳以 +Z 為入射方向的局部座標單位向量（cosθ 分布精確符合 phaseHG）\nfn sampleHG(gIn: f32, u1: f32, u2: f32) -> vec3f {\n  let g = clamp(gIn, -0.95, 0.95);\n  var cosTheta: f32;\n  if (abs(g) < 1e-3) {\n    cosTheta = 1.0 - 2.0 * u1;\n  } else {\n    let s = (1.0 - g * g) / max(1.0 - g + 2.0 * g * u1, 1e-5);\n    cosTheta = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);\n  }\n  let sinT = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));\n  let phi = TWO_PI * u2;\n  return vec3f(sinT * cos(phi), sinT * sin(phi), cosTheta);\n}\n\nstruct SurfaceInput {\n  matIndex: u32,\n  seed: u32,\n  pos: vec3f,\n  geomN: vec3f,\n  tangent: vec4f,\n  uv: vec2f,\n  curvature: f32,\n  V: vec3f,\n  waterSurface: bool,\n  highDetail: bool,\n};\n\nstruct BSDFSample {\n  wi: vec3f,\n  weight: vec3f,\n  pdf: f32,\n  ok: bool,\n};\n\nstruct GlassSample {\n  dir: vec3f,\n  weight: vec3f,\n  transmitted: bool,\n  tir: bool,\n};\n\nstruct LobeProbs {\n  diff: f32,\n  spec: f32,\n  coat: f32,\n  sheen: f32,\n  trans: f32,\n};\n\n// ---------------- Surface 建構 ----------------\n\nfn buildSurface(inp: SurfaceInput) -> Surface {\n  let mat = materials[inp.matIndex];\n  let procId = mat.flags.x;\n  let texFlags = mat.flags.y;\n  let seed = select(mat.flags.w, inp.seed, inp.seed != 0u);\n\n  var albedo = mat.baseColor.rgb;\n  var roughness = mat.pbr.y;\n  var metallic = mat.pbr.x;\n  var ao: f32 = 1.0;\n\n  let uv = inp.uv * mat.uvParams.xy + mat.uvParams.zw;\n\n  if ((texFlags & 1u) != 0u) {\n    let a = atlasSample(atlasAlbedo, mat.albedoRect, uv, (texFlags & 16u) != 0u);\n    albedo = albedo * srgbToLinear(a.rgb);\n  }\n  if ((texFlags & 4u) != 0u) {\n    let o = atlasSample(atlasOrm, mat.ormRect, uv, (texFlags & 64u) != 0u);\n    ao = o.r;\n    roughness = roughness * o.g;\n    metallic = metallic * o.b;\n  }\n\n  let gN = safeNormalize(inp.geomN, vec3f(0.0, 1.0, 0.0));\n\n  // 切線正交化並建立 bitangent\n  let rawT = inp.tangent.xyz - gN * dot(inp.tangent.xyz, gN);\n  var Tn = safeNormalize(rawT, vec3f(0.0, 0.0, 0.0));\n  if (dot(Tn, Tn) < 0.5) {\n    let ax = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(gN.x) < 0.9);\n    Tn = normalize(cross(gN, ax));\n  }\n  let handed = select(-1.0, 1.0, inp.tangent.w >= 0.0);\n  let Bn = cross(gN, Tn) * handed;\n\n  var N = gN;\n  if ((texFlags & 2u) != 0u) {\n    let nt = atlasSample(atlasNormal, mat.normalRect, uv, (texFlags & 32u) != 0u).xyz * 2.0 - vec3f(1.0);\n    N = normalize(Tn * (nt.x * mat.pbr.w) + Bn * (nt.y * mat.pbr.w) + gN * max(nt.z, 0.05));\n  }\n\n  // 3D 程序化微紋理\n  let proc = evalProcedural(procId, inp.pos, gN, inp.curvature, seed, mat.micro.y, mat.micro.z, mat.micro.w);\n  albedo = albedo * proc.albedoMul;\n  roughness = roughness + proc.roughnessAdd;\n  ao = ao * proc.ao;\n\n  // 舊化層\n  let wr = applyWeathering(mat, inp.pos, gN, inp.curvature, seed);\n  albedo = albedo * wr.albedoMul;\n  roughness = roughness + wr.roughnessAdd;\n\n  // 粗糙度細微擾動\n  let rv = mat.translucency.w;\n  if (rv > 0.0) {\n    let rn = texNoise(inp.pos * max(mat.micro.y, 0.05) * 2.3).g;\n    roughness = roughness + (rn - 0.5) * rv * 2.0;\n  }\n  roughness = clamp(roughness, 0.015, 1.0);\n\n  // 水面波紋或微凹凸\n  let guideN0 = N;\n  if (inp.waterSurface) {\n    let rn = waterRippleNormal(inp.pos.xz, params.water.z, params.water.x, params.water.y);\n    N = select(-rn, rn, dot(gN, rn) >= 0.0);\n  } else if (inp.highDetail && mat.micro.x > 0.0) {\n    N = microBumpNormal(N, Tn, Bn, inp.pos, mat, seed);\n  }\n\n  // 各向異性方向旋轉\n  let phi = mat.aniso.y;\n  let cp = cos(phi);\n  let sp = sin(phi);\n  let Tr = Tn * cp + Bn * sp;\n  let Br = -Tn * sp + Bn * cp;\n\n  var s: Surface;\n  s.pos = inp.pos;\n  s.geomN = gN;\n  s.guideN = select(-guideN0, guideN0, dot(guideN0, inp.V) >= 0.0);\n  s.N = N;\n  s.T = Tr;\n  s.B = Br;\n  s.V = safeNormalize(inp.V, vec3f(0.0, 1.0, 0.0));\n  s.albedo = max(albedo, vec3f(0.0));\n  s.metallic = clamp(metallic, 0.0, 1.0);\n  s.roughness = roughness;\n  s.ior = mat.pbr.z;\n  s.anisotropy = clamp(mat.aniso.x, -0.95, 0.95);\n  s.clearcoat = clamp(mat.coat.x, 0.0, 1.0);\n  s.clearcoatRoughness = mat.coat.y;\n  s.sheen = clamp(mat.coat.z, 0.0, 1.0);\n  s.sheenRoughness = mat.sheenColor.w;\n  s.sheenColor = mat.sheenColor.rgb;\n  s.transmission = clamp(mat.coat.w, 0.0, 1.0);\n  s.thickness = mat.aniso.z;\n  s.dispersion = mat.aniso.w;\n  s.attenuationColor = mat.attenuationColor.rgb;\n  s.attenuationDistance = mat.attenuationColor.w;\n  s.subsurface = clamp(mat.subsurfaceColor.w, 0.0, 1.0);\n  s.subsurfaceColor = mat.subsurfaceColor.rgb;\n  s.translucency = clamp(mat.weather2.w, 0.0, 1.0);\n  s.translucencyColor = mat.translucency.rgb;\n  var emissive = mat.emissive.rgb * mat.emissive.w;\n  if ((texFlags & 8u) != 0u) {\n    // emissive 貼圖以 sRGB 打包在 albedo atlas（bit3 存在、bit7 tile）\n    let e = srgbToLinear(atlasSample(atlasAlbedo, mat.emissiveRect, uv, (texFlags & 128u) != 0u).rgb);\n    emissive = emissive * max(e, vec3f(0.0));\n  }\n  s.emissive = emissive;\n  s.ao = clamp(ao, 0.0, 1.0);\n  s.materialId = inp.matIndex;\n  s.seed = seed;\n  s.opacity = clamp(mat.baseColor.w, 0.0, 1.0);\n  s.waterSurface = select(0.0, 1.0, inp.waterSurface);\n  return s;\n}\n\n// ---------------- Fresnel / 微面分布 ----------------\n\nfn fresnelSchlickScalar(cosTheta: f32, f0: f32) -> f32 {\n  return f0 + (1.0 - f0) * pow5(clamp(1.0 - cosTheta, 0.0, 1.0));\n}\n\nfn fresnelSchlick(cosTheta: f32, f0: vec3f) -> vec3f {\n  let c = clamp(1.0 - cosTheta, 0.0, 1.0);\n  let c5 = pow5(c);\n  return f0 + (vec3f(1.0) - f0) * c5;\n}\n\nfn fresnelDielectric(cosI: f32, etaI: f32, etaT: f32) -> f32 {\n  let sinI2 = max(0.0, 1.0 - cosI * cosI);\n  let eta = etaI / etaT;\n  let sinT2 = eta * eta * sinI2;\n  if (sinT2 >= 1.0) {\n    return 1.0;\n  }\n  let cosT = sqrt(max(0.0, 1.0 - sinT2));\n  let rs = (etaI * cosI - etaT * cosT) / (etaI * cosI + etaT * cosT);\n  let rp = (etaT * cosI - etaI * cosT) / (etaT * cosI + etaI * cosT);\n  return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);\n}\n\nfn alphaFromRoughness(r: f32) -> f32 {\n  let x = clamp(r, 0.0, 1.0);\n  return max(x * x, 0.0025);\n}\n\nfn anisotropicAlphas(s: Surface) -> vec2f {\n  let a = alphaFromRoughness(s.roughness);\n  let an = clamp(s.anisotropy, -0.95, 0.95);\n  let ax = max(a * (1.0 + an), 0.002);\n  let ay = max(a * (1.0 - an), 0.002);\n  return vec2f(ax, ay);\n}\n\nfn D_GGX(NoH: f32, alpha: f32) -> f32 {\n  let a2 = alpha * alpha;\n  let d = NoH * NoH * (a2 - 1.0) + 1.0;\n  return a2 / (PI * d * d + 1e-9);\n}\n\nfn D_GGX_Aniso(ToH: f32, BoH: f32, NoH: f32, ax: f32, ay: f32) -> f32 {\n  let d = (ToH * ToH) / (ax * ax) + (BoH * BoH) / (ay * ay) + NoH * NoH;\n  return 1.0 / (PI * ax * ay * d * d + 1e-9);\n}\n\nfn V_SmithGGXCorrelated(NoV: f32, NoL: f32, alpha: f32) -> f32 {\n  let a2 = alpha * alpha;\n  let gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);\n  let gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);\n  return 0.5 / max(gv + gl, 1e-6);\n}\n\nfn lambdaGGXAniso(ax: f32, ay: f32, ToX: f32, BoX: f32, NoX: f32) -> f32 {\n  let a2 = ax * ax * ToX * ToX + ay * ay * BoX * BoX;\n  let n2 = max(NoX * NoX, 1e-6);\n  return 0.5 * (-1.0 + sqrt(1.0 + a2 / n2));\n}\n\nfn V_SmithGGXCorrelated_Aniso(NoV: f32, NoL: f32, ToV: f32, BoV: f32, ToL: f32, BoL: f32, ax: f32, ay: f32) -> f32 {\n  let lv = lambdaGGXAniso(ax, ay, ToV, BoV, NoV);\n  let ll = lambdaGGXAniso(ax, ay, ToL, BoL, NoL);\n  return 1.0 / max(1.0 + lv + ll, 1e-6);\n}\n\nfn D_Charlie(r: f32, NoH: f32) -> f32 {\n  let invR = 1.0 / max(r, 0.02);\n  let sin2h = max(1.0 - NoH * NoH, 0.0);\n  return (2.0 + invR) * pow(sin2h, invR * 0.5) / (2.0 * PI);\n}\n\n// 多散射能量補償近似（Turquin 風格）；粗糙金屬掠射角補回單散射損失\nfn energyCompensation(NoV: f32, alpha: f32, f0: vec3f) -> vec3f {\n  let Ess = clamp(1.0 - 0.42 * alpha * (1.0 - clamp(NoV, 0.0, 1.0)), 0.35, 1.0);\n  return vec3f(1.0) + f0 * ((1.0 - Ess) / Ess);\n}\n\nfn f0Of(s: Surface) -> vec3f {\n  return mix(vec3f(0.04), s.albedo, s.metallic);\n}\n\nfn sameSide(s: Surface, wi: vec3f) -> bool {\n  return dot(s.geomN, wi) > 0.0;\n}\n\nfn effectiveShadingN(s: Surface, wi: vec3f) -> vec3f {\n  if (dot(s.N, wi) > 0.0) { return s.N; }\n  return s.geomN;\n}\n\nfn evalTransmission(s: Surface) -> vec3f {\n  let tWeight = s.translucency;\n  let sWeight = s.subsurface * 0.4;\n  if (tWeight <= 0.0 && sWeight <= 0.0) {\n    return vec3f(0.0);\n  }\n  let diffuseAlbedo = mix(s.albedo, s.subsurfaceColor, s.subsurface * 0.3 + s.subsurface * 0.4);\n  return diffuseAlbedo * (s.translucencyColor * tWeight + s.subsurfaceColor * sWeight) * INV_PI;\n}\n\n// ---------------- Uber BSDF 評估 ----------------\n\nfn evalOpaqueBsdf(s: Surface, wiIn: vec3f) -> vec3f {\n  let wi = normalize(wiIn);\n  let wo = s.V;\n  let opaqueW = 1.0 - clamp(s.transmission, 0.0, 1.0);\n  if (opaqueW <= 0.0) {\n    return vec3f(0.0);\n  }\n  if (!sameSide(s, wi)) {\n    return evalTransmission(s) * opaqueW;\n  }\n  var Nsh = s.N;\n  var NoL = dot(Nsh, wi);\n  if (NoL <= 0.0) {\n    Nsh = s.geomN;\n    NoL = dot(Nsh, wi);\n    if (NoL <= 0.0) {\n      return vec3f(0.0);\n    }\n  }\n  let NoV = max(dot(Nsh, wo), 1e-4);\n  let H = normalize(wi + wo);\n  let NoH = max(dot(Nsh, H), 0.0);\n  let VoH = max(dot(wo, H), 1e-4);\n\n  let ToH = dot(s.T, H);\n  let BoH = dot(s.B, H);\n  let ToV = dot(s.T, wo);\n  let BoV = dot(s.B, wo);\n  let ToL = dot(s.T, wi);\n  let BoL = dot(s.B, wi);\n\n  let f0 = f0Of(s);\n  let alphas = anisotropicAlphas(s);\n  let ax = alphas.x;\n  let ay = alphas.y;\n  let alphaAvg = sqrt(ax * ay);\n\n  let D = D_GGX_Aniso(ToH, BoH, NoH, ax, ay);\n  let V = V_SmithGGXCorrelated_Aniso(NoV, NoL, ToV, BoV, ToL, BoL, ax, ay);\n  let F = fresnelSchlick(VoH, f0);\n  let ms = energyCompensation(NoV, alphaAvg, f0);\n  let spec = D * V * F * ms;\n\n  let diffAlbedo = mix(s.albedo, s.subsurfaceColor, s.subsurface * 0.3) * (1.0 - s.metallic);\n  let diff = diffAlbedo * INV_PI * (vec3f(1.0) - fresnelSchlick(NoL, f0));\n\n  var result = diff + spec;\n\n  if (s.sheen > 0.0) {\n    let Dc = D_Charlie(s.sheenRoughness, NoH);\n    let Vsh = 1.0 / (4.0 * (NoL + NoV - NoL * NoV) + 1e-4);\n    result = result + s.sheenColor * (s.sheen * Dc * Vsh);\n  }\n\n  if (s.clearcoat > 0.0) {\n    let ac = alphaFromRoughness(s.clearcoatRoughness);\n    let Dc = D_GGX(NoH, ac);\n    let Vc = V_SmithGGXCorrelated(NoV, NoL, ac);\n    let Fc = fresnelSchlickScalar(VoH, 0.04) * s.clearcoat;\n    let coat = Dc * Vc * Fc;\n    let coatAtten = 1.0 - s.clearcoat * fresnelSchlickScalar(NoV, 0.04);\n    result = result * coatAtten + vec3f(coat);\n  }\n\n  return result * opaqueW;\n}\n\nfn lobeProbs(s: Surface) -> LobeProbs {\n  let diffAlbedo = mix(s.albedo, s.subsurfaceColor, s.subsurface * 0.3) * (1.0 - s.metallic);\n  let f0 = f0Of(s);\n  let transFrac = clamp(s.translucency + s.subsurface * 0.4, 0.0, 0.95);\n  let transTint = luminance(mix(vec3f(1.0), s.translucencyColor, 0.5));\n  var wTrans: f32 = 0.0;\n  if (transFrac > 0.0) {\n    wTrans = luminance(diffAlbedo) * transFrac * (0.4 + 0.6 * transTint) + 1e-4;\n  }\n  let wDiff = luminance(diffAlbedo) * (1.0 - transFrac) + 1e-4;\n  let wSpec = luminance(f0) * 1.2 + 0.02;\n  var wCoat: f32 = 0.0;\n  if (s.clearcoat > 0.0) { wCoat = s.clearcoat * 0.4; }\n  var wSheen: f32 = 0.0;\n  if (s.sheen > 0.0) { wSheen = s.sheen * 0.35 * luminance(s.sheenColor) + 1e-4; }\n  let sum = max(wDiff + wTrans + wSpec + wCoat + wSheen, 1e-6);\n  var lp: LobeProbs;\n  lp.diff = wDiff / sum;\n  lp.spec = wSpec / sum;\n  lp.coat = wCoat / sum;\n  lp.sheen = wSheen / sum;\n  lp.trans = wTrans / sum;\n  return lp;\n}\n\nfn opaqueBsdfPdf(s: Surface, wiIn: vec3f) -> f32 {\n  let wi = normalize(wiIn);\n  let lp = lobeProbs(s);\n  if (!sameSide(s, wi)) {\n    let cosT = abs(dot(s.N, wi)) + 1e-5;\n    return lp.trans * cosT * INV_PI;\n  }\n  var Nsh = s.N;\n  var NoL = dot(Nsh, wi);\n  if (NoL <= 0.0) {\n    Nsh = s.geomN;\n    NoL = dot(Nsh, wi);\n    if (NoL <= 0.0) {\n      return 0.0;\n    }\n  }\n  let wo = s.V;\n  let H = normalize(wi + wo);\n  let NoH = max(dot(Nsh, H), 0.0);\n  let VoH = max(dot(wo, H), 1e-4);\n  let alphas = anisotropicAlphas(s);\n  let D = D_GGX_Aniso(dot(s.T, H), dot(s.B, H), NoH, alphas.x, alphas.y);\n  let pdfSpec = D * NoH / max(4.0 * VoH, 1e-5);\n  var pdfCoat: f32 = 0.0;\n  if (s.clearcoat > 0.0) {\n    let ac = alphaFromRoughness(s.clearcoatRoughness);\n    pdfCoat = D_GGX(NoH, ac) * NoH / max(4.0 * VoH, 1e-5);\n  }\n  let pdfCos = NoL * INV_PI;\n  return lp.diff * pdfCos + lp.spec * pdfSpec + lp.coat * pdfCoat + lp.sheen * pdfCos;\n}\n\nfn finalizeOpaqueSample(s: Surface, wi: vec3f) -> BSDFSample {\n  let f = evalOpaqueBsdf(s, wi);\n  let pdf = opaqueBsdfPdf(s, wi);\n  let Nsh = effectiveShadingN(s, wi);\n  let cosL = abs(dot(Nsh, wi));\n  var w = vec3f(0.0);\n  var ok = false;\n  if (pdf > 1e-7 && cosL > 1e-6) {\n    w = f * (cosL / pdf);\n    let m = maxComponent3(w);\n    ok = (m <= 1e12) && (w.x >= 0.0) && (w.y >= 0.0) && (w.z >= 0.0);\n    if (!ok) {\n      w = vec3f(0.0);\n    }\n  }\n  return BSDFSample(wi, w, pdf, ok);\n}\n\nfn sampleOpaqueBsdf(s: Surface, rng: ptr<function, Rng>) -> BSDFSample {\n  let lp = lobeProbs(s);\n  let r = rngFloat(rng);\n  let onb = buildONB(s.N);\n  var acc = lp.diff;\n  if (r < acc) {\n    let local = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    return finalizeOpaqueSample(s, safeNormalize(onb * local, s.N));\n  }\n  acc = acc + lp.spec;\n  if (r < acc) {\n    let alphas = anisotropicAlphas(s);\n    let h0 = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    let hl = normalize(vec3f(alphas.x * h0.x, alphas.y * h0.y, max(h0.z, 1e-5)));\n    let H = normalize(s.T * hl.x + s.B * hl.y + s.N * hl.z);\n    let wi = normalize(reflect(-s.V, H));\n    if (dot(wi, s.N) <= 0.0) {\n      return BSDFSample(wi, vec3f(0.0), 0.0, false);\n    }\n    return finalizeOpaqueSample(s, wi);\n  }\n  acc = acc + lp.coat;\n  if (r < acc) {\n    let ac = alphaFromRoughness(s.clearcoatRoughness);\n    let h0 = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    let hl = normalize(vec3f(ac * h0.x, ac * h0.y, max(h0.z, 1e-5)));\n    let H = normalize(s.T * hl.x + s.B * hl.y + s.N * hl.z);\n    let wi = normalize(reflect(-s.V, H));\n    if (dot(wi, s.N) <= 0.0) {\n      return BSDFSample(wi, vec3f(0.0), 0.0, false);\n    }\n    return finalizeOpaqueSample(s, wi);\n  }\n  acc = acc + lp.sheen;\n  if (r < acc) {\n    let local = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    return finalizeOpaqueSample(s, safeNormalize(onb * local, s.N));\n  }\n  // 薄片透射瓣（另一側）\n  let local = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n  let wi = safeNormalize(onb * vec3f(local.x, local.y, -local.z), -s.N);\n  return finalizeOpaqueSample(s, wi);\n}\n\n// ---------------- 介電介面（玻璃 / 水 / 晶體） ----------------\n\nfn sampleDielectric(s: Surface, entering: bool, iorEff: f32, rng: ptr<function, Rng>) -> GlassSample {\n  var h = s.N;\n  let alpha = alphaFromRoughness(s.roughness);\n  if (s.roughness > 0.04) {\n    let h0 = sampleCosineHemisphere(rngFloat(rng), rngFloat(rng));\n    let hl = normalize(vec3f(alpha * h0.x, alpha * h0.y, max(h0.z, 1e-4)));\n    h = normalize(s.T * hl.x + s.B * hl.y + s.N * hl.z);\n  }\n  let wo = s.V;\n  let cosI = dot(wo, h);\n  if (cosI <= 1e-5) {\n    let d = normalize(reflect(-wo, s.N));\n    return GlassSample(d, vec3f(1.0), false, false);\n  }\n  let etaI = select(iorEff, 1.0, entering);\n  let etaT = select(1.0, iorEff, entering);\n  let F = fresnelDielectric(cosI, etaI, etaT);\n  let r = rngFloat(rng);\n  if (r < F) {\n    let d = normalize(reflect(-wo, h));\n    // 分支機率已等於 Fresnel 反射率 F → 權重為 1（否則期望值變成 F²）\n    return GlassSample(d, vec3f(1.0), false, false);\n  }\n  let eta = etaI / etaT;\n  let k = 1.0 - eta * eta * (1.0 - cosI * cosI);\n  if (k < 0.0) {\n    let d = normalize(reflect(-wo, h));\n    return GlassSample(d, vec3f(1.0), false, true);\n  }\n  let I = -wo;\n  let d = normalize(eta * I + (eta * cosI - sqrt(k)) * h);\n  return GlassSample(d, vec3f(1.0), true, false);\n}\n\n// Beer-Lambert 介質吸收係數 σ = -ln(attenuationColor) / attenuationDistance\nfn absorptionSigma(attenuationColor: vec3f, attenuationDistance: f32) -> vec3f {\n  if (attenuationDistance <= 0.0) {\n    return vec3f(0.0);\n  }\n  let c = clamp(attenuationColor, vec3f(0.001), vec3f(1.0));\n  return -log(c) / attenuationDistance;\n}\n\nfn beerLambertTransmittance(sigma: vec3f, distance: f32) -> vec3f {\n  return exp(-sigma * max(distance, 0.0));\n}\n",
   "bvh.wgsl": "// PrismRT bvh.wgsl — 平坦堆疊無遞迴 TLAS/BLAS 走訪、Möller–Trumbore、風場射線位移、陰影穿透\n// 依賴全域（由 pathtrace.wgsl 宣告）：vertices / triIndices / blasNodes / tlasNodes / instances / materials / emissiveTris / params / camera\n\nstruct BlasHit {\n  t: f32,\n  triId: u32,\n  u: f32,\n  v: f32,\n  hit: bool,\n};\n\nstruct VertexSample {\n  pos: vec3f,\n  normal: vec3f,\n  tangent: vec4f,\n  uv: vec2f,\n  curvature: f32,\n};\n\nfn makeInvDir(d: vec3f) -> vec3f {\n  return vec3f(\n    select(1.0 / d.x, 1e30, abs(d.x) < 1e-12),\n    select(1.0 / d.y, 1e30, abs(d.y) < 1e-12),\n    select(1.0 / d.z, 1e30, abs(d.z) < 1e-12)\n  );\n}\n\nfn intersectAABB(bmin: vec3f, bmax: vec3f, ro: vec3f, invD: vec3f, tMin: f32, tMax: f32) -> bool {\n  let t0 = (bmin - ro) * invD;\n  let t1 = (bmax - ro) * invD;\n  let tsmall = min(t0, t1);\n  let tbig = max(t0, t1);\n  let tn = max(max(tsmall.x, tsmall.y), max(tsmall.z, tMin));\n  let tf = min(min(tbig.x, tbig.y), min(tbig.z, tMax));\n  return tn <= tf;\n}\n\nfn intersectTriangle(ro: vec3f, rd: vec3f, v0: vec3f, v1: vec3f, v2: vec3f, tMin: f32, tMax: f32) -> vec4f {\n  let e1 = v1 - v0;\n  let e2 = v2 - v0;\n  let p = cross(rd, e2);\n  let det = dot(e1, p);\n  if (abs(det) < 1e-12) {\n    return vec4f(0.0, 0.0, 0.0, 0.0);\n  }\n  let invDet = 1.0 / det;\n  let tv = ro - v0;\n  let u = dot(tv, p) * invDet;\n  if (u < 0.0 || u > 1.0) {\n    return vec4f(0.0, 0.0, 0.0, 0.0);\n  }\n  let q = cross(tv, e1);\n  let v = dot(rd, q) * invDet;\n  if (v < 0.0 || u + v > 1.0) {\n    return vec4f(0.0, 0.0, 0.0, 0.0);\n  }\n  let t = dot(e2, q) * invDet;\n  if (t < tMin || t > tMax) {\n    return vec4f(0.0, 0.0, 0.0, 0.0);\n  }\n  return vec4f(t, u, v, 1.0);\n}\n\nfn triVertex(triId: u32, corner: u32) -> vec3f {\n  let vi = triIndices[triId * 3u + corner];\n  return vertices[vi].pos.xyz;\n}\n\nfn windOffset(seed: u32, time: f32) -> vec3f {\n  let strength = params.wind.x;\n  if (strength <= 0.0) {\n    return vec3f(0.0);\n  }\n  let speed = max(params.wind.y, 0.01);\n  let turb = params.wind.z;\n  let phi = f32(pcgHash(seed * 7919u + 13u) >> 8u) * (1.0 / 16777216.0) * TWO_PI;\n  let amp = strength * (0.6 + 0.4 * sin(phi * 5.1 + time * turb));\n  let a = sin(time * speed + phi) * amp;\n  let b = 0.35 * sin(time * speed * 1.7 + phi * 1.3) * amp;\n  let c = cos(time * speed * 0.8 + phi * 0.7) * amp;\n  return vec3f(a, b, c);\n}\n\nfn traceBlas(rootIndex: u32, roLocal: vec3f, rdLocal: vec3f, invDLocal: vec3f, tMin: f32, tMaxIn: f32) -> BlasHit {\n  var hit: BlasHit;\n  hit.t = tMaxIn;\n  hit.triId = 0u;\n  hit.u = 0.0;\n  hit.v = 0.0;\n  hit.hit = false;\n  var stack: array<u32, 64>;\n  var sp: i32 = 0;\n  stack[0] = rootIndex;\n  sp = 1;\n  loop {\n    if (sp <= 0) {\n      break;\n    }\n    sp = sp - 1;\n    let nodeIdx = stack[sp];\n    let node = blasNodes[nodeIdx];\n    if (!intersectAABB(node.bmin, node.bmax, roLocal, invDLocal, tMin, hit.t)) {\n      continue;\n    }\n    if (node.count > 0u) {\n      let first = node.leftFirst;\n      for (var i = 0u; i < node.count; i = i + 1u) {\n        let triId = first + i;\n        let v0 = triVertex(triId, 0u);\n        let v1 = triVertex(triId, 1u);\n        let v2 = triVertex(triId, 2u);\n        let res = intersectTriangle(roLocal, rdLocal, v0, v1, v2, tMin, hit.t);\n        if (res.w > 0.5) {\n          hit.t = res.x;\n          hit.u = res.y;\n          hit.v = res.z;\n          hit.triId = triId;\n          hit.hit = true;\n        }\n      }\n    } else {\n      let left = node.leftFirst;\n      if (sp < 62) {\n        stack[sp] = left;\n        sp = sp + 1;\n        stack[sp] = left + 1u;\n        sp = sp + 1;\n      }\n    }\n  }\n  return hit;\n}\n\nfn traceClosest(origin: vec3f, dir: vec3f, tMin: f32, tMax: f32, skipInstance: u32) -> HitInfo {\n  var best: HitInfo;\n  best.t = tMax;\n  best.triId = 0u;\n  best.instanceId = 0u;\n  best.u = 0.0;\n  best.v = 0.0;\n  best.hit = false;\n  let invDWorld = makeInvDir(dir);\n  let time = camera.lens.z;\n  var stack: array<u32, 64>;\n  var sp: i32 = 0;\n  stack[0] = 0u;\n  sp = 1;\n  loop {\n    if (sp <= 0) {\n      break;\n    }\n    sp = sp - 1;\n    let nodeIdx = stack[sp];\n    let node = tlasNodes[nodeIdx];\n    if (!intersectAABB(node.bmin, node.bmax, origin, invDWorld, tMin, best.t)) {\n      continue;\n    }\n    if (node.count > 0u) {\n      let first = node.leftFirst;\n      for (var i = 0u; i < node.count; i = i + 1u) {\n        let instId = first + i;\n        if (instId == skipInstance) {\n          continue;\n        }\n        let inst = instances[instId];\n        let flags = inst.instMeta.z;\n        var roL = vec3f(\n          dot(inst.w2l0.xyz, origin) + inst.w2l0.w,\n          dot(inst.w2l1.xyz, origin) + inst.w2l1.w,\n          dot(inst.w2l2.xyz, origin) + inst.w2l2.w\n        );\n        let rdL = vec3f(\n          dot(inst.w2l0.xyz, dir),\n          dot(inst.w2l1.xyz, dir),\n          dot(inst.w2l2.xyz, dir)\n        );\n        if ((flags & 1u) != 0u) {\n          // 世界空間風位移換回 local：roL − W⁻¹·dW（w2l0..2 為 W⁻¹ 的列）\n          let dW = windOffset(inst.instMeta.w, time);\n          roL = roL - vec3f(\n            dot(inst.w2l0.xyz, dW),\n            dot(inst.w2l1.xyz, dW),\n            dot(inst.w2l2.xyz, dW)\n          );\n        }\n        let invDL = makeInvDir(rdL);\n        let bh = traceBlas(inst.instMeta.y, roL, rdL, invDL, tMin, best.t);\n        if (bh.hit && bh.t < best.t) {\n          best.t = bh.t;\n          best.triId = bh.triId;\n          best.instanceId = instId;\n          best.u = bh.u;\n          best.v = bh.v;\n          best.hit = true;\n        }\n      }\n    } else {\n      let left = node.leftFirst;\n      if (sp < 62) {\n        stack[sp] = left;\n        sp = sp + 1;\n        stack[sp] = left + 1u;\n        sp = sp + 1;\n      }\n    }\n  }\n  return best;\n}\n\n// ---------------- 介質霧 slab 穿透率 ----------------\n\n// 介質霧水平 slab：射線段 [0, tMax] 與 y in [misc.y, misc.z] 的交集（x = 進入 t, y = 離開 t；無交集時 y < x）\nfn mediumSlabSpan(o: vec3f, d: vec3f, tMax: f32) -> vec2f {\n  let yMin = params.misc.y;\n  let yMax = params.misc.z;\n  if (abs(d.y) < 1e-6) {\n    if (o.y < yMin || o.y > yMax) {\n      return vec2f(1.0, 0.0);\n    }\n    return vec2f(0.0, max(tMax, 0.0));\n  }\n  let t0 = (yMin - o.y) / d.y;\n  let t1 = (yMax - o.y) / d.y;\n  let ta = max(min(t0, t1), 0.0);\n  let tb = min(max(t0, t1), max(tMax, 0.0));\n  if (tb <= ta) {\n    return vec2f(1.0, 0.0);\n  }\n  return vec2f(ta, tb);\n}\n\nfn mediumTransmittance(o: vec3f, d: vec3f, tMax: f32) -> vec3f {\n  if ((params.flags.x & 16u) == 0u || params.misc.x <= 0.0) {\n    return vec3f(1.0);\n  }\n  let span = mediumSlabSpan(o, d, tMax);\n  let slabLen = max(span.y - span.x, 0.0);\n  return vec3f(exp(-max(params.misc.x, 0.0) * slabLen));\n}\n\n// 陰影射線：回傳穿透率（1=無遮擋；玻璃/薄片依材質部分穿透，最多 16 次穿透事件）\nfn traceShadowCore(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {\n  var trans = vec3f(1.0);\n  var tCur: f32 = 1e-5;\n  var skipInst: u32 = 0xFFFFFFFFu;\n  for (var bounce = 0u; bounce < 16u; bounce = bounce + 1u) {\n    let h = traceClosest(origin, dir, tCur, maxDist, skipInst);\n    if (!h.hit) {\n      return trans;\n    }\n    skipInst = 0xFFFFFFFFu;\n    let inst = instances[h.instanceId];\n    let mat = materials[inst.instMeta.x];\n    let tr = clamp(mat.coat.w, 0.0, 1.0);\n    let thin = clamp(mat.weather2.w, 0.0, 1.0);\n    let op = clamp(mat.baseColor.w, 0.0, 1.0);\n    if (tr <= 0.01 && thin <= 0.01) {\n      if (op >= 0.999) {\n        return vec3f(0.0);\n      }\n      // 隨機覆蓋語意：未被不透明層覆蓋的比例 (1 − opacity) 讓光穿透\n      trans = trans * (1.0 - op);\n      if (maxComponent3(trans) < 0.01) {\n        return trans;\n      }\n      tCur = h.t + max(2e-4, h.t * 1e-4);\n      if (tCur >= maxDist) {\n        return trans;\n      }\n      continue;\n    }\n    let block = clamp(1.0 - tr - thin, 0.0, 1.0);\n    let thick = select(0.05, mat.aniso.z, mat.aniso.z > 0.0);\n    let sigma = absorptionSigma(mat.attenuationColor.rgb, mat.attenuationColor.w);\n    let absorb = mix(vec3f(1.0), exp(-sigma * thick), tr);\n    let thinTint = mix(vec3f(1.0), mat.translucency.rgb * mix(vec3f(1.0), mat.baseColor.rgb, 0.5) * 1.4, thin);\n    let glassT = vec3f(1.0 - block) * absorb * thinTint;\n    trans = trans * mix(vec3f(1.0), glassT, op);\n    if (maxComponent3(trans) < 0.01) {\n      return trans;\n    }\n    // 薄片玻璃（thickness > 0）視為單一介面：吸收只算一次，跳過同一實例的背面\n    if (mat.aniso.z > 0.0 && tr > 0.01) {\n      skipInst = h.instanceId;\n    }\n    tCur = h.t + max(2e-4, h.t * 1e-4);\n    if (tCur >= maxDist) {\n      return trans;\n    }\n  }\n  return trans;\n}\n\n// 對外陰影穿透率：幾何穿透率 × 介質霧解析穿透率（見 AGENTS.md §7）\nfn traceShadow(origin: vec3f, dir: vec3f, maxDist: f32) -> vec3f {\n  return traceShadowCore(origin, dir, maxDist) * mediumTransmittance(origin, dir, maxDist);\n}\n\nfn sampleHitVertex(triId: u32, u: f32, v: f32) -> VertexSample {\n  let w = 1.0 - u - v;\n  let ia = triIndices[triId * 3u];\n  let ib = triIndices[triId * 3u + 1u];\n  let ic = triIndices[triId * 3u + 2u];\n  let a = vertices[ia];\n  let b = vertices[ib];\n  let c = vertices[ic];\n  var out: VertexSample;\n  out.pos = a.pos.xyz * w + b.pos.xyz * u + c.pos.xyz * v;\n  out.normal = normalize(a.normal.xyz * w + b.normal.xyz * u + c.normal.xyz * v);\n  let txyz = a.tangent.xyz * w + b.tangent.xyz * u + c.tangent.xyz * v;\n  let tl = length(txyz);\n  let handVal = a.tangent.w * w + b.tangent.w * u + c.tangent.w * v;\n  out.tangent = vec4f(txyz / max(tl, 1e-8), select(-1.0, 1.0, handVal >= 0.0));\n  out.uv = a.uv.xy * w + b.uv.xy * u + c.uv.xy * v;\n  out.curvature = a.normal.w * w + b.normal.w * u + c.normal.w * v;\n  return out;\n}\n\n// 距離自適應射線偏移（1 cm 微距到 1 km 遠景）\nfn rayEps(p: vec3f, t: f32) -> f32 {\n  return max(1e-5, (abs(p.x) + abs(p.y) + abs(p.z) + t) * 2e-6);\n}\n\n// 發光三角形取樣（回傳選中的索引與 pdf，失敗回傳 -1）\nfn sampleEmissiveIndex(u: f32, count: u32) -> i32 {\n  if (count == 0u) {\n    return -1;\n  }\n  var lo: u32 = 0u;\n  var hi: u32 = count - 1u;\n  if (u >= emissiveTris[hi].p1.w) {\n    return i32(hi);\n  }\n  for (var i = 0u; i < 16u; i = i + 1u) {\n    if (lo >= hi) {\n      break;\n    }\n    let mid = (lo + hi) >> 1u;\n    if (emissiveTris[mid].p1.w < u) {\n      lo = mid + 1u;\n    } else {\n      hi = mid;\n    }\n  }\n  return i32(lo);\n}\n",
-  "common.wgsl": "// PrismRT common.wgsl — 共用結構（與 AGENTS.md §4 對應）、PRNG、採樣、Atlas、色調映射、天空、相機射線\n// 注意：所有 GPU 結構欄位顺序、型別、對齊必須與 AGENTS.md §4 及 gpu_buffer.js 完全一致。\n\nconst PI: f32 = 3.141592653589793;\nconst INV_PI: f32 = 0.3183098861837907;\nconst TWO_PI: f32 = 6.283185307179586;\nconst EPS: f32 = 1e-6;\nconst SKY_SCALE: f32 = 40.0;\n\n// ---------------- GPU 結構（storage / uniform） ----------------\n\nstruct Vertex {            // 64 bytes\n  pos: vec4f,              // xyz, w=1\n  normal: vec4f,           // xyz, w=curvature\n  tangent: vec4f,          // xyz, w=handedness\n  uv: vec4f,               // u, v, 0, 0\n};\n\nstruct BVHNode {           // 32 bytes\n  bmin: vec3f,             // offset 0\n  leftFirst: u32,          // offset 12\n  bmax: vec3f,             // offset 16\n  count: u32,              // offset 28\n};\n\nstruct Instance {          // 128 bytes\n  l2w0: vec4f,             // offset 0\n  l2w1: vec4f,             // offset 16\n  l2w2: vec4f,             // offset 32\n  w2l0: vec4f,             // offset 48\n  w2l1: vec4f,             // offset 64\n  w2l2: vec4f,             // offset 80\n  instMeta: vec4u,             // offset 96: materialId, blasRootNode, flags, seed\n  spare: vec4f,            // offset 112\n};\n\nstruct Material {          // 320 bytes\n  baseColor: vec4f,        // 0   rgb, opacity\n  emissive: vec4f,         // 16  rgb, strength\n  attenuationColor: vec4f, // 32  rgb, attenuationDistance\n  sheenColor: vec4f,       // 48  rgb, sheenRoughness\n  subsurfaceColor: vec4f,  // 64  rgb, subsurface\n  pbr: vec4f,              // 80  metallic, roughness, ior, normalScale\n  coat: vec4f,             // 96  clearcoat, clearcoatRoughness, sheen, transmission\n  aniso: vec4f,            // 112 anisotropy, anisotropyRotation, thickness, dispersion\n  micro: vec4f,            // 128 microBump, proceduralScale, proceduralDetail, proceduralStrength\n  weathering: vec4f,       // 144 cavity, edgeWear, edgeWearWidth, bottomWet\n  weather2: vec4f,         // 160 wetHeight, scratches, dirt, translucency\n  albedoRect: vec4f,       // 176\n  normalRect: vec4f,       // 192\n  ormRect: vec4f,          // 208\n  emissiveRect: vec4f,     // 224\n  uvParams: vec4f,         // 240 uvScale.xy, uvOffset.xy\n  translucency: vec4f,     // 256 translucencyColor.rgb, roughnessVariation\n  flags: vec4u,            // 272 proceduralId, texFlags, flags, seed\n  reserved0: vec4f,        // 288\n  reserved1: vec4f,        // 304\n};\n\nstruct Light {             // 64 bytes\n  position: vec3f,         // 0\n  lightType: u32,          // 12: 0 directional, 1 point, 2 spot\n  direction: vec3f,        // 16 光行進方向\n  range: f32,              // 28 0=無限\n  color: vec4f,            // 32 rgb 已乘強度\n  params: vec4f,           // 48 cosOuter, cosInner, sourceRadius, enabled\n};\n\nstruct EmissiveTri {       // 64 bytes\n  p0: vec4f,               // xyz, area\n  p1: vec4f,               // xyz, cdf\n  p2: vec4f,               // xyz, pad\n  emission: vec4f,         // rgb, pad\n};\n\nstruct CameraUBO {         // 128 bytes\n  camPos: vec3f,           // 0\n  tanHalfFovY: f32,        // 12\n  camRight: vec3f,         // 16\n  aspect: f32,             // 28\n  camUp: vec3f,            // 32\n  near: f32,               // 44\n  camForward: vec3f,       // 48\n  far: f32,                // 60\n  lens: vec4f,             // 64 apertureRadius, focusDistance, time, pad\n  resolution: vec4f,       // 80 internalW, internalH, 1/W, 1/H\n  reserved0: vec4f,        // 96\n  reserved1: vec4f,        // 112\n};\n\nstruct FrameParams {       // 256 bytes\n  info: vec4u,             // 0   sampleIndex, maxBounces, lightCount, emissiveCount\n  flags: vec4u,            // 16  flags, seed, rrStartBounce, pad\n  clamp: vec4f,            // 32  clampIndirect, clampRadiance, rrFactor, pad\n  skySun: vec4f,           // 48  dirToSun.xyz, sunAngularRadiusDeg\n  skyParams: vec4f,        // 64  rayleigh, mie, mieG, intensity\n  skyGround: vec4f,        // 80  groundColor.rgb, horizonBlend\n  wind: vec4f,             // 96  strength, speed, turbulence, pad\n  water: vec4f,            // 112 rippleScale, rippleStrength, time, pad\n  viewport: vec4f,         // 128 internalW, internalH, canvasW, canvasH\n  emissive: vec4f,         // 144 totalArea, selectionProb, pad, pad\n  misc: vec4f,             // 160 fogDensity, fogHeightMin, fogHeightMax, fogAnisotropy\n  fogAlbedo: vec4f,        // 176 fogAlbedoColor.rgb, pad\n  reserved0: vec4f,        // 192\n  reserved1: vec4f,        // 208\n  reserved2: vec4f,        // 224\n  reserved3: vec4f,        // 240\n};\n\nstruct ShadowUBO {         // 64 bytes\n  right: vec3f,            // 0\n  halfExtent: f32,         // 12\n  up: vec3f,               // 16\n  pad0: f32,               // 28\n  dir: vec3f,              // 32 光行進方向\n  near: f32,               // 44\n  origin: vec3f,           // 48\n  far: f32,                // 60\n};\n\nstruct DenoiseParams {     // 64 bytes\n  info: vec4u,             // 0  iteration, iterationCount, stepSize, pad\n  res: vec4f,              // 16 width, height, 1/width, 1/height\n  sigmas: vec4f,           // 32 sigmaNormal, sigmaDepth, sigmaAlbedo, pad\n  mix: vec4f,              // 48 finalMix, pad, pad, pad\n};\n\nstruct BlitParams {        // 64 bytes\n  resolution: vec4f,       // 0  srcW, srcH, dstW, dstH\n  output: vec4f,           // 16 exposure, tonemapMode, bloomStrength (0 = off), pad\n  reserved0: vec4f,        // 32\n  reserved1: vec4f,        // 48\n};\n\nstruct BloomParams {       // 64 bytes\n  res: vec4f,              // 0  srcW, srcH, dstW, dstH\n  params: vec4f,           // 16 mode (0 extract, 1 H blur, 2 V blur), threshold, spread, pad\n  reserved0: vec4f,        // 32\n  reserved1: vec4f,        // 48\n};\n\nstruct SpotShadowUBO {     // 256 bytes（4×mat4x4f，依 shadowLayer 0..3 索引；不可用 array<mat4x4f,4>）\n  m0: mat4x4f,\n  m1: mat4x4f,\n  m2: mat4x4f,\n  m3: mat4x4f,\n};\n\nstruct SpotLayerUBO {      // 16 bytes\n  layer: vec4u,            // x = 當前 spot 陰影 pass 層索引\n};\n\nstruct SSAOParams {        // 64 bytes\n  res: vec4f,              // 0  width, height, 1/width, 1/height\n  params: vec4f,           // 16 radius, bias, power, intensity\n  reserved0: vec4f,        // 32\n  reserved1: vec4f,        // 48\n};\n\n// ---------------- 執行期結構 ----------------\n\nstruct Rng {\n  state: u32,\n};\n\nstruct HitInfo {\n  t: f32,\n  triId: u32,\n  instanceId: u32,\n  u: f32,\n  v: f32,\n  hit: bool,\n};\n\nstruct ProcSample {\n  albedoMul: vec3f,\n  height: f32,\n  roughnessAdd: f32,\n  ao: f32,\n};\n\nstruct LensSample {\n  origin: vec3f,\n  dir: vec3f,\n};\n\nstruct Surface {\n  pos: vec3f,\n  geomN: vec3f,\n  guideN: vec3f, // 降噪導引法線（含 normal map，不含 microBump／水面波紋）\n  N: vec3f,\n  T: vec3f,\n  B: vec3f,\n  V: vec3f,\n  albedo: vec3f,\n  metallic: f32,\n  roughness: f32,\n  ior: f32,\n  anisotropy: f32,\n  clearcoat: f32,\n  clearcoatRoughness: f32,\n  sheen: f32,\n  sheenRoughness: f32,\n  sheenColor: vec3f,\n  transmission: f32,\n  thickness: f32,\n  dispersion: f32,\n  attenuationColor: vec3f,\n  attenuationDistance: f32,\n  subsurface: f32,\n  subsurfaceColor: vec3f,\n  translucency: f32,\n  translucencyColor: vec3f,\n  emissive: vec3f,\n  ao: f32,\n  materialId: u32,\n  seed: u32,\n  opacity: f32,\n  waterSurface: f32,\n};\n\n// ---------------- 基本工具 ----------------\n\nfn sqr(x: f32) -> f32 { return x * x; }\n\nfn pow5(x: f32) -> f32 {\n  let x2 = x * x;\n  return x2 * x2 * x;\n}\n\nfn luminance(c: vec3f) -> f32 {\n  return dot(c, vec3f(0.2126, 0.7152, 0.0722));\n}\n\nfn safeNormalize(v: vec3f, fallback: vec3f) -> vec3f {\n  let l2 = dot(v, v);\n  if (l2 > 1e-20) {\n    return v * inverseSqrt(l2);\n  }\n  return fallback;\n}\n\nfn srgbToLinear(c: vec3f) -> vec3f {\n  let lo = c / 12.92;\n  let hi = pow((c + vec3f(0.055)) / 1.055, vec3f(2.4));\n  return select(hi, lo, c <= vec3f(0.04045));\n}\n\nfn linearToSrgb(cIn: vec3f) -> vec3f {\n  let c = clamp(cIn, vec3f(0.0), vec3f(1.0));\n  let lo = c * 12.92;\n  let hi = 1.055 * pow(c, vec3f(1.0 / 2.4)) - vec3f(0.055);\n  return select(hi, lo, c <= vec3f(0.0031308));\n}\n\nfn sanitizeColor(c: vec3f) -> vec3f {\n  if (c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0 && c.r <= 1e20 && c.g <= 1e20 && c.b <= 1e20) {\n    return c;\n  }\n  return vec3f(0.0);\n}\n\nfn sanitizeScalar(x: f32, fallback: f32) -> f32 {\n  if (x >= -1e20 && x <= 1e20) { return x; }\n  return fallback;\n}\n\nfn maxComponent3(v: vec3f) -> f32 {\n  return max(v.x, max(v.y, v.z));\n}\n\n// ---------------- PRNG（PCG） ----------------\n\nfn pcgHash(input: u32) -> u32 {\n  let state = input * 747796405u + 2891336453u;\n  let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;\n  return (word >> 22u) ^ word;\n}\n\nfn rngInit(seed: u32) -> Rng {\n  var r = Rng(0u);\n  r.state = pcgHash(seed ^ 0x9e3779b9u);\n  return r;\n}\n\nfn rngNextU32(r: ptr<function, Rng>) -> u32 {\n  let s = (*r).state;\n  (*r).state = s * 747796405u + 2891336453u;\n  let word = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;\n  return (word >> 22u) ^ word;\n}\n\nfn rngFloat(r: ptr<function, Rng>) -> f32 {\n  return f32(rngNextU32(r) >> 8u) * (1.0 / 16777216.0);\n}\n\n// ---------------- 取樣工具 ----------------\n\n// 回傳 mat3x3f 的行向量為 (tangent, bitangent, normal)，乘上區域向量即得世界向量\nfn buildONB(n: vec3f) -> mat3x3f {\n  let s = select(-1.0, 1.0, n.z >= 0.0);\n  let a = -1.0 / (s + n.z);\n  let b = n.x * n.y * a;\n  let t = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);\n  let bt = vec3f(b, s + n.y * n.y * a, -n.y);\n  return mat3x3f(t, bt, n);\n}\n\nfn sampleCosineHemisphere(u1: f32, u2: f32) -> vec3f {\n  let r = sqrt(clamp(u1, 0.0, 1.0));\n  let phi = TWO_PI * u2;\n  let x = r * cos(phi);\n  let y = r * sin(phi);\n  let z = sqrt(max(0.0, 1.0 - u1));\n  return vec3f(x, y, z);\n}\n\nfn sampleUniformSphere(u1: f32, u2: f32) -> vec3f {\n  let z = 1.0 - 2.0 * u1;\n  let r = sqrt(max(0.0, 1.0 - z * z));\n  let phi = TWO_PI * u2;\n  return vec3f(r * cos(phi), r * sin(phi), z);\n}\n\nfn sampleUniformCone(u1: f32, u2: f32, cosMax: f32) -> vec3f {\n  let cosTheta = mix(1.0, cosMax, u1);\n  let sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));\n  let phi = TWO_PI * u2;\n  return vec3f(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);\n}\n\n// Shirley 同心圓盤取樣，回傳單位圓內 (x,y)\nfn sampleDisk(u1: f32, u2: f32) -> vec2f {\n  let a = 2.0 * u1 - 1.0;\n  let b = 2.0 * u2 - 1.0;\n  if (a == 0.0 && b == 0.0) {\n    return vec2f(0.0, 0.0);\n  }\n  var r: f32;\n  var theta: f32;\n  if (abs(a) > abs(b)) {\n    r = a;\n    theta = 0.7853981633974483 * (b / a);\n  } else {\n    r = b;\n    theta = 1.5707963267948966 - 0.7853981633974483 * (a / b);\n  }\n  return vec2f(r * cos(theta), r * sin(theta));\n}\n\nfn powerHeuristic(nf: f32, fg: f32) -> f32 {\n  let a = nf * nf;\n  let b = fg * fg;\n  return a / max(a + b, 1e-20);\n}\n\n// ---------------- Atlas 手動採樣（無 sampler、無跨 tile 滲色） ----------------\n\nfn atlasSample(tex: texture_2d<f32>, rect: vec4f, uvIn: vec2f, tile: bool) -> vec4f {\n  let dims = vec2f(textureDimensions(tex));\n  let lo = rect.xy * dims;\n  let hi = rect.zw * dims;\n  let size = max(hi - lo, vec2f(1.0));\n  var uvf = uvIn;\n  if (tile) {\n    uvf = fract(uvf);\n  } else {\n    uvf = clamp(uvf, vec2f(0.0), vec2f(1.0));\n  }\n  let x = uvf * size - vec2f(0.5);\n  let fl = floor(x);\n  let f = x - fl;\n  let i0 = vec2i(fl);\n  let maxI = vec2i(size) - vec2i(1, 1);\n  let base = vec2i(lo);\n  let i00 = clamp(i0, vec2i(0, 0), maxI);\n  let i10 = clamp(i0 + vec2i(1, 0), vec2i(0, 0), maxI);\n  let i01 = clamp(i0 + vec2i(0, 1), vec2i(0, 0), maxI);\n  let i11 = clamp(i0 + vec2i(1, 1), vec2i(0, 0), maxI);\n  let c00 = textureLoad(tex, base + i00, 0);\n  let c10 = textureLoad(tex, base + i10, 0);\n  let c01 = textureLoad(tex, base + i01, 0);\n  let c11 = textureLoad(tex, base + i11, 0);\n  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);\n}\n\n// ---------------- 色調映射 ----------------\n\nfn agxSigmoid(x: vec3f) -> vec3f {\n  let x2 = x * x;\n  let x4 = x2 * x2;\n  return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;\n}\n\nfn agxTonemap(colorIn: vec3f) -> vec3f {\n  let inset = mat3x3f(\n    vec3f(0.856627153315983, 0.137318972929847, 0.11189821299995),\n    vec3f(0.0951212405381588, 0.761241990602591, 0.0767994186031903),\n    vec3f(0.0482516061458583, 0.101439036467562, 0.811302368396859)\n  );\n  let outset = mat3x3f(\n    vec3f(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),\n    vec3f(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),\n    vec3f(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405)\n  );\n  let minEv: f32 = -12.47393;\n  let maxEv: f32 = 4.026069;\n  var c = max(colorIn, vec3f(0.0));\n  c = inset * c;\n  c = clamp(log2(max(c, vec3f(1e-10))), vec3f(minEv), vec3f(maxEv));\n  c = (c - vec3f(minEv)) / (maxEv - minEv);\n  c = agxSigmoid(c);\n  c = outset * c;\n  c = pow(max(c, vec3f(0.0)), vec3f(2.2));\n  return c;\n}\n\nfn neutralTonemap(colorIn: vec3f) -> vec3f {\n  var color = max(colorIn, vec3f(0.0));\n  let startCompression: f32 = 0.8 - 0.04;\n  let desaturation: f32 = 0.15;\n  let x = min(color.r, min(color.g, color.b));\n  let offset = select(0.04, x - 6.25 * x * x, x < 0.08);\n  color = color - vec3f(offset);\n  let peak = max(color.r, max(color.g, color.b));\n  if (peak < startCompression) {\n    return color;\n  }\n  let d = 1.0 - startCompression;\n  let newPeak = 1.0 - d * d / (peak + d - startCompression);\n  color = color * (newPeak / peak);\n  let g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);\n  return mix(color, vec3f(newPeak), vec3f(g));\n}\n\nfn applyTonemap(color: vec3f, mode: u32) -> vec3f {\n  if (mode == 1u) {\n    return neutralTonemap(color);\n  }\n  return agxTonemap(color);\n}\n",
+  "common.wgsl": "// PrismRT common.wgsl — 共用結構（與 AGENTS.md §4 對應）、PRNG、採樣、Atlas、色調映射、天空、相機射線\n// 注意：所有 GPU 結構欄位顺序、型別、對齊必須與 AGENTS.md §4 及 gpu_buffer.js 完全一致。\n\nconst PI: f32 = 3.141592653589793;\nconst INV_PI: f32 = 0.3183098861837907;\nconst TWO_PI: f32 = 6.283185307179586;\nconst EPS: f32 = 1e-6;\nconst SKY_SCALE: f32 = 40.0;\n\n// ---------------- GPU 結構（storage / uniform） ----------------\n\nstruct Vertex {            // 64 bytes\n  pos: vec4f,              // xyz, w=1\n  normal: vec4f,           // xyz, w=curvature\n  tangent: vec4f,          // xyz, w=handedness\n  uv: vec4f,               // u, v, 0, 0\n};\n\nstruct BVHNode {           // 32 bytes\n  bmin: vec3f,             // offset 0\n  leftFirst: u32,          // offset 12\n  bmax: vec3f,             // offset 16\n  count: u32,              // offset 28\n};\n\nstruct Instance {          // 128 bytes\n  l2w0: vec4f,             // offset 0\n  l2w1: vec4f,             // offset 16\n  l2w2: vec4f,             // offset 32\n  w2l0: vec4f,             // offset 48\n  w2l1: vec4f,             // offset 64\n  w2l2: vec4f,             // offset 80\n  instMeta: vec4u,             // offset 96: materialId, blasRootNode, flags, seed\n  spare: vec4f,            // offset 112\n};\n\nstruct Material {          // 320 bytes\n  baseColor: vec4f,        // 0   rgb, opacity\n  emissive: vec4f,         // 16  rgb, strength\n  attenuationColor: vec4f, // 32  rgb, attenuationDistance\n  sheenColor: vec4f,       // 48  rgb, sheenRoughness\n  subsurfaceColor: vec4f,  // 64  rgb, subsurface\n  pbr: vec4f,              // 80  metallic, roughness, ior, normalScale\n  coat: vec4f,             // 96  clearcoat, clearcoatRoughness, sheen, transmission\n  aniso: vec4f,            // 112 anisotropy, anisotropyRotation, thickness, dispersion\n  micro: vec4f,            // 128 microBump, proceduralScale, proceduralDetail, proceduralStrength\n  weathering: vec4f,       // 144 cavity, edgeWear, edgeWearWidth, bottomWet\n  weather2: vec4f,         // 160 wetHeight, scratches, dirt, translucency\n  albedoRect: vec4f,       // 176\n  normalRect: vec4f,       // 192\n  ormRect: vec4f,          // 208\n  emissiveRect: vec4f,     // 224\n  uvParams: vec4f,         // 240 uvScale.xy, uvOffset.xy\n  translucency: vec4f,     // 256 translucencyColor.rgb, roughnessVariation\n  flags: vec4u,            // 272 proceduralId, texFlags, flags, seed\n  reserved0: vec4f,        // 288\n  reserved1: vec4f,        // 304\n};\n\nstruct Light {             // 64 bytes\n  position: vec3f,         // 0\n  lightType: u32,          // 12: 0 directional, 1 point, 2 spot\n  direction: vec3f,        // 16 光行進方向\n  range: f32,              // 28 0=無限\n  color: vec4f,            // 32 rgb 已乘強度\n  params: vec4f,           // 48 cosOuter, cosInner, sourceRadius, enabled\n};\n\nstruct EmissiveTri {       // 64 bytes\n  p0: vec4f,               // xyz, area\n  p1: vec4f,               // xyz, cdf\n  p2: vec4f,               // xyz, pad\n  emission: vec4f,         // rgb, pad\n};\n\nstruct CameraUBO {         // 128 bytes\n  camPos: vec3f,           // 0\n  tanHalfFovY: f32,        // 12\n  camRight: vec3f,         // 16\n  aspect: f32,             // 28\n  camUp: vec3f,            // 32\n  near: f32,               // 44\n  camForward: vec3f,       // 48\n  far: f32,                // 60\n  lens: vec4f,             // 64 apertureRadius, focusDistance, time, pad\n  resolution: vec4f,       // 80 internalW, internalH, 1/W, 1/H\n  reserved0: vec4f,        // 96\n  reserved1: vec4f,        // 112\n};\n\nstruct FrameParams {       // 256 bytes\n  info: vec4u,             // 0   sampleIndex, maxBounces, lightCount, emissiveCount\n  flags: vec4u,            // 16  flags, seed, rrStartBounce, pad\n  clamp: vec4f,            // 32  clampIndirect, clampRadiance, rrFactor, pad\n  skySun: vec4f,           // 48  dirToSun.xyz, sunAngularRadiusDeg\n  skyParams: vec4f,        // 64  rayleigh, mie, mieG, intensity\n  skyGround: vec4f,        // 80  groundColor.rgb, horizonBlend\n  wind: vec4f,             // 96  strength, speed, turbulence, pad\n  water: vec4f,            // 112 rippleScale, rippleStrength, time, pad\n  viewport: vec4f,         // 128 internalW, internalH, canvasW, canvasH\n  emissive: vec4f,         // 144 totalArea, selectionProb, pad, pad\n  misc: vec4f,             // 160 fogDensity, fogHeightMin, fogHeightMax, fogAnisotropy\n  fogAlbedo: vec4f,        // 176 fogAlbedoColor.rgb, pad\n  skyClouds: vec4f,        // 192 coverage, density, scale, speed\n  skyStars: vec4f,         // 208 intensity, density, twinkle, pad\n  reserved2: vec4f,        // 224\n  reserved3: vec4f,        // 240\n};\n\nstruct ShadowUBO {         // 64 bytes\n  right: vec3f,            // 0\n  halfExtent: f32,         // 12\n  up: vec3f,               // 16\n  pad0: f32,               // 28\n  dir: vec3f,              // 32 光行進方向\n  near: f32,               // 44\n  origin: vec3f,           // 48\n  far: f32,                // 60\n};\n\nstruct DenoiseParams {     // 64 bytes\n  info: vec4u,             // 0  iteration, iterationCount, stepSize, pad\n  res: vec4f,              // 16 width, height, 1/width, 1/height\n  sigmas: vec4f,           // 32 sigmaNormal, sigmaDepth, sigmaAlbedo, pad\n  mix: vec4f,              // 48 finalMix, pad, pad, pad\n};\n\nstruct BlitParams {        // 64 bytes\n  resolution: vec4f,       // 0  srcW, srcH, dstW, dstH\n  output: vec4f,           // 16 exposure, tonemapMode, bloomStrength (0 = off), pad\n  reserved0: vec4f,        // 32 flareStrength, flareW, flareH, pad\n  reserved1: vec4f,        // 48\n};\n\nstruct BloomParams {       // 64 bytes\n  res: vec4f,              // 0  srcW, srcH, dstW, dstH\n  params: vec4f,           // 16 mode (0 extract, 1 H blur, 2 V blur), threshold, spread, pad\n  reserved0: vec4f,        // 32\n  reserved1: vec4f,        // 48\n};\n\nstruct FlareParams {       // 64 bytes\n  res: vec4f,              // 0  srcW, srcH, dstW, dstH（目標為半解析度）\n  params: vec4f,           // 16 threshold, length, sharpness, halo\n  dir: vec4f,              // 32 rotation(rad), arms, pad, pad\n  color: vec4f,            // 48 tint.rgb, pad\n};\n\nstruct SpotShadowUBO {     // 256 bytes（4×mat4x4f，依 shadowLayer 0..3 索引；不可用 array<mat4x4f,4>）\n  m0: mat4x4f,\n  m1: mat4x4f,\n  m2: mat4x4f,\n  m3: mat4x4f,\n};\n\nstruct SpotLayerUBO {      // 16 bytes\n  layer: vec4u,            // x = 當前 spot 陰影 pass 層索引\n};\n\nstruct SSAOParams {        // 64 bytes\n  res: vec4f,              // 0  width, height, 1/width, 1/height\n  params: vec4f,           // 16 radius, bias, power, intensity\n  reserved0: vec4f,        // 32\n  reserved1: vec4f,        // 48\n};\n\n// ---------------- 執行期結構 ----------------\n\nstruct Rng {\n  state: u32,\n};\n\nstruct HitInfo {\n  t: f32,\n  triId: u32,\n  instanceId: u32,\n  u: f32,\n  v: f32,\n  hit: bool,\n};\n\nstruct ProcSample {\n  albedoMul: vec3f,\n  height: f32,\n  roughnessAdd: f32,\n  ao: f32,\n};\n\nstruct LensSample {\n  origin: vec3f,\n  dir: vec3f,\n};\n\nstruct Surface {\n  pos: vec3f,\n  geomN: vec3f,\n  guideN: vec3f, // 降噪導引法線（含 normal map，不含 microBump／水面波紋）\n  N: vec3f,\n  T: vec3f,\n  B: vec3f,\n  V: vec3f,\n  albedo: vec3f,\n  metallic: f32,\n  roughness: f32,\n  ior: f32,\n  anisotropy: f32,\n  clearcoat: f32,\n  clearcoatRoughness: f32,\n  sheen: f32,\n  sheenRoughness: f32,\n  sheenColor: vec3f,\n  transmission: f32,\n  thickness: f32,\n  dispersion: f32,\n  attenuationColor: vec3f,\n  attenuationDistance: f32,\n  subsurface: f32,\n  subsurfaceColor: vec3f,\n  translucency: f32,\n  translucencyColor: vec3f,\n  emissive: vec3f,\n  ao: f32,\n  materialId: u32,\n  seed: u32,\n  opacity: f32,\n  waterSurface: f32,\n};\n\n// ---------------- 基本工具 ----------------\n\nfn sqr(x: f32) -> f32 { return x * x; }\n\nfn pow5(x: f32) -> f32 {\n  let x2 = x * x;\n  return x2 * x2 * x;\n}\n\nfn luminance(c: vec3f) -> f32 {\n  return dot(c, vec3f(0.2126, 0.7152, 0.0722));\n}\n\nfn safeNormalize(v: vec3f, fallback: vec3f) -> vec3f {\n  let l2 = dot(v, v);\n  if (l2 > 1e-20) {\n    return v * inverseSqrt(l2);\n  }\n  return fallback;\n}\n\nfn srgbToLinear(c: vec3f) -> vec3f {\n  let lo = c / 12.92;\n  let hi = pow((c + vec3f(0.055)) / 1.055, vec3f(2.4));\n  return select(hi, lo, c <= vec3f(0.04045));\n}\n\nfn linearToSrgb(cIn: vec3f) -> vec3f {\n  let c = clamp(cIn, vec3f(0.0), vec3f(1.0));\n  let lo = c * 12.92;\n  let hi = 1.055 * pow(c, vec3f(1.0 / 2.4)) - vec3f(0.055);\n  return select(hi, lo, c <= vec3f(0.0031308));\n}\n\nfn sanitizeColor(c: vec3f) -> vec3f {\n  if (c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0 && c.r <= 1e20 && c.g <= 1e20 && c.b <= 1e20) {\n    return c;\n  }\n  return vec3f(0.0);\n}\n\nfn sanitizeScalar(x: f32, fallback: f32) -> f32 {\n  if (x >= -1e20 && x <= 1e20) { return x; }\n  return fallback;\n}\n\nfn maxComponent3(v: vec3f) -> f32 {\n  return max(v.x, max(v.y, v.z));\n}\n\n// ---------------- PRNG（PCG） ----------------\n\nfn pcgHash(input: u32) -> u32 {\n  let state = input * 747796405u + 2891336453u;\n  let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;\n  return (word >> 22u) ^ word;\n}\n\nfn rngInit(seed: u32) -> Rng {\n  var r = Rng(0u);\n  r.state = pcgHash(seed ^ 0x9e3779b9u);\n  return r;\n}\n\nfn rngNextU32(r: ptr<function, Rng>) -> u32 {\n  let s = (*r).state;\n  (*r).state = s * 747796405u + 2891336453u;\n  let word = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;\n  return (word >> 22u) ^ word;\n}\n\nfn rngFloat(r: ptr<function, Rng>) -> f32 {\n  return f32(rngNextU32(r) >> 8u) * (1.0 / 16777216.0);\n}\n\n// ---------------- 取樣工具 ----------------\n\n// 回傳 mat3x3f 的行向量為 (tangent, bitangent, normal)，乘上區域向量即得世界向量\nfn buildONB(n: vec3f) -> mat3x3f {\n  let s = select(-1.0, 1.0, n.z >= 0.0);\n  let a = -1.0 / (s + n.z);\n  let b = n.x * n.y * a;\n  let t = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);\n  let bt = vec3f(b, s + n.y * n.y * a, -n.y);\n  return mat3x3f(t, bt, n);\n}\n\nfn sampleCosineHemisphere(u1: f32, u2: f32) -> vec3f {\n  let r = sqrt(clamp(u1, 0.0, 1.0));\n  let phi = TWO_PI * u2;\n  let x = r * cos(phi);\n  let y = r * sin(phi);\n  let z = sqrt(max(0.0, 1.0 - u1));\n  return vec3f(x, y, z);\n}\n\nfn sampleUniformSphere(u1: f32, u2: f32) -> vec3f {\n  let z = 1.0 - 2.0 * u1;\n  let r = sqrt(max(0.0, 1.0 - z * z));\n  let phi = TWO_PI * u2;\n  return vec3f(r * cos(phi), r * sin(phi), z);\n}\n\nfn sampleUniformCone(u1: f32, u2: f32, cosMax: f32) -> vec3f {\n  let cosTheta = mix(1.0, cosMax, u1);\n  let sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));\n  let phi = TWO_PI * u2;\n  return vec3f(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);\n}\n\n// Shirley 同心圓盤取樣，回傳單位圓內 (x,y)\nfn sampleDisk(u1: f32, u2: f32) -> vec2f {\n  let a = 2.0 * u1 - 1.0;\n  let b = 2.0 * u2 - 1.0;\n  if (a == 0.0 && b == 0.0) {\n    return vec2f(0.0, 0.0);\n  }\n  var r: f32;\n  var theta: f32;\n  if (abs(a) > abs(b)) {\n    r = a;\n    theta = 0.7853981633974483 * (b / a);\n  } else {\n    r = b;\n    theta = 1.5707963267948966 - 0.7853981633974483 * (a / b);\n  }\n  return vec2f(r * cos(theta), r * sin(theta));\n}\n\nfn powerHeuristic(nf: f32, fg: f32) -> f32 {\n  let a = nf * nf;\n  let b = fg * fg;\n  return a / max(a + b, 1e-20);\n}\n\n// ---------------- Atlas 手動採樣（無 sampler、無跨 tile 滲色） ----------------\n\nfn atlasSample(tex: texture_2d<f32>, rect: vec4f, uvIn: vec2f, tile: bool) -> vec4f {\n  let dims = vec2f(textureDimensions(tex));\n  let lo = rect.xy * dims;\n  let hi = rect.zw * dims;\n  let size = max(hi - lo, vec2f(1.0));\n  var uvf = uvIn;\n  if (tile) {\n    uvf = fract(uvf);\n  } else {\n    uvf = clamp(uvf, vec2f(0.0), vec2f(1.0));\n  }\n  let x = uvf * size - vec2f(0.5);\n  let fl = floor(x);\n  let f = x - fl;\n  let i0 = vec2i(fl);\n  let maxI = vec2i(size) - vec2i(1, 1);\n  let base = vec2i(lo);\n  let i00 = clamp(i0, vec2i(0, 0), maxI);\n  let i10 = clamp(i0 + vec2i(1, 0), vec2i(0, 0), maxI);\n  let i01 = clamp(i0 + vec2i(0, 1), vec2i(0, 0), maxI);\n  let i11 = clamp(i0 + vec2i(1, 1), vec2i(0, 0), maxI);\n  let c00 = textureLoad(tex, base + i00, 0);\n  let c10 = textureLoad(tex, base + i10, 0);\n  let c01 = textureLoad(tex, base + i01, 0);\n  let c11 = textureLoad(tex, base + i11, 0);\n  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);\n}\n\n// ---------------- 色調映射 ----------------\n\nfn agxSigmoid(x: vec3f) -> vec3f {\n  let x2 = x * x;\n  let x4 = x2 * x2;\n  return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;\n}\n\nfn agxTonemap(colorIn: vec3f) -> vec3f {\n  let inset = mat3x3f(\n    vec3f(0.856627153315983, 0.137318972929847, 0.11189821299995),\n    vec3f(0.0951212405381588, 0.761241990602591, 0.0767994186031903),\n    vec3f(0.0482516061458583, 0.101439036467562, 0.811302368396859)\n  );\n  let outset = mat3x3f(\n    vec3f(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),\n    vec3f(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),\n    vec3f(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405)\n  );\n  let minEv: f32 = -12.47393;\n  let maxEv: f32 = 4.026069;\n  var c = max(colorIn, vec3f(0.0));\n  c = inset * c;\n  c = clamp(log2(max(c, vec3f(1e-10))), vec3f(minEv), vec3f(maxEv));\n  c = (c - vec3f(minEv)) / (maxEv - minEv);\n  c = agxSigmoid(c);\n  c = outset * c;\n  c = pow(max(c, vec3f(0.0)), vec3f(2.2));\n  return c;\n}\n\nfn neutralTonemap(colorIn: vec3f) -> vec3f {\n  var color = max(colorIn, vec3f(0.0));\n  let startCompression: f32 = 0.8 - 0.04;\n  let desaturation: f32 = 0.15;\n  let x = min(color.r, min(color.g, color.b));\n  let offset = select(0.04, x - 6.25 * x * x, x < 0.08);\n  color = color - vec3f(offset);\n  let peak = max(color.r, max(color.g, color.b));\n  if (peak < startCompression) {\n    return color;\n  }\n  let d = 1.0 - startCompression;\n  let newPeak = 1.0 - d * d / (peak + d - startCompression);\n  color = color * (newPeak / peak);\n  let g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);\n  return mix(color, vec3f(newPeak), vec3f(g));\n}\n\nfn applyTonemap(color: vec3f, mode: u32) -> vec3f {\n  if (mode == 1u) {\n    return neutralTonemap(color);\n  }\n  return agxTonemap(color);\n}\n",
   "denoise_atrous.wgsl": "// PrismRT denoise_atrous.wgsl — 多 Pass Edge-Stopping À-Trous 小波降噪（Albedo 解調 + 世界法線 / 線性深度 / Albedo 邊緣導引）\n// 組裝順序：common.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> dp: DenoiseParams;\n@group(0) @binding(1) var colorIn: texture_2d<f32>;\n@group(0) @binding(2) var gbufNormalDepth: texture_2d<f32>;\n@group(0) @binding(3) var gbufAlbedo: texture_2d<f32>;\n@group(0) @binding(4) var colorOut: texture_storage_2d<rgba32float, write>;\n@group(0) @binding(5) var rawAccum: texture_2d<f32>;\n\nfn b3Weight(i: i32) -> f32 {\n  let a = abs(i);\n  if (a == 0) { return 6.0 / 16.0; }\n  if (a == 1) { return 4.0 / 16.0; }\n  if (a == 2) { return 1.0 / 16.0; }\n  return 0.0;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3u) {\n  let W = i32(dp.res.x);\n  let H = i32(dp.res.y);\n  let pix = vec2i(gid.xy);\n  if (pix.x >= W || pix.y >= H) {\n    return;\n  }\n\n  let color = textureLoad(colorIn, pix, 0).rgb;\n  let g0 = textureLoad(gbufNormalDepth, pix, 0);\n  let a0 = textureLoad(gbufAlbedo, pix, 0).rgb;\n  let n0 = safeNormalize(g0.xyz, vec3f(0.0, 0.0, 1.0));\n  let d0 = g0.w;\n\n  let lum0 = luminance(a0);\n  let modScale = max(a0, vec3f(0.03));\n  var centerDemod = color / modScale;\n  let centerDemodMax = maxComponent3(centerDemod);\n  centerDemod = clamp(centerDemod, vec3f(0.0), vec3f(1e4));\n\n  let sigmaN = max(dp.sigmas.x, 1.0);\n  let sigmaD = max(dp.sigmas.y, 1e-4);\n  let sigmaA = max(dp.sigmas.z, 1e-4);\n  let step = max(i32(dp.info.z), 1);\n\n  // 亮度邊緣權重尺度：中心 3x3 解調後亮度的局部標準差（跳過天空像素：gbuf 深度 >= 1e5）\n  let lum0demod = luminance(centerDemod);\n  var lumSum: f32 = 0.0;\n  var lumSqSum: f32 = 0.0;\n  var lumCount: f32 = 0.0;\n  for (var oy: i32 = -1; oy <= 1; oy = oy + 1) {\n    for (var ox: i32 = -1; ox <= 1; ox = ox + 1) {\n      let qv = clamp(pix + vec2i(ox, oy), vec2i(0, 0), vec2i(W - 1, H - 1));\n      let gv = textureLoad(gbufNormalDepth, qv, 0);\n      if (gv.w < 1e5) {\n        let av = textureLoad(gbufAlbedo, qv, 0).rgb;\n        let cv = textureLoad(colorIn, qv, 0).rgb;\n        let demodV = clamp(cv / max(av, vec3f(0.03)), vec3f(0.0), vec3f(1e4));\n        let lv = luminance(demodV);\n        lumSum = lumSum + lv;\n        lumSqSum = lumSqSum + lv * lv;\n        lumCount = lumCount + 1.0;\n      }\n    }\n  }\n  var stdLum: f32 = 0.0;\n  if (lumCount > 0.5) {\n    let meanLum = lumSum / lumCount;\n    let varLum = lumSqSum / lumCount - meanLum * meanLum;\n    stdLum = sqrt(max(varLum, 0.0));\n  }\n\n  var sumDemod = vec3f(0.0);\n  var sumW: f32 = 0.0;\n\n  for (var dy: i32 = -2; dy <= 2; dy = dy + 1) {\n    for (var dx: i32 = -2; dx <= 2; dx = dx + 1) {\n      let q = clamp(pix + vec2i(dx * step, dy * step), vec2i(0, 0), vec2i(W - 1, H - 1));\n      let k = b3Weight(dx) * b3Weight(dy);\n\n      let gq = textureLoad(gbufNormalDepth, q, 0);\n      let nq = safeNormalize(gq.xyz, vec3f(0.0, 0.0, 1.0));\n      let dq = gq.w;\n      let aq = textureLoad(gbufAlbedo, q, 0).rgb;\n\n      let cosN = clamp(dot(n0, nq), 0.0, 1.0);\n      let wN = pow(max(cosN, 1e-4), sigmaN);\n\n      // 相對深度差（線性深度；天空 = 1e6）\n      let depthDenom = max(d0, 0.05) * sigmaD + 1e-4;\n      let wD = exp(-abs(d0 - dq) / depthDenom);\n\n      // Albedo 邊緣導引：保留螺絲、磚縫、木紋、葉片輪廓\n      let dA = abs(aq - a0);\n      let maxDA = max(dA.r, max(dA.g, dA.b));\n      let lumDA = abs(luminance(aq) - lum0);\n      let wA = exp(-max(maxDA, lumDA * 1.5) / sigmaA);\n\n      let w = k * wN * wD * wA;\n      if (w > 1e-6) {\n        let cq = textureLoad(colorIn, q, 0).rgb;\n        let modQ = max(aq, vec3f(0.03));\n        let demodQ = clamp(cq / modQ, vec3f(0.0), vec3f(1e4));\n        // 亮度邊緣權重：以局部標準差自適應，保留陰影/光照邊緣同時平滑 Monte Carlo 雜訊\n        var wL: f32 = 1.0;\n        if (d0 < 1e5 && dq < 1e5) {\n          wL = exp(-abs(luminance(demodQ) - lum0demod) / max(1.25 * stdLum, 0.02));\n        }\n        let wFinal = w * wL;\n        if (wFinal > 1e-6) {\n          sumDemod = sumDemod + demodQ * wFinal;\n          sumW = sumW + wFinal;\n        }\n      }\n    }\n  }\n\n  var filteredDemod = centerDemod;\n  if (sumW > 1e-5) {\n    filteredDemod = sumDemod / sumW;\n  }\n  // 防止濾波把亮度異常放大（firefly 擴散防護）\n  let cap = max(centerDemodMax * 4.0, 4.0);\n  filteredDemod = min(filteredDemod, vec3f(cap));\n  filteredDemod = max(filteredDemod, vec3f(0.0));\n\n  let remod = sanitizeColor(filteredDemod * modScale);\n  let mixAmt = clamp(dp.mix.x, 0.0, 1.0);\n  var outColor = remod;\n  if (mixAmt > 0.0) {\n    let raw = textureLoad(rawAccum, pix, 0).rgb;\n    outColor = mix(remod, raw, mixAmt);\n  }\n  textureStore(colorOut, pix, vec4f(sanitizeColor(outColor), 1.0));\n}\n",
+  "flare.wgsl": "// PrismRT flare.wgsl — 螢幕空間鏡頭星芒眩光（放射狀光條＋環形光暈，半解析度）\n// 組裝順序：common.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> fp: FlareParams;\n@group(0) @binding(1) var srcTex: texture_2d<f32>;\n@group(0) @binding(2) var dstOut: texture_storage_2d<rgba16float, write>;\n\nconst FLARE_STEPS: i32 = 24;\n\n// 一律 textureLoad；越界 clamp 至來源範圍\nfn flareLoad(p: vec2i, dims: vec2i) -> vec3f {\n  let q = clamp(p, vec2i(0, 0), dims - vec2i(1, 1));\n  return max(textureLoad(srcTex, q, 0).rgb, vec3f(0.0));\n}\n\n// 取亮部方向色： excess / lum · 原色，luma 為 max(r,g,b)\nfn brightColor(c: vec3f, threshold: f32) -> vec3f {\n  let lum = max(c.r, max(c.g, c.b));\n  let excess = max(lum - threshold, 0.0);\n  return c * (excess / max(lum, 1e-4));\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3u) {\n  let srcDims = vec2i(i32(fp.res.x), i32(fp.res.y));\n  let dstDims = vec2i(i32(fp.res.z), i32(fp.res.w));\n  let pix = vec2i(i32(gid.x), i32(gid.y));\n  if (pix.x >= dstDims.x || pix.y >= dstDims.y) {\n    return;\n  }\n\n  let threshold = max(fp.params.x, 0.0);\n  let length = clamp(fp.params.y, 0.0, 0.6);\n  let sharpness = fp.params.z;\n  let halo = clamp(fp.params.w, 0.0, 1.0);\n  let rotation = fp.dir.x;\n  var arms = i32(round(fp.dir.y));\n  arms = clamp(arms, 2, 12);\n  if ((arms % 2) != 0) {\n    arms = arms + 1;\n  }\n  let tint = max(fp.color.rgb, vec3f(0.0));\n\n  // 目標 texel → 來源 texel 座標（來源解析度 / 目標半解析度）\n  let ratio = fp.res.xy / max(fp.res.zw, vec2f(1.0));\n  let c = (vec2f(pix) + vec2f(0.5)) * ratio;\n  let maxDim = max(f32(dstDims.x), f32(dstDims.y));\n  let lengthPx = length * maxDim;\n\n  var result = vec3f(0.0);\n\n  // 放射狀星芒：每條臂沿 ±方向各取 FLARE_STEPS 步\n  if (lengthPx > 1.0) {\n    let stepLen = lengthPx / f32(FLARE_STEPS);\n    for (var k: i32 = 0; k < arms; k = k + 1) {\n      let theta = rotation + (f32(k) * PI) / f32(arms);\n      let dir = vec2f(cos(theta), sin(theta));\n      for (var s: i32 = 1; s <= FLARE_STEPS; s = s + 1) {\n        let r = f32(s) * stepLen;\n        let t = r / max(lengthPx, 1.0);\n        let fade = 1.0 - t;\n        let denom = max(1.0 + sharpness * t * 8.0, 1e-3);\n        let w = fade * fade / denom;\n        if (w <= 0.0) {\n          continue;\n        }\n        let offset = dir * r * ratio;\n        let a = flareLoad(vec2i(c + offset), srcDims);\n        let b = flareLoad(vec2i(c - offset), srcDims);\n        result = result + brightColor(a, threshold) * w * tint;\n        result = result + brightColor(b, threshold) * w * tint;\n      }\n    }\n  }\n\n  // 環形光暈：中心周圍 8 方向、半徑 0.02..0.06 · maxDim 的亮部\n  if (halo > 0.0) {\n    for (var d: i32 = 0; d < 8; d = d + 1) {\n      let fd = f32(d);\n      let theta = (fd / 8.0) * TWO_PI;\n      let dir = vec2f(cos(theta), sin(theta));\n      let r = (0.02 + 0.04 * (fd / 8.0)) * maxDim;\n      let s = flareLoad(vec2i(c + dir * r * ratio), srcDims);\n      result = result + brightColor(s, threshold) * halo;\n    }\n  }\n\n  let clean = clamp(sanitizeColor(result), vec3f(0.0), vec3f(60000.0));\n  textureStore(dstOut, pix, vec4f(clean, 1.0));\n}\n",
   "hybrid.wgsl": "// PrismRT hybrid.wgsl — 即時混合光柵模式：深度陰影貼圖 + 前向 PBR（共用 bsdf/procedural）+ HDR 輸出（共用 blit 色調映射）\n// 組裝順序：common.wgsl + procedural.wgsl + bsdf.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> camera: CameraUBO;\n@group(0) @binding(1) var<uniform> params: FrameParams;\n@group(0) @binding(2) var<storage, read> materials: array<Material>;\n@group(0) @binding(3) var<storage, read> lights: array<Light>;\n@group(0) @binding(4) var atlasAlbedo: texture_2d<f32>;\n@group(0) @binding(5) var atlasNormal: texture_2d<f32>;\n@group(0) @binding(6) var atlasOrm: texture_2d<f32>;\n@group(0) @binding(7) var noiseTex: texture_3d<f32>;\n@group(0) @binding(8) var noiseSampler: sampler;\n@group(0) @binding(9) var shadowMap: texture_depth_2d;\n@group(0) @binding(10) var shadowSampler: sampler_comparison;\n@group(0) @binding(11) var<uniform> shadow: ShadowUBO;\n@group(0) @binding(12) var<uniform> spotShadow: SpotShadowUBO;\n@group(0) @binding(13) var spotShadowMap: texture_depth_2d_array;\n@group(0) @binding(14) var<uniform> spotLayer: SpotLayerUBO;\n\nstruct MainVSIn {\n  @location(0) pos: vec3f,\n  @location(1) nrmCurv: vec4f,\n  @location(2) tan: vec4f,\n  @location(3) uv: vec2f,\n  @location(4) m0: vec4f,\n  @location(5) m1: vec4f,\n  @location(6) m2: vec4f,\n  @location(7) w0: vec4f,\n  @location(8) w1: vec4f,\n  @location(9) w2: vec4f,\n  @location(10) instMeta: vec4u,\n};\n\nstruct MainVSOut {\n  @builtin(position) clip: vec4f,\n  @location(0) worldPos: vec3f,\n  @location(1) worldNormal: vec3f,\n  @location(2) worldTangent: vec4f,\n  @location(3) uv: vec2f,\n  @location(4) curvature: f32,\n  @location(5) @interpolate(flat) matId: u32,\n  @location(6) @interpolate(flat) seed: u32,\n  @location(7) @interpolate(flat) instFlags: u32,\n  @location(8) @interpolate(flat) detSign: f32,\n};\n\nstruct ShadowVSIn {\n  @location(0) pos: vec3f,\n  @location(4) m0: vec4f,\n  @location(5) m1: vec4f,\n  @location(6) m2: vec4f,\n  @location(10) instMeta: vec4u,\n};\n\nfn worldFromInstance(m0: vec4f, m1: vec4f, m2: vec4f, p: vec3f) -> vec3f {\n  return vec3f(\n    dot(m0.xyz, p) + m0.w,\n    dot(m1.xyz, p) + m1.w,\n    dot(m2.xyz, p) + m2.w\n  );\n}\n\n// 與 bvh.wgsl windOffset 相同公式（世界空間葉片搖曳；hybrid 於頂點階段免費位移）\nfn windSway(seed: u32, time: f32) -> vec3f {\n  let strength = params.wind.x;\n  if (strength <= 0.0) {\n    return vec3f(0.0);\n  }\n  let speed = max(params.wind.y, 0.01);\n  let turb = params.wind.z;\n  let phi = f32(pcgHash(seed * 7919u + 13u) >> 8u) * (1.0 / 16777216.0) * TWO_PI;\n  let amp = strength * (0.6 + 0.4 * sin(phi * 5.1 + time * turb));\n  let a = sin(time * speed + phi) * amp;\n  let b = 0.35 * sin(time * speed * 1.7 + phi * 1.3) * amp;\n  let c = cos(time * speed * 0.8 + phi * 0.7) * amp;\n  return vec3f(a, b, c);\n}\n\n@vertex\nfn vsShadow(in: ShadowVSIn) -> @builtin(position) vec4f {\n  var wp = worldFromInstance(in.m0, in.m1, in.m2, in.pos);\n  if ((in.instMeta.z & 1u) != 0u) {\n    wp = wp + windSway(in.instMeta.w, camera.lens.z);\n  }\n  let rel = wp - shadow.origin.xyz;\n  let cx = dot(rel, shadow.right.xyz) / max(shadow.halfExtent, 1e-4);\n  let cy = dot(rel, shadow.up.xyz) / max(shadow.halfExtent, 1e-4);\n  let d = dot(rel, shadow.dir.xyz);\n  let cz = (d - shadow.near) / max(shadow.far - shadow.near, 1e-4);\n  return vec4f(cx, cy, cz, 1.0);\n}\n\n// 依層索引（0..3）取出對應 spot 光源的 view-projection 矩陣\nfn spotShadowMatrix(layer: u32) -> mat4x4f {\n  var m = spotShadow.m0;\n  switch (layer) {\n    case 0u: { m = spotShadow.m0; }\n    case 1u: { m = spotShadow.m1; }\n    case 2u: { m = spotShadow.m2; }\n    case 3u: { m = spotShadow.m3; }\n    default: { m = spotShadow.m0; }\n  }\n  return m;\n}\n\n@vertex\nfn vsSpotShadow(in: ShadowVSIn) -> @builtin(position) vec4f {\n  var wp = worldFromInstance(in.m0, in.m1, in.m2, in.pos);\n  if ((in.instMeta.z & 1u) != 0u) {\n    wp = wp + windSway(in.instMeta.w, camera.lens.z);\n  }\n  let m = spotShadowMatrix(spotLayer.layer.x);\n  return m * vec4f(wp, 1.0);\n}\n\n// SSAO 深度預處理：與 vsMain 相同的頂點位移與相機投影\n@vertex\nfn vsDepth(in: ShadowVSIn) -> @builtin(position) vec4f {\n  var wp = worldFromInstance(in.m0, in.m1, in.m2, in.pos);\n  if ((in.instMeta.z & 1u) != 0u) {\n    wp = wp + windSway(in.instMeta.w, camera.lens.z);\n  }\n  let rel = wp - camera.camPos.xyz;\n  let xv = dot(rel, camera.camRight.xyz);\n  let yv = dot(rel, camera.camUp.xyz);\n  let zv = dot(rel, camera.camForward.xyz);\n  let tanY = camera.tanHalfFovY;\n  let aspect = camera.aspect;\n  let n = camera.near;\n  let f = camera.far;\n  let cx = xv / (aspect * tanY);\n  let cy = yv / tanY;\n  let cz = zv * (f / (f - n)) - (f * n) / (f - n);\n  return vec4f(cx, cy, cz, zv);\n}\n\n@vertex\nfn vsMain(in: MainVSIn) -> MainVSOut {\n  var out: MainVSOut;\n  var wp = worldFromInstance(in.m0, in.m1, in.m2, in.pos);\n  if ((in.instMeta.z & 1u) != 0u) {\n    wp = wp + windSway(in.instMeta.w, camera.lens.z);\n  }\n  // 法線轉換：(M⁻¹)ᵀ n；w0..2 為反矩陣的列，取列的線性組合（見 pathtrace.wgsl 同式）\n  var wn = in.nrmCurv.x * in.w0.xyz + in.nrmCurv.y * in.w1.xyz + in.nrmCurv.z * in.w2.xyz;\n  wn = safeNormalize(wn, vec3f(0.0, 1.0, 0.0));\n  let detL = dot(in.m0.xyz, cross(in.m1.xyz, in.m2.xyz));\n  let detSign = select(-1.0, 1.0, detL >= 0.0);\n  var wt = vec3f(\n    dot(in.m0.xyz, in.tan.xyz),\n    dot(in.m1.xyz, in.tan.xyz),\n    dot(in.m2.xyz, in.tan.xyz)\n  );\n  wt = safeNormalize(wt, vec3f(1.0, 0.0, 0.0));\n\n  // 視空間投影（由 CameraUBO 直接推導，WebGPU clip z ∈ [0,1]）\n  let rel = wp - camera.camPos.xyz;\n  let xv = dot(rel, camera.camRight.xyz);\n  let yv = dot(rel, camera.camUp.xyz);\n  let zv = dot(rel, camera.camForward.xyz);\n  let tanY = camera.tanHalfFovY;\n  let aspect = camera.aspect;\n  let n = camera.near;\n  let f = camera.far;\n  let cx = xv / (aspect * tanY);\n  let cy = yv / tanY;\n  let cz = zv * (f / (f - n)) - (f * n) / (f - n);\n  out.clip = vec4f(cx, cy, cz, zv);\n  out.worldPos = wp;\n  out.worldNormal = wn;\n  out.worldTangent = vec4f(wt, select(-1.0, 1.0, in.tan.w >= 0.0) * detSign);\n  out.uv = in.uv;\n  out.curvature = in.nrmCurv.w;\n  out.matId = in.instMeta.x;\n  out.seed = in.instMeta.w;\n  out.instFlags = in.instMeta.z;\n  out.detSign = detSign;\n  return out;\n}\n\n// 天空背景：全螢幕三角形（由 CameraUBO 反推射線方向，輸出 HDR；天空關閉時為黑）\nstruct SkyVSOut {\n  @builtin(position) clip: vec4f,\n  @location(0) ndc: vec2f,\n};\n\n@vertex\nfn vsSky(@builtin(vertex_index) vi: u32) -> SkyVSOut {\n  var pts = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n  let p = pts[vi];\n  var out: SkyVSOut;\n  out.clip = vec4f(p, 1.0, 1.0);\n  out.ndc = p;\n  return out;\n}\n\n@fragment\nfn fsSky(in: SkyVSOut) -> @location(0) vec4f {\n  let tanY = camera.tanHalfFovY;\n  let dir = safeNormalize(\n    camera.camRight.xyz * (in.ndc.x * camera.aspect * tanY) +\n    camera.camUp.xyz * (in.ndc.y * tanY) +\n    camera.camForward.xyz,\n    camera.camForward.xyz\n  );\n  var col = vec3f(0.0);\n  if (skyEnabled()) {\n    col = skyRadiance(dir) + sunDiscRadiance(dir);\n  }\n  return vec4f(sanitizeColor(col), 1.0);\n}\n\nfn shadowCoord(p: vec3f) -> vec3f {\n  let rel = p - shadow.origin.xyz;\n  let cx = dot(rel, shadow.right.xyz) / max(shadow.halfExtent, 1e-4);\n  let cy = dot(rel, shadow.up.xyz) / max(shadow.halfExtent, 1e-4);\n  let d = dot(rel, shadow.dir.xyz);\n  let cz = (d - shadow.near) / max(shadow.far - shadow.near, 1e-4);\n  return vec3f(cx * 0.5 + 0.5, 0.5 - cy * 0.5, cz);\n}\n\n// 3x3 PCF + 法線偏移（以世界空間 texel 尺度推導）+ 斜率尺度偏移（1 cm 微距到大型場景皆避免 shadow acne）\nfn sampleSunShadow(worldPos: vec3f, geomN: vec3f, wi: vec3f) -> f32 {\n  if ((params.flags.x & 32u) == 0u) {\n    return 1.0;\n  }\n  let offN = select(-geomN, geomN, dot(geomN, wi) >= 0.0);\n  let depthRange = max(shadow.far - shadow.near, 1e-3);\n  let texelWorld = 2.0 * shadow.halfExtent / max(f32(textureDimensions(shadowMap).x), 1.0);\n  let normalOffset = texelWorld * 1.5;\n  let sc = shadowCoord(worldPos + offN * normalOffset);\n  if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) {\n    return 1.0;\n  }\n  let noL = clamp(abs(dot(geomN, wi)), 0.0, 1.0);\n  let bias = texelWorld * (0.5 + 1.5 * (1.0 - noL)) / depthRange;\n  let texel = 1.0 / vec2f(textureDimensions(shadowMap));\n  var sum: f32 = 0.0;\n  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {\n    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {\n      let uv = sc.xy + vec2f(f32(dx), f32(dy)) * texel * 1.15;\n      sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, uv, sc.z - bias);\n    }\n  }\n  return sum / 9.0;\n}\n\n// spot 透視陰影貼圖：3x3 PCF + 法線偏移 + 斜率偏移\nfn sampleSpotShadow(worldPos: vec3f, geomN: vec3f, wi: vec3f, layer: u32, lightPos: vec3f) -> f32 {\n  let offN = select(-geomN, geomN, dot(geomN, wi) >= 0.0);\n  let dist = distance(lightPos, worldPos);\n  let m = spotShadowMatrix(layer);\n  let clip = m * vec4f(worldPos + offN * clamp(dist * 0.0015, 0.002, 0.05), 1.0);\n  if (clip.w <= 1e-5) {\n    return 1.0;\n  }\n  let ndc = clip.xyz / clip.w;\n  let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);\n  let z = ndc.z;\n  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || z < 0.0 || z > 1.0) {\n    return 1.0;\n  }\n  let noL = clamp(abs(dot(geomN, wi)), 0.0, 1.0);\n  let bias = 0.00035 + 0.0012 * (1.0 - noL);\n  let texel = 1.0 / max(vec2f(textureDimensions(spotShadowMap).xy), vec2f(1.0));\n  var sum: f32 = 0.0;\n  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {\n    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {\n      let suv = uv + vec2f(f32(dx), f32(dy)) * texel * 1.2;\n      sum = sum + textureSampleCompareLevel(spotShadowMap, shadowSampler, suv, i32(layer), z - bias);\n    }\n  }\n  return sum / 9.0;\n}\n\n// ---------------- 環境光近似（預濾波天空 + split-sum BRDF） ----------------\n\nfn fresnelSchlickRoughness(cosTheta: f32, f0: vec3f, roughness: f32) -> vec3f {\n  let c = clamp(1.0 - cosTheta, 0.0, 1.0);\n  let c5 = c * c * c * c * c;\n  return f0 + (max(vec3f(1.0 - roughness), f0) - f0) * c5;\n}\n\n// Karis mobile envBRDF 近似（不含 f0）：呼叫端計算 f0 * ab.x + vec3f(ab.y)\nfn envBRDFApprox(roughness: f32, NoV: f32) -> vec2f {\n  let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);\n  let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);\n  let r = roughness * c0 + c1;\n  let a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;\n  return vec2f(-1.04, 1.04) * a004 + r.zw;\n}\n\n// 以多點天空取樣模擬粗糙度模糊（IBL 預濾波近似）\nfn skyPrefilter(dir: vec3f, N: vec3f, roughness: f32) -> vec3f {\n  let sharp = skyRadiance(dir);\n  let r = clamp(roughness, 0.0, 1.0);\n  if (r < 0.02) {\n    return sharp;\n  }\n  let d0 = safeNormalize(mix(dir, N, 0.85 * r), N);\n  let d1 = safeNormalize(mix(dir, vec3f(0.0, 1.0, 0.0), 0.35 * r), dir);\n  let d2 = safeNormalize(mix(dir, vec3f(0.0, 1.0, 0.0), 0.75 * r), dir);\n  let soft = skyRadiance(d0) * 0.5 + skyRadiance(d1) * 0.3 + skyRadiance(d2) * 0.2;\n  return mix(sharp, soft, clamp(r * r * 0.9 + r * 0.25, 0.0, 1.0));\n}\n\n// 半球漫射近似（5 點取樣，含 skyGround 地平線處理）\nfn skyDiffuse(N: vec3f) -> vec3f {\n  let up = vec3f(0.0, 1.0, 0.0);\n  let refUp = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.95);\n  let t1 = safeNormalize(cross(refUp, N), vec3f(1.0, 0.0, 0.0));\n  let t2 = cross(N, t1);\n  let c = skyRadiance(safeNormalize(N + up * 0.35, up));\n  let a = skyRadiance(safeNormalize(N * 0.75 + t1 * 0.45 + up * 0.3, up));\n  let b = skyRadiance(safeNormalize(N * 0.75 - t1 * 0.45 + up * 0.3, up));\n  let d = skyRadiance(safeNormalize(N * 0.75 + t2 * 0.45 + up * 0.3, up));\n  let e = skyRadiance(safeNormalize(N * 0.75 - t2 * 0.45 + up * 0.3, up));\n  return c * 0.4 + (a + b + d + e) * 0.15;\n}\n\nfn shadeGlassPath(s: Surface) -> vec4f {\n  let V = s.V;\n  let NoV = max(abs(dot(s.N, V)), 1e-4);\n  let f0s = sqr((s.ior - 1.0) / (s.ior + 1.0));\n  let F = fresnelSchlickScalar(NoV, f0s);\n  let R = reflect(-V, s.N);\n  let ab = envBRDFApprox(s.roughness, NoV);\n  let envRough = skyPrefilter(R, s.N, s.roughness);\n  var col = envRough * (vec3f(f0s) * ab.x + vec3f(ab.y));\n  // 第一平行光的鏡面高光\n  if (params.info.z > 0u) {\n    let light = lights[0];\n    if (light.lightType == 0u && light.params.w > 0.5) {\n      let wi = safeNormalize(-light.direction, vec3f(0.0, 1.0, 0.0));\n      let H = safeNormalize(wi + V, s.N);\n      let NoH = max(dot(s.N, H), 0.0);\n      let NoL = max(dot(s.N, wi), 0.0);\n      let alpha = alphaFromRoughness(s.roughness);\n      let D = D_GGX(NoH, alpha);\n      let Vc = V_SmithGGXCorrelated(NoV, max(NoL, 1e-4), alpha);\n      let Fh = fresnelSchlickScalar(max(dot(V, H), 0.0), f0s);\n      let sh = sampleSunShadow(s.pos, s.geomN, wi) * step(0.0, dot(s.geomN, wi));\n      col = col + vec3f(D * Vc * Fh * NoL) * light.color.rgb * sh;\n    }\n  }\n  // 單介面吸收：tint = exp(-σ·thickness/|cosθt|)，透明通道 bg 貢獻 = through · tint\n  var tint = vec3f(1.0);\n  if (s.attenuationDistance > 0.0) {\n    let thick = select(0.02, s.thickness, s.thickness > 0.0);\n    let sigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);\n    tint = exp(-sigma * thick / max(NoV, 0.05));\n  }\n  let op = clamp(s.opacity, 0.0, 1.0);\n  let through = (1.0 - F) * s.transmission * op;\n  // premultiplied alpha：out = col + bg·(1-alpha)，1-alpha = through·max(tint) 使背景依吸收變暗；\n  // 標準 alpha 混合無法對背景逐通道染色，以 tint 加權補償近似玻璃染色（薄片雙面各混合一次）\n  col = sanitizeColor(col + s.emissive + tint * (through * 0.16));\n  let alpha = clamp(1.0 - through * maxComponent3(tint), 0.0, 1.0);\n  return vec4f(min(col, vec3f(60000.0)), alpha);\n}\n\n@fragment\nfn fsMain(in: MainVSOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4f {\n  var geomN = safeNormalize(in.worldNormal, vec3f(0.0, 1.0, 0.0));\n  // 鏡像（負行列式）實例的纏繞反向，需以 detSign 修正翻面判斷\n  if (isFront != (in.detSign > 0.0)) {\n    geomN = -geomN;\n  }\n  let V = safeNormalize(camera.camPos.xyz - in.worldPos, vec3f(0.0, 1.0, 0.0));\n  let isWater = (in.instFlags & 2u) != 0u;\n  let inp = SurfaceInput(\n    in.matId,\n    in.seed,\n    in.worldPos,\n    geomN,\n    in.worldTangent,\n    in.uv,\n    in.curvature,\n    V,\n    isWater,\n    true\n  );\n  let s = buildSurface(inp);\n\n  if (s.transmission >= 0.5) {\n    return shadeGlassPath(s);\n  }\n\n  var color = s.emissive;\n\n  let nL = min(params.info.z, 64u);\n  for (var i = 0u; i < nL; i = i + 1u) {\n    let light = lights[i];\n    if (light.params.w < 0.5) {\n      continue;\n    }\n    var wi = vec3f(0.0, 1.0, 0.0);\n    var E = vec3f(0.0);\n    var shadowF: f32 = 1.0;\n    if (light.lightType == 0u) {\n      wi = safeNormalize(-light.direction, vec3f(0.0, 1.0, 0.0));\n      E = light.color.rgb;\n      shadowF = select(1.0, sampleSunShadow(in.worldPos, geomN, wi), i == 0u);\n    } else {\n      let toL = light.position - in.worldPos;\n      let d2 = max(dot(toL, toL), 1e-6);\n      let d = sqrt(d2);\n      wi = toL / d;\n      var atten = 1.0 / d2;\n      if (light.range > 0.0) {\n        let w = clamp(1.0 - d2 / (light.range * light.range), 0.0, 1.0);\n        atten = atten * w * w;\n      }\n      if (light.lightType == 2u) {\n        let dirN = safeNormalize(light.direction, vec3f(0.0, -1.0, 0.0));\n        let cosA = dot(-wi, dirN);\n        atten = atten * smoothstep(light.params.x, light.params.y, cosA);\n        // shadowLayer：-1 = 無陰影；0..3 = 對應陰影貼圖層（floor 使 -1 + 0.5 = -0.5 → -1，避免 i32 截斷成 0）\n        let layer = i32(floor(light.color.w + 0.5));\n        if (layer >= 0) {\n          shadowF = sampleSpotShadow(in.worldPos, geomN, wi, u32(clamp(layer, 0, 3)), light.position);\n        }\n      }\n      E = light.color.rgb * atten;\n    }\n    if (maxComponent3(E) <= 0.0) {\n      continue;\n    }\n    let cosL = abs(dot(effectiveShadingN(s, wi), wi));\n    if (cosL <= 1e-5) {\n      continue;\n    }\n    let f = evalOpaqueBsdf(s, wi);\n    color = color + f * (cosL * shadowF) * E;\n  }\n\n  // 天空環境光近似（預濾波鏡面 + 半球漫射，split-sum BRDF 近似）\n  if (skyEnabled()) {\n    let N = s.N;\n    // 以太陽陰影貼圖近似天空可見度：室內或被遮蔽處（如屋簷下）降低未遮蔽的環境光\n    var skyVis: f32 = 1.0;\n    if (params.info.z > 0u) {\n      let light0 = lights[0];\n      if (light0.lightType == 0u && light0.params.w > 0.5) {\n        let wi0 = safeNormalize(-light0.direction, vec3f(0.0, 1.0, 0.0));\n        skyVis = mix(0.26, 1.0, sampleSunShadow(in.worldPos, geomN, wi0));\n      }\n    }\n    let R = reflect(-V, N);\n    let NoV = max(dot(N, V), 1e-4);\n    let f0 = f0Of(s);\n    let ab = envBRDFApprox(s.roughness, NoV);\n    let specEnv = skyPrefilter(R, N, s.roughness) * (f0 * ab.x + vec3f(ab.y));\n    let diffuseEnv = skyDiffuse(N);\n    let diffAlbedo = mix(s.albedo, s.subsurfaceColor, s.subsurface * 0.3) * (1.0 - s.metallic);\n    let Fenv = fresnelSchlickRoughness(NoV, f0, s.roughness);\n    color = color + (diffAlbedo * (vec3f(1.0) - Fenv) * diffuseEnv + specEnv) * s.ao * skyVis;\n    if (s.clearcoat > 0.0) {\n      let abC = envBRDFApprox(s.clearcoatRoughness, NoV);\n      color = color + skyPrefilter(R, N, s.clearcoatRoughness) * (vec3f(0.04) * abC.x + vec3f(abC.y)) * s.clearcoat * s.ao * skyVis;\n    }\n    if (s.sheen > 0.0) {\n      color = color + s.sheenColor * (s.sheen * diffuseEnv * 0.12 * s.ao * skyVis);\n    }\n  }\n\n  let op = clamp(s.opacity, 0.0, 1.0);\n  color = min(sanitizeColor(color), vec3f(60000.0));\n  if (op < 0.999) {\n    return vec4f(color * op, op);\n  }\n  return vec4f(color, 1.0);\n}\n",
   "hybrid_ao.wgsl": "// PrismRT hybrid_ao.wgsl — 螢幕空間環境光遮蔽（深度重建世界座標與法線、12 樣本半球核）\n// 組裝順序：common.wgsl + 本檔（自行宣告 camera 等 binding）\n\n@group(0) @binding(0) var<uniform> camera: CameraUBO;\n@group(0) @binding(1) var depthTex: texture_depth_2d;\n@group(0) @binding(2) var aoOut: texture_storage_2d<rgba16float, write>;\n@group(0) @binding(3) var<uniform> aoParams: SSAOParams;\n\n// 由 [0,1] 非線性深度還原視空間距離 zv（與 hybrid vsMain 投影互逆）\nfn depthToViewZ(depthIn: f32) -> f32 {\n  let d = clamp(depthIn, 0.0, 1.0);\n  return (camera.near * camera.far) / max(camera.far - d * (camera.far - camera.near), 1e-6);\n}\n\n// 像素座標 + 深度 → 世界座標\nfn worldFromDepth(p: vec2i, depth: f32, W: u32, H: u32) -> vec3f {\n  let zv = depthToViewZ(depth);\n  let ndcX = ((f32(p.x) + 0.5) / max(f32(W), 1.0)) * 2.0 - 1.0;\n  let ndcY = 1.0 - ((f32(p.y) + 0.5) / max(f32(H), 1.0)) * 2.0;\n  let tanY = camera.tanHalfFovY;\n  return camera.camPos.xyz\n    + camera.camRight.xyz * (ndcX * camera.aspect * tanY * zv)\n    + camera.camUp.xyz * (ndcY * tanY * zv)\n    + camera.camForward.xyz * zv;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3u) {\n  let W = u32(aoParams.res.x);\n  let H = u32(aoParams.res.y);\n  if (gid.x >= W || gid.y >= H) {\n    return;\n  }\n  let pix = vec2i(gid.xy);\n  let d = textureLoad(depthTex, pix, 0);\n  if (d >= 1.0) {\n    textureStore(aoOut, pix, vec4f(1.0, 0.0, 0.0, 1.0));\n    return;\n  }\n  let P = worldFromDepth(pix, d, W, H);\n\n  // 由相鄰深度重建世界法線（天空鄰居以 P 代替，差分為零）\n  let xm = max(pix.x - 1, 0);\n  let xp = min(pix.x + 1, i32(W) - 1);\n  let ym = max(pix.y - 1, 0);\n  let yp = min(pix.y + 1, i32(H) - 1);\n  let dm = textureLoad(depthTex, vec2i(xm, pix.y), 0);\n  let dp = textureLoad(depthTex, vec2i(xp, pix.y), 0);\n  let dym = textureLoad(depthTex, vec2i(pix.x, ym), 0);\n  let dyp = textureLoad(depthTex, vec2i(pix.x, yp), 0);\n  let Pxm = select(worldFromDepth(vec2i(xm, pix.y), dm, W, H), P, dm >= 1.0);\n  let Pxp = select(worldFromDepth(vec2i(xp, pix.y), dp, W, H), P, dp >= 1.0);\n  let Pym = select(worldFromDepth(vec2i(pix.x, ym), dym, W, H), P, dym >= 1.0);\n  let Pyp = select(worldFromDepth(vec2i(pix.x, yp), dyp, W, H), P, dyp >= 1.0);\n  let dx = Pxp - Pxm;\n  let dy = Pyp - Pym;\n  let toCam = camera.camPos.xyz - P;\n  var N = safeNormalize(cross(dx, dy), safeNormalize(toCam, camera.camForward.xyz));\n  if (dot(N, toCam) < 0.0) {\n    N = -N;\n  }\n\n  let radius = max(aoParams.params.x, 1e-3);\n  let biasW = max(aoParams.params.y * radius, 1e-4);\n  let power = max(aoParams.params.z, 0.01);\n\n  // 正切基底\n  let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.95);\n  let T = safeNormalize(cross(up, N), vec3f(1.0, 0.0, 0.0));\n  let B = cross(N, T);\n\n  // 交錯梯度噪聲旋轉角\n  let phi = fract(52.9829189 * fract(0.06711056 * f32(pix.x) + 0.00583715 * f32(pix.y))) * TWO_PI;\n\n  let fw = f32(W);\n  let fh = f32(H);\n  var occ: f32 = 0.0;\n  for (var i: i32 = 0; i < 12; i = i + 1) {\n    let fi = f32(i) + 0.5;\n    let t = fi / 12.0;\n    let ang = phi + fi * 2.39996323;\n    let sinT = sqrt(t);\n    let cosT = sqrt(max(0.0, 1.0 - t));\n    let dir = (T * cos(ang) + B * sin(ang)) * sinT + N * cosT;\n    let samplePos = P + dir * radius * (0.2 + 0.8 * t);\n    // 投影回螢幕比較深度\n    let rel = samplePos - camera.camPos.xyz;\n    let zvS = dot(rel, camera.camForward.xyz);\n    if (zvS <= camera.near) {\n      continue;\n    }\n    let tanY = camera.tanHalfFovY;\n    let ndcX = dot(rel, camera.camRight.xyz) / max(camera.aspect * tanY * zvS, 1e-6);\n    let ndcY = dot(rel, camera.camUp.xyz) / max(tanY * zvS, 1e-6);\n    // 螢幕像素 y 向下、NDC y 向上，需翻轉 y\n    let uv = vec2f(ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5);\n    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {\n      continue;\n    }\n    let spix = clamp(vec2i(uv * vec2f(fw, fh)), vec2i(0, 0), vec2i(i32(W) - 1, i32(H) - 1));\n    let sd = textureLoad(depthTex, spix, 0);\n    if (sd >= 1.0) {\n      continue;\n    }\n    let scenePos = worldFromDepth(spix, sd, W, H);\n    let v = scenePos - P;\n    let vd = length(v);\n    if (vd > 1e-5 && vd < radius * 2.5 && dot(v, N) > biasW && dot(v, N) / max(vd, 1e-5) > 0.15) {\n      // = smoothstep(radius*2.5, 0.0, vd)，以顯式 Hermite 多項式避免反向 edge 的未定義行為\n      let occT = clamp(1.0 - vd / (radius * 2.5), 0.0, 1.0);\n      occ = occ + occT * occT * (3.0 - 2.0 * occT);\n    }\n  }\n  var ao = clamp(1.0 - occ / 12.0, 0.0, 1.0);\n  ao = pow(ao, power);\n  textureStore(aoOut, pix, vec4f(ao, 0.0, 0.0, 1.0));\n}\n",
   "hybrid_composite.wgsl": "// PrismRT hybrid_composite.wgsl — 全螢幕 SSAO 合成（HDR 顏色 × AO）\n// 組裝順序：common.wgsl + 本檔\n\n@group(0) @binding(0) var colorIn: texture_2d<f32>;\n@group(0) @binding(1) var aoTex: texture_2d<f32>;\n@group(0) @binding(2) var<uniform> compParams: SSAOParams;\n\n@vertex\nfn vsComposite(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {\n  var pts = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n  let p = pts[vi];\n  return vec4f(p, 1.0, 1.0);\n}\n\n@fragment\nfn fsComposite(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {\n  let dims = vec2i(compParams.res.xy);\n  let pix = clamp(vec2i(fragCoord.xy), vec2i(0, 0), max(dims - vec2i(1, 1), vec2i(0, 0)));\n  let src = textureLoad(colorIn, pix, 0);\n  let ao = textureLoad(aoTex, pix, 0).r;\n  let k = mix(1.0, ao, clamp(compParams.params.w, 0.0, 1.0));\n  return vec4f(src.rgb * k, src.a);\n}\n",
   "pathtrace.wgsl": "// PrismRT pathtrace.wgsl — Compute 路徑追蹤：NEE + MIS、Uber BSDF（介電/吸收/色散/薄透射/SSS）、G-Buffer、Ping-Pong 累積\n// 組裝順序：common.wgsl + procedural.wgsl + bsdf.wgsl + bvh.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> camera: CameraUBO;\n@group(0) @binding(1) var<uniform> params: FrameParams;\n@group(0) @binding(2) var<storage, read> vertices: array<Vertex>;\n@group(0) @binding(3) var<storage, read> triIndices: array<u32>;\n@group(0) @binding(4) var<storage, read> blasNodes: array<BVHNode>;\n@group(0) @binding(5) var<storage, read> tlasNodes: array<BVHNode>;\n@group(0) @binding(6) var<storage, read> instances: array<Instance>;\n@group(0) @binding(7) var<storage, read> materials: array<Material>;\n@group(0) @binding(8) var<storage, read> lights: array<Light>;\n@group(0) @binding(9) var<storage, read> emissiveTris: array<EmissiveTri>;\n@group(0) @binding(10) var accumPrev: texture_2d<f32>;\n@group(0) @binding(11) var atlasAlbedo: texture_2d<f32>;\n@group(0) @binding(12) var atlasNormal: texture_2d<f32>;\n@group(0) @binding(13) var atlasOrm: texture_2d<f32>;\n@group(0) @binding(14) var noiseTex: texture_3d<f32>;\n@group(0) @binding(15) var noiseSampler: sampler;\n@group(0) @binding(16) var accumOut: texture_storage_2d<rgba32float, write>;\n@group(0) @binding(17) var gbufNormalDepth: texture_storage_2d<rgba32float, write>;\n@group(0) @binding(18) var gbufAlbedo: texture_storage_2d<rgba32float, write>;\n\n// ---------------- 相機射線（薄透鏡景深） ----------------\n\nfn cameraRay(pixel: vec2f, jitter: vec2f, u1: f32, u2: f32) -> LensSample {\n  let sx = (pixel.x + jitter.x) * camera.resolution.z; // /W\n  let sy = (pixel.y + jitter.y) * camera.resolution.w; // /H\n  let ndcX = sx * 2.0 - 1.0;\n  let ndcY = 1.0 - sy * 2.0;\n  let tanY = camera.tanHalfFovY;\n  let dir = normalize(\n    camera.camRight.xyz * (ndcX * camera.aspect * tanY) +\n    camera.camUp.xyz * (ndcY * tanY) +\n    camera.camForward.xyz\n  );\n  let aperture = camera.lens.x;\n  if (aperture <= 0.0) {\n    return LensSample(camera.camPos.xyz, dir);\n  }\n  let focusDist = max(camera.lens.y, 1e-4);\n  let cosF = max(dot(dir, camera.camForward.xyz), 1e-4);\n  let focalPoint = camera.camPos.xyz + dir * (focusDist / cosF);\n  let disk = sampleDisk(u1, u2) * aperture;\n  let origin = camera.camPos.xyz + camera.camRight.xyz * disk.x + camera.camUp.xyz * disk.y;\n  return LensSample(origin, normalize(focalPoint - origin));\n}\n\n\nfn emissionClamp(c: vec3f, maxL: f32) -> vec3f {\n  if (maxL <= 0.0) {\n    return c;\n  }\n  let l = luminance(c);\n  if (l > maxL) {\n    return c * (maxL / l);\n  }\n  return c;\n}\n\n// 功率加權選燈：P(i) = p_i / totalPower，p_i = luminance(color.rgb)（已含 intensity）；無有效功率回傳 0\nfn sampleAnalyticLights(s: Surface, worldPos: vec3f, uLight: f32, u1: f32, u2: f32) -> vec3f {\n  let nL = min(params.info.z, 64u);\n  if (nL == 0u) {\n    return vec3f(0.0);\n  }\n  var totalPower: f32 = 0.0;\n  for (var i0: u32 = 0u; i0 < nL; i0 = i0 + 1u) {\n    let lc0 = lights[i0];\n    if (lc0.params.w > 0.5) {\n      let pw0 = max(luminance(max(lc0.color.rgb, vec3f(0.0))), 0.0);\n      totalPower = totalPower + pw0;\n    }\n  }\n  if (totalPower <= 1e-8) {\n    return vec3f(0.0);\n  }\n  let pickTarget = clamp(uLight, 0.0, 0.999999) * totalPower;\n  var chosenIdx: u32 = 0xFFFFFFFFu;\n  var chosenPower: f32 = 0.0;\n  var acc: f32 = 0.0;\n  for (var i1: u32 = 0u; i1 < nL; i1 = i1 + 1u) {\n    let lc1 = lights[i1];\n    if (lc1.params.w <= 0.5) {\n      continue;\n    }\n    let pw1 = max(luminance(max(lc1.color.rgb, vec3f(0.0))), 0.0);\n    if (pw1 <= 0.0) {\n      continue;\n    }\n    acc = acc + pw1;\n    if (pickTarget < acc) {\n      chosenIdx = i1;\n      chosenPower = pw1;\n      break;\n    }\n  }\n  if (chosenIdx == 0xFFFFFFFFu) {\n    return vec3f(0.0);\n  }\n  let light = lights[chosenIdx];\n  var wi = vec3f(0.0, 1.0, 0.0);\n  var E = vec3f(0.0);\n  var maxDist: f32 = 1e9;\n  if (light.lightType == 0u) {\n    let toSun = safeNormalize(-light.direction, vec3f(0.0, 1.0, 0.0));\n    let angDeg = max(params.skySun.w, 0.0);\n    if (angDeg > 0.0) {\n      let cosMax = cos(angDeg * 0.0174532925199433);\n      let local = sampleUniformCone(u1, u2, cosMax);\n      wi = safeNormalize(buildONB(toSun) * local, toSun);\n    } else {\n      wi = toSun;\n    }\n    E = light.color.rgb;\n  } else {\n    let toL = light.position - worldPos;\n    let d2 = max(dot(toL, toL), 1e-6);\n    let d = sqrt(d2);\n    wi = toL / d;\n    var atten = 1.0 / d2;\n    if (light.range > 0.0) {\n      let w = clamp(1.0 - d2 / (light.range * light.range), 0.0, 1.0);\n      atten = atten * w * w;\n    }\n    if (light.lightType == 2u) {\n      let dirN = safeNormalize(light.direction, vec3f(0.0, -1.0, 0.0));\n      let cosA = dot(-wi, dirN);\n      atten = atten * smoothstep(light.params.x, light.params.y, cosA);\n    }\n    E = light.color.rgb * atten;\n    maxDist = d;\n  }\n  if (maxComponent3(E) <= 0.0) {\n    return vec3f(0.0);\n  }\n  let cosL = abs(dot(effectiveShadingN(s, wi), wi));\n  if (cosL <= 1e-5) {\n    return vec3f(0.0);\n  }\n  let f = evalOpaqueBsdf(s, wi);\n  if (maxComponent3(f) <= 0.0) {\n    return vec3f(0.0);\n  }\n  let eps = rayEps(worldPos, 0.0);\n  let offN = select(-s.geomN, s.geomN, dot(s.geomN, wi) >= 0.0);\n  let sh = traceShadow(worldPos + offN * eps, wi, max(maxDist - eps, 0.0));\n  if (maxComponent3(sh) <= 0.0) {\n    return vec3f(0.0);\n  }\n  return f * (cosL * 1.0) * E * sh * (totalPower / max(chosenPower, 1e-8));\n}\n\n// 介質霧散射事件的解析燈光 NEE：與表面版本相同的功率加權選燈與衰減契約。\n// 方向光視為無限遠固定方向；回傳 phaseHG(cosθ) × E × 穿透率 × (totalPower / chosenPower)。\nfn neeFogLights(rd: vec3f, p: vec3f, uLight: f32, u1: f32, u2: f32, g: f32) -> vec3f {\n  let nL = min(params.info.z, 64u);\n  if (nL == 0u) {\n    return vec3f(0.0);\n  }\n  var totalPower: f32 = 0.0;\n  for (var j0: u32 = 0u; j0 < nL; j0 = j0 + 1u) {\n    let lc0 = lights[j0];\n    if (lc0.params.w > 0.5) {\n      let pw0 = max(luminance(max(lc0.color.rgb, vec3f(0.0))), 0.0);\n      totalPower = totalPower + pw0;\n    }\n  }\n  if (totalPower <= 1e-8) {\n    return vec3f(0.0);\n  }\n  let pickTarget = clamp(uLight, 0.0, 0.999999) * totalPower;\n  var chosenIdx: u32 = 0xFFFFFFFFu;\n  var chosenPower: f32 = 0.0;\n  var acc: f32 = 0.0;\n  for (var j1: u32 = 0u; j1 < nL; j1 = j1 + 1u) {\n    let lc1 = lights[j1];\n    if (lc1.params.w <= 0.5) {\n      continue;\n    }\n    let pw1 = max(luminance(max(lc1.color.rgb, vec3f(0.0))), 0.0);\n    if (pw1 <= 0.0) {\n      continue;\n    }\n    acc = acc + pw1;\n    if (pickTarget < acc) {\n      chosenIdx = j1;\n      chosenPower = pw1;\n      break;\n    }\n  }\n  if (chosenIdx == 0xFFFFFFFFu) {\n    return vec3f(0.0);\n  }\n  let light = lights[chosenIdx];\n  var wi = vec3f(0.0, 1.0, 0.0);\n  var E = vec3f(0.0);\n  var maxDist: f32 = 1e9;\n  if (light.lightType == 0u) {\n    wi = safeNormalize(-light.direction, vec3f(0.0, 1.0, 0.0));\n    E = light.color.rgb;\n  } else {\n    let toL = light.position - p;\n    let d2 = max(dot(toL, toL), 1e-6);\n    let d = sqrt(d2);\n    wi = toL / d;\n    var atten = 1.0 / d2;\n    if (light.range > 0.0) {\n      let w = clamp(1.0 - d2 / (light.range * light.range), 0.0, 1.0);\n      atten = atten * w * w;\n    }\n    if (light.lightType == 2u) {\n      let dirN = safeNormalize(light.direction, vec3f(0.0, -1.0, 0.0));\n      let cosA = dot(-wi, dirN);\n      atten = atten * smoothstep(light.params.x, light.params.y, cosA);\n    }\n    E = light.color.rgb * atten;\n    maxDist = d;\n  }\n  if (maxComponent3(E) <= 0.0) {\n    return vec3f(0.0);\n  }\n  let ph = phaseHG(dot(rd, wi), g);\n  if (!(ph >= 0.0) || ph > 1e6) {\n    return vec3f(0.0);\n  }\n  let sh = traceShadow(p + wi * 2e-4, wi, max(maxDist - 2e-4, 0.0));\n  if (maxComponent3(sh) <= 0.0) {\n    return vec3f(0.0);\n  }\n  return vec3f(ph) * E * sh * (totalPower / max(chosenPower, 1e-8));\n}\n\nfn sampleEmissiveNEE(s: Surface, worldPos: vec3f, rng: ptr<function, Rng>) -> vec3f {\n  let count = params.info.w;\n  if (count == 0u) {\n    return vec3f(0.0);\n  }\n  let selProb = params.emissive.y;\n  let totalArea = max(params.emissive.x, 1e-6);\n  let idx = sampleEmissiveIndex(rngFloat(rng), count);\n  if (idx < 0) {\n    return vec3f(0.0);\n  }\n  let tri = emissiveTris[u32(idx)];\n  let p0 = tri.p0.xyz;\n  let p1 = tri.p1.xyz;\n  let p2 = tri.p2.xyz;\n  let r1 = sqrt(rngFloat(rng));\n  let r2 = rngFloat(rng);\n  let b0 = 1.0 - r1;\n  let b1 = r1 * (1.0 - r2);\n  let b2 = r1 * r2;\n  let lp = p0 * b0 + p1 * b1 + p2 * b2;\n  let toL = lp - worldPos;\n  let d2 = max(dot(toL, toL), 1e-10);\n  let d = sqrt(d2);\n  let wi = toL / d;\n  let triN = safeNormalize(cross(p1 - p0, p2 - p0), vec3f(0.0, 1.0, 0.0));\n  let faceN = select(-triN, triN, dot(triN, -wi) >= 0.0);\n  let cosLight = dot(faceN, -wi);\n  if (cosLight <= 1e-4) {\n    return vec3f(0.0);\n  }\n  let cosL = abs(dot(effectiveShadingN(s, wi), wi));\n  if (cosL <= 1e-5) {\n    return vec3f(0.0);\n  }\n  let f = evalOpaqueBsdf(s, wi);\n  if (maxComponent3(f) <= 0.0) {\n    return vec3f(0.0);\n  }\n  let eps = rayEps(worldPos, 0.0);\n  let offN = select(-s.geomN, s.geomN, dot(s.geomN, wi) >= 0.0);\n  let sh = traceShadow(worldPos + offN * eps, wi, max(d - eps * 2.0, 0.0));\n  if (maxComponent3(sh) <= 0.0) {\n    return vec3f(0.0);\n  }\n  let pdfLightSolid = selProb * d2 / (totalArea * max(cosLight, 1e-4));\n  let pdfBsdf = opaqueBsdfPdf(s, wi);\n  let wMis = powerHeuristic(pdfLightSolid, pdfBsdf);\n  return f * tri.emission.rgb * ((cosL / max(pdfLightSolid, 1e-9)) * sh * wMis);\n}\n\n// 對「被列入 emissiveTris 的實例」在 BSDF 命中時計算 MIS 權重\nfn emissiveHitMisWeightFull(inst: Instance, hit: HitInfo, rayDir: vec3f, prevPdf: f32) -> f32 {\n  if ((inst.instMeta.z & 4u) == 0u || (params.flags.x & 4u) == 0u || params.info.w == 0u) {\n    return 1.0;\n  }\n  let v0 = triVertex(hit.triId, 0u);\n  let v1 = triVertex(hit.triId, 1u);\n  let v2 = triVertex(hit.triId, 2u);\n  let nLocal = cross(v1 - v0, v2 - v0);\n  let detL = dot(inst.l2w0.xyz, cross(inst.l2w1.xyz, inst.l2w2.xyz));\n  // (W⁻¹)ᵀ · nLocal = nLocal.x·w2l0 + nLocal.y·w2l1 + nLocal.z·w2l2（w2l0..2 為反矩陣的列）\n  var nW = nLocal.x * inst.w2l0.xyz + nLocal.y * inst.w2l1.xyz + nLocal.z * inst.w2l2.xyz;\n  nW = safeNormalize(nW, vec3f(0.0, 1.0, 0.0)) * select(-1.0, 1.0, detL >= 0.0);\n  let cosLight = abs(dot(nW, rayDir));\n  if (cosLight <= 1e-5) {\n    return 1.0;\n  }\n  let totalArea = max(params.emissive.x, 1e-6);\n  let pdfLightSolid = params.emissive.y * hit.t * hit.t / (totalArea * cosLight);\n  // BSDF 取樣命中：權重 = p_B² / (p_B² + p_L²)\n  return powerHeuristic(prevPdf, pdfLightSolid);\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3u) {\n  let W = u32(params.viewport.x);\n  let H = u32(params.viewport.y);\n  if (gid.x >= W || gid.y >= H) {\n    return;\n  }\n  let pix = vec2i(gid.xy);\n  let px = vec2f(f32(gid.x), f32(gid.y));\n  let sampleIdx = params.info.x;\n  let maxBounces = params.info.y;\n\n  let pidx = gid.x + gid.y * W;\n  var rng = rngInit(pcgHash(pidx * 1973u + 1u) ^ pcgHash(sampleIdx * 9277u + params.flags.y * 26699u + 7u));\n  let rotA = rngFloat(&rng);\n  let rotB = rngFloat(&rng);\n\n  // 亞像素抖動：R2 低差異序列 + 每像素隨機旋轉\n  let g2: f32 = 1.324717957244746;\n  let jx = fract(0.5 + f32(sampleIdx) * (1.0 / g2) + rotA);\n  let jy = fract(0.5 + f32(sampleIdx) * (1.0 / (g2 * g2)) + rotB);\n  let cam = cameraRay(px, vec2f(jx, jy), rngFloat(&rng), rngFloat(&rng));\n  var ro = cam.origin;\n  var rd = cam.dir;\n  let primaryDir = rd;\n\n  var L = vec3f(0.0);\n  var throughput = vec3f(1.0);\n  var inMedium = false;\n  var mediumSigma = vec3f(0.0);\n  var lastSpecular = true;\n  var prevPdf: f32 = 0.0;\n  var depthWritten = false;\n  var skipInst: u32 = 0xFFFFFFFFu;\n  var isFirstInteraction = true;\n\n  let nLights = params.info.z;\n  let nEmissive = params.info.w;\n  let selProb = params.emissive.y;\n\n  for (var bounce: i32 = 0; bounce < i32(maxBounces); bounce = bounce + 1) {\n    let tMin: f32 = select(1e-6, 0.0, bounce == 0);\n    let hit = traceClosest(ro, rd, tMin, 1e9, skipInst);\n    skipInst = 0xFFFFFFFFu;\n\n    // ---- 介質霧（flag bit4）：slab 內 analog 自由飛行（散射 albedo ω、吸收 1−ω） ----\n    let fogOn = (params.flags.x & 16u) != 0u && params.misc.x > 0.0;\n    if (fogOn) {\n      let tSegMax: f32 = select(1e5, hit.t, hit.hit);\n      let span = mediumSlabSpan(ro, rd, tSegMax);\n      let segLen = max(span.y - span.x, 0.0);\n      if (segLen > 0.0) {\n        let sigmaT = params.misc.x;\n        let fogAlb = clamp(params.fogAlbedo.rgb, vec3f(0.0), vec3f(1.0));\n        if (bounce + 1 < i32(maxBounces)) {\n          if (maxComponent3(fogAlb) <= 0.0) {\n            // ω = 0：純吸收，解析 Beer-Lambert 穿透率（與 analog 自由飛行同期望值、零變異數）\n            throughput = throughput * vec3f(exp(-sigmaT * segLen));\n          } else {\n            let uS = max(rngFloat(&rng), 1e-6);\n            let sFlight = -log(1.0 - uS) / sigmaT;\n            if (sFlight < segLen) {\n              let tScatter = span.x + sFlight;\n              let pScatter = ro + rd * tScatter;\n              throughput = throughput * fogAlb;\n              if (maxComponent3(throughput) < 1e-5) {\n                break;\n              }\n              let gFog = clamp(params.misc.w, -0.95, 0.95);\n              let localD = sampleHG(gFog, rngFloat(&rng), rngFloat(&rng));\n              let onbFog = buildONB(rd);\n              let newDir = safeNormalize(onbFog * localD, rd);\n              if (nLights > 0u) {\n                let cFog = neeFogLights(rd, pScatter, rngFloat(&rng), rngFloat(&rng), rngFloat(&rng), gFog);\n                L = L + throughput * emissionClamp(cFog, params.clamp.x);\n              }\n              prevPdf = phaseHG(dot(rd, newDir), gFog);\n              lastSpecular = false;\n              ro = pScatter + newDir * max(1e-4, tScatter * 1e-4);\n              rd = newDir;\n              continue;\n            }\n            // 未散射（事件機率 exp(−σ_t·segLen)）：analog 自由飛行已隱含穿透率，不再重複乘上 exp(−σ_t·segLen)\n          }\n        } else {\n          // 最後一次 bounce：不再取散射事件，僅套用 Beer-Lambert 穿透率\n          throughput = throughput * vec3f(exp(-sigmaT * segLen));\n        }\n      }\n    }\n\n    if (!hit.hit) {\n      let skyCol = skyRadiance(rd);\n      if (isFirstInteraction && !depthWritten) {\n        textureStore(gbufNormalDepth, pix, vec4f(0.0, 0.0, 1.0, 1e6));\n        textureStore(gbufAlbedo, pix, vec4f(sanitizeColor(skyCol), 1.0));\n        depthWritten = true;\n      }\n      // 太陽盤面：相機直視（primary 初始 lastSpecular=true）或鏡面彈跳後才加；\n      // 漫反射逃逸與介質霧散射後（lastSpecular=false）僅加 skyRadiance，太陽由各自 NEE 負責避免重複。\n      var skyContribution = skyCol;\n      if (lastSpecular) {\n        skyContribution = skyContribution + sunDiscRadiance(rd);\n      }\n      L = L + throughput * skyContribution;\n      break;\n    }\n\n    let tHit = hit.t;\n    if (inMedium) {\n      throughput = throughput * beerLambertTransmittance(mediumSigma, tHit);\n    }\n\n    let worldPos = ro + rd * tHit;\n    let inst = instances[hit.instanceId];\n    let instFlags = inst.instMeta.z;\n\n    let vs = sampleHitVertex(hit.triId, hit.u, hit.v);\n    let nL = vs.normal;\n    // 法線轉換：(M⁻¹)ᵀ n；w2l0..2 存的是反矩陣的「列」，故取列的線性組合（等價於列向量乘 Wᵀ）\n    var nW = nL.x * inst.w2l0.xyz + nL.y * inst.w2l1.xyz + nL.z * inst.w2l2.xyz;\n    nW = safeNormalize(nW, vec3f(0.0, 1.0, 0.0));\n    var tW = vec3f(\n      dot(inst.l2w0.xyz, vs.tangent.xyz),\n      dot(inst.l2w1.xyz, vs.tangent.xyz),\n      dot(inst.l2w2.xyz, vs.tangent.xyz)\n    );\n    tW = safeNormalize(tW, vec3f(1.0, 0.0, 0.0));\n    let detL = dot(inst.l2w0.xyz, cross(inst.l2w1.xyz, inst.l2w2.xyz));\n    let handed = select(-1.0, 1.0, detL >= 0.0) * vs.tangent.w;\n    let tangentW = vec4f(tW, handed);\n\n    // 幾何法線面向射線側\n    var gN = nW;\n    if (dot(gN, rd) > 0.0) {\n      gN = -gN;\n    }\n    let V = -rd;\n\n    let inp = SurfaceInput(\n      inst.instMeta.x,\n      inst.instMeta.w,\n      worldPos,\n      gN,\n      tangentW,\n      vs.uv,\n      vs.curvature,\n      V,\n      (instFlags & 2u) != 0u,\n      isFirstInteraction\n    );\n    let s = buildSurface(inp);\n\n    // 隨機覆蓋（opacity < 1）：以機率 opacity 著色，否則射線直穿並維持 primary 狀態\n    let isPrimary = isFirstInteraction;\n    if (s.opacity < 0.999 && bounce + 1 < i32(maxBounces)) {\n      if (rngFloat(&rng) >= s.opacity) {\n        ro = worldPos + rd * max(rayEps(worldPos, tHit) * 2.0, 1e-4);\n        lastSpecular = true;\n        prevPdf = 0.0;\n        continue;\n      }\n    }\n    isFirstInteraction = false;\n\n    let nView = s.guideN;\n    if (isPrimary && !depthWritten) {\n      let d = tHit * max(dot(primaryDir, camera.camForward.xyz), 1e-4);\n      let gAlbedo = sanitizeColor(s.albedo * s.ao);\n      textureStore(gbufNormalDepth, pix, vec4f(sanitizeColor(nView), d));\n      textureStore(gbufAlbedo, pix, vec4f(gAlbedo, clamp(s.roughness, 0.0, 1.0)));\n      depthWritten = true;\n    }\n\n    // ---- 發光（含 MIS） ----\n    let emission = s.emissive;\n    if (maxComponent3(emission) > 0.0) {\n      if (isPrimary) {\n        L = L + throughput * emission;\n      } else if (lastSpecular) {\n        L = L + throughput * emission;\n      } else {\n        let wMis = emissiveHitMisWeightFull(inst, hit, rd, prevPdf);\n        L = L + throughput * emission * wMis;\n      }\n    }\n\n    // ---- NEE ----\n    if (nLights > 0u || nEmissive > 0u) {\n      var nee = vec3f(0.0);\n      var chooseEmissive = false;\n      if (nEmissive > 0u && nLights > 0u) {\n        chooseEmissive = rngFloat(&rng) < selProb;\n      } else if (nEmissive > 0u) {\n        chooseEmissive = true;\n      }\n      if (chooseEmissive) {\n        nee = sampleEmissiveNEE(s, worldPos, &rng);\n      } else {\n        let c = sampleAnalyticLights(s, worldPos, rngFloat(&rng), rngFloat(&rng), rngFloat(&rng));\n        nee = c / max(1.0 - selProb, 1e-4);\n      }\n      if (!isPrimary) {\n        nee = emissionClamp(nee, params.clamp.x);\n      }\n      L = L + throughput * nee;\n    }\n\n    if (bounce == i32(maxBounces) - 1) {\n      break;\n    }\n\n    // ---- 取樣下一事件 ----\n    var wi = vec3f(0.0, 1.0, 0.0);\n    var weight = vec3f(0.0);\n    var pdfVal: f32 = 0.0;\n    var isSpecular = false;\n    var ok = true;\n\n    let opaqueW = 1.0 - s.transmission;\n    var doGlass = false;\n    if (s.transmission > 0.0) {\n      let r = rngFloat(&rng);\n      doGlass = r < s.transmission;\n    }\n\n    if (doGlass) {\n      var iorEff = s.ior;\n      var dispWeight = vec3f(1.0);\n      if (s.dispersion > 0.0) {\n        let ch = rngNextU32(&rng) % 3u;\n        var offs: f32 = 0.0;\n        if (ch == 0u) { offs = -0.02 * s.dispersion; dispWeight = vec3f(3.0, 0.0, 0.0); }\n        else if (ch == 1u) { offs = 0.0; dispWeight = vec3f(0.0, 3.0, 0.0); }\n        else { offs = 0.02 * s.dispersion; dispWeight = vec3f(0.0, 0.0, 3.0); }\n        iorEff = max(1.01, s.ior + offs);\n      }\n      let entering = !inMedium;\n      let gs = sampleDielectric(s, entering, iorEff, &rng);\n      wi = gs.dir;\n      weight = gs.weight * dispWeight / max(s.transmission, 1e-4);\n      if (s.thickness > 0.0) {\n        // 薄片玻璃視為單一介面：吸收只套用於穿透（反射不穿越介質），並跳過同一實例的背面\n        if (gs.transmitted) {\n          let sigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);\n          let cosT = max(abs(dot(wi, s.N)), 0.05);\n          weight = weight * beerLambertTransmittance(sigma, s.thickness / cosT);\n          skipInst = hit.instanceId;\n        }\n      } else if (gs.transmitted) {\n        if (entering) {\n          inMedium = true;\n          mediumSigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);\n        } else {\n          inMedium = false;\n          mediumSigma = vec3f(0.0);\n        }\n      }\n      isSpecular = true;\n    } else {\n      let bs = sampleOpaqueBsdf(s, &rng);\n      wi = bs.wi;\n      weight = bs.weight;\n      pdfVal = bs.pdf;\n      if (s.transmission > 0.0) {\n        weight = weight / max(opaqueW, 1e-4);\n      }\n      ok = bs.ok;\n    }\n\n    if (!ok) {\n      break;\n    }\n    let wl = maxComponent3(weight);\n    if (!(wl >= 0.0) || wl > 1e12) {\n      break;\n    }\n    throughput = throughput * weight;\n    if (maxComponent3(throughput) < 1e-5) {\n      break;\n    }\n\n    prevPdf = pdfVal;\n    lastSpecular = isSpecular;\n\n    // Russian roulette\n    if (bounce + 1 >= i32(params.flags.z) && params.clamp.z > 0.0) {\n      let p = clamp(maxComponent3(throughput) * params.clamp.z, 0.05, 0.95);\n      if (rngFloat(&rng) > p) {\n        break;\n      }\n      throughput = throughput / p;\n    }\n\n    let offEps = rayEps(worldPos, tHit);\n    let offN = select(-s.geomN, s.geomN, dot(s.geomN, wi) >= 0.0);\n    ro = worldPos + offN * offEps;\n    rd = safeNormalize(wi, vec3f(0.0, 1.0, 0.0));\n  }\n\n  var finalColor = L;\n  if (params.clamp.y > 0.0) {\n    finalColor = emissionClamp(finalColor, params.clamp.y);\n  }\n  finalColor = sanitizeColor(finalColor);\n\n  var acc = finalColor;\n  if (sampleIdx > 0u) {\n    let prev = textureLoad(accumPrev, pix, 0).rgb;\n    acc = mix(prev, finalColor, 1.0 / (f32(sampleIdx) + 1.0));\n  }\n  textureStore(accumOut, pix, vec4f(sanitizeColor(acc), 1.0));\n}\n",
-  "procedural.wgsl": "// PrismRT procedural.wgsl — 3D 程序化微紋理（噪聲體積 + Triplanar）、微凹凸、舊化層、水面波紋\n// 需與 entry shader 共用全域：noiseTex / noiseSampler / params（皆由 entry 宣告）\n\nfn texNoise(p: vec3f) -> vec4f {\n  return textureSampleLevel(noiseTex, noiseSampler, p, 0.0);\n}\n\nfn triWeights(n: vec3f) -> vec3f {\n  let w = pow(abs(n) + vec3f(1e-4), vec3f(4.0));\n  return w / max(w.x + w.y + w.z, 1e-6);\n}\n\nfn applyStrength(r: ProcSample, k: f32) -> ProcSample {\n  return ProcSample(\n    mix(vec3f(1.0), r.albedoMul, k),\n    r.height * k,\n    r.roughnessAdd * k,\n    mix(1.0, r.ao, k)\n  );\n}\n\n// ---------------- 各程序化圖案（座標 q = pWorld * proceduralScale） ----------------\n\n// 1 清水模：板縫、對拉螺栓孔、細砂孔洞、色斑\nfn procConcrete(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.35).r;\n  let n2 = texNoise(q * 1.4).g;\n  let pore = texNoise(q * 6.0).b;\n  // 板縫：垂直縫（每 1.0 q）、水平縫（每 0.5 q）\n  let dx = abs(fract(q.x + 0.5) - 0.5);\n  let dy = abs(fract(q.y * 2.0 + 0.5) - 0.5) * 0.5;\n  let seam = 1.0 - smoothstep(0.0, 0.012, min(dx, dy));\n  // 對拉螺栓孔：每塊板中央\n  let hx = fract(q.x) - 0.5;\n  let hy = fract(q.y * 2.0) - 0.5;\n  let hr = length(vec2f(hx, hy * 0.5));\n  let hole = 1.0 - smoothstep(0.022, 0.04, hr);\n  let ring = (1.0 - smoothstep(0.04, 0.07, hr)) * smoothstep(0.022, 0.04, hr);\n  let pit = smoothstep(0.74, 0.9, pore) * (0.4 + 0.6 * detail);\n  var mul = 1.0 + (n1 - 0.5) * 0.2 + (n2 - 0.5) * 0.1;\n  mul = mul - seam * 0.22 - hole * 0.5 - ring * 0.08 - pit * 0.22;\n  let height = (n2 - 0.5) * 0.18 + (pore - 0.5) * 0.1 * detail - seam * 0.9 - hole * 1.4 - ring * 0.25 - pit * 0.35;\n  let rough = (n2 - 0.5) * 0.12 + pit * 0.12 + seam * 0.08;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 2 天然木材：年輪、纖維、導管\nfn procWood(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let warp = (texNoise(q * 0.35).r - 0.5) * 1.7 + (texNoise(q * 1.2).g - 0.5) * 0.45;\n  let radial = length(vec2f(q.x, q.z)) * 4.2;\n  let ringPhase = radial + warp;\n  let rings = 0.5 + 0.5 * sin(ringPhase * TWO_PI);\n  let late = smoothstep(0.55, 0.9, rings);\n  let fiber = texNoise(vec3f(q.x * 13.0, q.y * 0.7, q.z * 13.0)).b;\n  let pore = smoothstep(0.8, 0.94, texNoise(vec3f(q.x * 24.0, q.y * 1.1, q.z * 24.0)).b) * detail;\n  let knot = smoothstep(0.82, 0.95, texNoise(q * 0.22 + vec3f(7.3, 1.1, 4.7)).r);\n  let mul = vec3f(0.9 - late * 0.26 + (fiber - 0.5) * 0.32 - pore * 0.18 - knot * 0.2, 0.88 - late * 0.28 + (fiber - 0.5) * 0.3 - pore * 0.16 - knot * 0.22, 0.82 - late * 0.3 + (fiber - 0.5) * 0.28 - pore * 0.14 - knot * 0.24);\n  let height = (fiber - 0.5) * 0.5 - pore * 0.9 - late * 0.12 - knot * 0.4;\n  let rough = late * 0.06 + pore * 0.12;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 3 拉絲金屬：沿 Y 方向的方向性細髮絲紋\nfn procBrushedMetal(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let streakA = texNoise(vec3f(q.x * 1.6, q.y * 0.08, q.z * 1.6)).b;\n  let streakB = texNoise(vec3f(q.x * 4.5, q.y * 0.16, q.z * 4.5)).b;\n  let streakC = texNoise(vec3f(q.x * 12.0, q.y * 0.3, q.z * 12.0)).g * detail;\n  let st = streakA * 0.45 + streakB * 0.35 + streakC * 0.2;\n  let scratch = smoothstep(0.86, 0.97, streakB * streakA * 2.2) * detail;\n  let mul = vec3f(1.0 + (st - 0.5) * 0.12 + scratch * 0.1);\n  let height = (st - 0.5) * 0.7 - scratch * 0.4;\n  let rough = (st - 0.5) * 0.16 - scratch * 0.1;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 4 織布：經緯交織微凹凸（triplanar）\nfn weavePattern(uv: vec2f) -> vec2f {\n  let f = uv * 34.0;\n  let cell = floor(f);\n  let fr = fract(f);\n  let over = step(0.5, fract((cell.x + cell.y) * 0.5));\n  let hWarp = sin(fr.x * PI);\n  let hWeft = sin(fr.y * PI);\n  let gentle = 0.75 + 0.25 * sin((f.x + f.y) * PI * 0.5);\n  let h = mix(hWarp, hWeft, over) * gentle;\n  let tone = mix(0.55 + 0.45 * hWarp, 0.55 + 0.45 * hWeft, over);\n  return vec2f(h, tone);\n}\n\nfn procFabric(p: vec3f, n: vec3f, s: f32, detail: f32) -> ProcSample {\n  let w = triWeights(n);\n  let px = weavePattern(p.yz * s);\n  let py = weavePattern(p.xz * s);\n  let pz = weavePattern(p.xy * s);\n  let weave = w.x * px + w.y * py + w.z * pz;\n  let fuzz = texNoise(p * s * 3.5).b;\n  let fuzz2 = texNoise(p * s * 9.0).g * detail;\n  let mul = vec3f(0.84 + weave.y * 0.24 + (fuzz - 0.5) * 0.1);\n  let height = (weave.x - 0.5) * 1.5 + (fuzz - 0.5) * 0.5 + (fuzz2 - 0.5) * 0.25;\n  let rough = (fuzz - 0.5) * 0.1;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 5 石材：色斑、礦脈裂隙、顆粒\nfn procStone(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.3).r;\n  let n2 = texNoise(q * 1.1).g;\n  let veinField = abs(texNoise(q * 0.42 + vec3f(3.1, 1.7, 9.2)).g - 0.5);\n  let crack = (1.0 - smoothstep(0.0, 0.028, veinField)) * smoothstep(0.25, 0.55, n1);\n  let grain = texNoise(q * 4.0).b;\n  let speck = smoothstep(0.82, 0.95, texNoise(q * 9.0).b) * detail;\n  let mul = 0.86 + (n1 - 0.5) * 0.32 + (n2 - 0.5) * 0.2 - crack * 0.4 + speck * 0.25;\n  let height = (n2 - 0.5) * 0.7 + (grain - 0.5) * 0.45 * detail - crack * 0.9 + speck * 0.2;\n  let rough = (n2 - 0.5) * 0.14 + crack * 0.1;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 6 柏油：骨料顆粒與膠結料\nfn procAsphalt(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let agg = texNoise(q * 5.5).a;\n  let agg2 = texNoise(q * 11.0).a;\n  let grain = texNoise(q * 9.0).b;\n  let stone = 1.0 - smoothstep(0.15, 0.5, min(agg, agg2 * 1.15));\n  let mul = 0.72 + stone * 0.5 + (grain - 0.5) * 0.22 * detail;\n  let height = stone * 0.9 + (grain - 0.5) * 0.4;\n  let rough = (grain - 0.5) * 0.1 - stone * 0.05;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 7 泥土：土塊、小石\nfn procSoil(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.55).r;\n  let clump = texNoise(q * 2.8).g;\n  let peb = texNoise(q * 5.0).a;\n  let fine = texNoise(q * 8.0).b * detail;\n  let stone = 1.0 - smoothstep(0.08, 0.32, peb);\n  let mul = 0.78 + (n1 - 0.5) * 0.36 + (clump - 0.5) * 0.22 + stone * 0.22;\n  let height = (clump - 0.5) * 1.2 + stone * 0.7 + (fine - 0.5) * 0.35;\n  let rough = (clump - 0.5) * 0.08;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 8 苔蘚：蓬鬆簇狀\nfn procMoss(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 1.6).r;\n  let tuft = texNoise(q * 5.5).g;\n  let speck = texNoise(q * 12.0).b * detail;\n  let mul = vec3f(0.78 + tuft * 0.36, 0.86 + tuft * 0.26, 0.74 + n1 * 0.2);\n  let height = (tuft - 0.5) * 1.5 + (speck - 0.5) * 0.6;\n  let rough = (speck - 0.5) * 0.08;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 9 白灰泥：抹刀波紋與細孔\nfn procPlaster(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let trowel = texNoise(vec3f(q.x * 0.7, q.y * 2.6, q.z * 0.7)).g;\n  let n2 = texNoise(q * 1.9).r;\n  let pit = smoothstep(0.86, 0.95, texNoise(q * 7.0).b) * detail;\n  let mul = 0.95 + (trowel - 0.5) * 0.09 + (n2 - 0.5) * 0.06 - pit * 0.12;\n  let height = (trowel - 0.5) * 0.55 + (n2 - 0.5) * 0.28 - pit * 0.5;\n  let rough = (n2 - 0.5) * 0.06;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 10 葉片：逐實例色偏（向陽亮綠／內層深橄欖／3–5% 微黃老葉）＋葉脈\nfn procLeaf(p: vec3f, n: vec3f, s: f32, detail: f32, seed: u32) -> ProcSample {\n  let h1 = fract(f32(seed) * 0.6180339887);\n  let h2 = fract(f32(seed) * 0.7548776662);\n  let h3 = fract(f32(seed) * 0.5698402910);\n  var tint = vec3f(1.0);\n  if (h3 < 0.045) {\n    tint = vec3f(2.1, 1.55, 0.42) * (0.82 + 0.36 * h1);\n  } else if (h1 < 0.45) {\n    tint = mix(vec3f(0.60, 0.68, 0.56), vec3f(0.94, 1.0, 0.84), h2);\n  } else {\n    tint = mix(vec3f(1.0, 1.05, 0.86), vec3f(1.34, 1.24, 0.9), h2);\n  }\n  let q = p * s;\n  let mottle = texNoise(q * 1.6).r;\n  // 世界空間葉脈條紋（沿葉片局部座標未知，以 triplanar 投影條紋近似）\n  let w = triWeights(n);\n  let vx = abs(fract(p.z * s * 3.2) - 0.5);\n  let vy = abs(fract(p.x * s * 3.2) - 0.5);\n  let vz = abs(fract(p.y * s * 3.2) - 0.5);\n  let vein = w.x * (1.0 - smoothstep(0.0, 0.08, vx)) + w.y * (1.0 - smoothstep(0.0, 0.08, vy)) + w.z * (1.0 - smoothstep(0.0, 0.08, vz));\n  let fine = texNoise(q * 6.0).b * detail;\n  let mul = tint * (0.86 + 0.26 * mottle) * (1.0 - vein * 0.12) * (0.96 + 0.08 * fine);\n  let height = (mottle - 0.5) * 0.6 - vein * 0.55 + (fine - 0.5) * 0.25;\n  let rough = (mottle - 0.5) * 0.1 + vein * 0.06;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 11 玻璃微塵與水漬\nfn procGlassMicro(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let dustField = texNoise(q * 4.0).b;\n  let dust = smoothstep(0.7, 0.9, dustField) * (0.4 + 0.6 * detail);\n  let stain = smoothstep(0.5, 0.72, texNoise(q * 0.5).g);\n  let smudge = texNoise(q * 1.4).r;\n  let mul = 1.0 - dust * 0.08 - stain * 0.05;\n  let height = dust * 0.45 + stain * 0.35 * smudge;\n  let rough = dust * 0.28 + stain * 0.2 + (smudge - 0.5) * 0.06;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 12 釉面陶瓷：釉面波紋\nfn procCeramic(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let wave = texNoise(vec3f(q.x * 1.1, q.y * 1.5, q.z * 1.1)).g;\n  let peel = texNoise(q * 9.0).b * detail;\n  let mul = 1.0 + (wave - 0.5) * 0.05;\n  let height = (wave - 0.5) * 0.75 + (peel - 0.5) * 0.3;\n  let rough = (wave - 0.5) * 0.05;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 13 玉石：絮狀紋理與色帶\nfn procJade(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.45).r;\n  let n2 = texNoise(q * 1.3).g;\n  let cloud = smoothstep(0.42, 0.72, texNoise(q * 0.7 + vec3f(4.0, 2.0, 1.0)).r);\n  let fine = texNoise(q * 6.0).b * detail;\n  let mul = vec3f(0.86 + n1 * 0.22, 0.92 + n2 * 0.16, 0.88 + cloud * 0.2) * (0.97 + 0.06 * fine);\n  let height = (n1 - 0.5) * 0.45 + (fine - 0.5) * 0.2;\n  let rough = (n2 - 0.5) * 0.07;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// ---------------- 自訂程序化註冊注入區 ----------------\n// __PRISM_CUSTOM_FUNCTIONS__\n\nfn prismProceduralCustom(id: u32, p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample {\n  // __PRISM_CUSTOM_SWITCH__\n  return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0);\n}\n\n// ---------------- 統一評估入口 ----------------\n\nfn evalProcedural(id: u32, p: vec3f, n: vec3f, curv: f32, seed: u32, scale: f32, detail: f32, strength: f32) -> ProcSample {\n  if (id == 0u) {\n    return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0);\n  }\n  if (id >= 64u) {\n    let c = prismProceduralCustom(id, p, n, curv, seed);\n    return applyStrength(c, strength);\n  }\n  let s = max(scale, 1e-4);\n  let d = max(detail, 0.0);\n  switch (id) {\n    case 1u: { return applyStrength(procConcrete(p, s, d), strength); }\n    case 2u: { return applyStrength(procWood(p, s, d), strength); }\n    case 3u: { return applyStrength(procBrushedMetal(p, s, d), strength); }\n    case 4u: { return applyStrength(procFabric(p, n, s, d), strength); }\n    case 5u: { return applyStrength(procStone(p, s, d), strength); }\n    case 6u: { return applyStrength(procAsphalt(p, s, d), strength); }\n    case 7u: { return applyStrength(procSoil(p, s, d), strength); }\n    case 8u: { return applyStrength(procMoss(p, s, d), strength); }\n    case 9u: { return applyStrength(procPlaster(p, s, d), strength); }\n    case 10u: { return applyStrength(procLeaf(p, n, s, d, seed), strength); }\n    case 11u: { return applyStrength(procGlassMicro(p, s, d), strength); }\n    case 12u: { return applyStrength(procCeramic(p, s, d), strength); }\n    case 13u: { return applyStrength(procJade(p, s, d), strength); }\n    default: { return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0); }\n  }\n}\n\n// ---------------- 微凹凸：由程序化高度場擾動法線 ----------------\n\nfn microBumpNormal(N: vec3f, T: vec3f, B: vec3f, p: vec3f, mat: Material, seed: u32) -> vec3f {\n  let bump = mat.micro.x;\n  if (bump <= 0.0 || mat.flags.x == 0u) {\n    return N;\n  }\n  let scale = mat.micro.y;\n  let detail = mat.micro.z;\n  let strength = mat.micro.w;\n  let eps: f32 = 0.0015;\n  let id = mat.flags.x;\n  let h0 = evalProcedural(id, p, N, 0.0, seed, scale, detail, strength).height;\n  let ht = evalProcedural(id, p + T * eps, N, 0.0, seed, scale, detail, strength).height;\n  let hb = evalProcedural(id, p + B * eps, N, 0.0, seed, scale, detail, strength).height;\n  let dhdu = (ht - h0) / eps;\n  let dhdv = (hb - h0) / eps;\n  // 限制斜率避免高頻爆走\n  let su = clamp(dhdu * bump, -1.5, 1.5);\n  let sv = clamp(dhdv * bump, -1.5, 1.5);\n  return normalize(N - T * su - B * sv);\n}\n\n// ---------------- 舊化層（Weathering） ----------------\n\nstruct WeatherResult {\n  albedoMul: vec3f,\n  roughnessAdd: f32,\n  heightAdd: f32,\n};\n\nfn applyWeathering(mat: Material, p: vec3f, n: vec3f, curv: f32, seed: u32) -> WeatherResult {\n  var mul = vec3f(1.0);\n  var roughAdd: f32 = 0.0;\n  var heightAdd: f32 = 0.0;\n\n  let cavity = mat.weathering.x;\n  let edgeWear = mat.weathering.y;\n  let edgeWidth = max(mat.weathering.z, 0.0015);\n  let bottomWet = mat.weathering.w;\n  let wetHeight = mat.weather2.x;\n  let scratches = mat.weather2.y;\n  let dirt = mat.weather2.z;\n\n  // 接縫髒污（Cavity / Crevice AO 近似）：凹曲率 + 低頻孔隙噪聲\n  if (cavity > 0.0 || dirt > 0.0) {\n    let d1 = texNoise(p * 2.4 + vec3f(f32(seed) * 0.017)).g;\n    let drip = texNoise(vec3f(p.x * 3.2, p.y * 0.45, p.z * 3.2)).b;\n    let crevice = max(-curv, 0.0) * 1.25 + smoothstep(0.55, 0.82, d1) * 0.55;\n    let cav = clamp(cavity * crevice, 0.0, 0.85);\n    let dirtAmt = clamp(dirt * (0.35 + 0.65 * smoothstep(0.35, 0.75, d1 * 0.6 + drip * 0.5)), 0.0, 0.85);\n    mul = mul * (1.0 - cav * 0.55) * (1.0 - dirtAmt * 0.32);\n    roughAdd = roughAdd + cav * 0.1 + dirtAmt * 0.12;\n    heightAdd = heightAdd + dirtAmt * 0.15;\n  }\n\n  // 稜角磨損（Edge Wear）：凸曲率 + 高頻崩角噪聲\n  if (edgeWear > 0.0) {\n    let chipFreq = 0.6 / edgeWidth;\n    let chip = texNoise(p * chipFreq).b;\n    let edgeMask = smoothstep(0.015, 0.1, curv) * edgeWear * (0.35 + 0.65 * smoothstep(0.35, 0.65, chip));\n    let wearCol = 1.0 + edgeMask * 0.55;\n    mul = mix(mul, mul * vec3f(wearCol), clamp(edgeMask * 1.4, 0.0, 1.0));\n    roughAdd = roughAdd + edgeMask * 0.14;\n    heightAdd = heightAdd - edgeMask * 0.25;\n  }\n\n  // 底部潮濕：低於 wetHeight 的區域變暗、變光滑\n  if (bottomWet > 0.0) {\n    let wet = bottomWet * (1.0 - smoothstep(wetHeight - 0.05, wetHeight + 0.015, p.y));\n    let dampNoise = 0.75 + 0.25 * texNoise(p * 5.0).g;\n    let w = clamp(wet * dampNoise, 0.0, 1.0);\n    mul = mul * (1.0 - w * 0.42);\n    roughAdd = roughAdd - w * 0.38;\n  }\n\n  // 細微表面刮痕\n  if (scratches > 0.0) {\n    let st = texNoise(vec3f(p.x * 52.0, p.y * 2.0, p.z * 52.0)).b * texNoise(p * 7.0 + vec3f(2.0)).g;\n    let sc = smoothstep(0.34, 0.5, st) * scratches;\n    mul = mul * (1.0 + sc * 0.22);\n    roughAdd = roughAdd + sc * 0.22;\n    heightAdd = heightAdd + sc * 0.1;\n  }\n\n  return WeatherResult(mul, roughAdd, heightAdd);\n}\n\n// ---------------- 水面波紋擾動法線 ----------------\n\nfn waterRippleNormal(worldXZ: vec2f, time: f32, scale: f32, strength: f32) -> vec3f {\n  let p = worldXZ * scale;\n  let t = time;\n  var g = vec2f(0.0, 0.0);\n  g = g + vec2f(1.0, 0.35) * cos(dot(p, vec2f(1.0, 0.35)) * 2.1 + t * 1.15) * 0.5;\n  g = g + vec2f(-0.45, 1.0) * cos(dot(p, vec2f(-0.45, 1.0)) * 3.3 + t * 1.5) * 0.32;\n  g = g + vec2f(0.7, -0.8) * cos(dot(p, vec2f(0.7, -0.8)) * 5.7 + t * 2.05) * 0.18;\n  let e: f32 = 0.03;\n  let tt = t * 0.22;\n  let n0 = texNoise(vec3f(p.x, p.y, tt)).b;\n  let nx = texNoise(vec3f(p.x + e, p.y, tt)).b;\n  let ny = texNoise(vec3f(p.x, p.y + e, tt)).b;\n  g = g + vec2f(nx - n0, ny - n0) * (10.0 / e) * 0.06;\n  let st = clamp(strength, 0.0, 1.0);\n  g = g * st;\n  return normalize(vec3f(-g.x, 1.0, -g.y));\n}\n",
+  "procedural.wgsl": "// PrismRT procedural.wgsl — 3D 程序化微紋理（噪聲體積 + Triplanar）、微凹凸、舊化層、水面波紋\n// 需與 entry shader 共用全域：noiseTex / noiseSampler / params（皆由 entry 宣告）\n\nfn texNoise(p: vec3f) -> vec4f {\n  return textureSampleLevel(noiseTex, noiseSampler, p, 0.0);\n}\n\nfn triWeights(n: vec3f) -> vec3f {\n  let w = pow(abs(n) + vec3f(1e-4), vec3f(4.0));\n  return w / max(w.x + w.y + w.z, 1e-6);\n}\n\nfn applyStrength(r: ProcSample, k: f32) -> ProcSample {\n  return ProcSample(\n    mix(vec3f(1.0), r.albedoMul, k),\n    r.height * k,\n    r.roughnessAdd * k,\n    mix(1.0, r.ao, k)\n  );\n}\n\n// ---------------- 各程序化圖案（座標 q = pWorld * proceduralScale） ----------------\n\n// 1 清水模：板縫、對拉螺栓孔、細砂孔洞、色斑\nfn procConcrete(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.35).r;\n  let n2 = texNoise(q * 1.4).g;\n  let pore = texNoise(q * 6.0).b;\n  // 板縫：垂直縫（每 1.0 q）、水平縫（每 0.5 q）\n  let dx = abs(fract(q.x + 0.5) - 0.5);\n  let dy = abs(fract(q.y * 2.0 + 0.5) - 0.5) * 0.5;\n  let seam = 1.0 - smoothstep(0.0, 0.012, min(dx, dy));\n  // 對拉螺栓孔：每塊板中央\n  let hx = fract(q.x) - 0.5;\n  let hy = fract(q.y * 2.0) - 0.5;\n  let hr = length(vec2f(hx, hy * 0.5));\n  let hole = 1.0 - smoothstep(0.022, 0.04, hr);\n  let ring = (1.0 - smoothstep(0.04, 0.07, hr)) * smoothstep(0.022, 0.04, hr);\n  let pit = smoothstep(0.74, 0.9, pore) * (0.4 + 0.6 * detail);\n  var mul = 1.0 + (n1 - 0.5) * 0.2 + (n2 - 0.5) * 0.1;\n  mul = mul - seam * 0.22 - hole * 0.5 - ring * 0.08 - pit * 0.22;\n  let height = (n2 - 0.5) * 0.18 + (pore - 0.5) * 0.1 * detail - seam * 0.9 - hole * 1.4 - ring * 0.25 - pit * 0.35;\n  let rough = (n2 - 0.5) * 0.12 + pit * 0.12 + seam * 0.08;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 2 天然木材：年輪、纖維、導管\nfn procWood(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let warp = (texNoise(q * 0.35).r - 0.5) * 1.7 + (texNoise(q * 1.2).g - 0.5) * 0.45;\n  let radial = length(vec2f(q.x, q.z)) * 4.2;\n  let ringPhase = radial + warp;\n  let rings = 0.5 + 0.5 * sin(ringPhase * TWO_PI);\n  let late = smoothstep(0.55, 0.9, rings);\n  let fiber = texNoise(vec3f(q.x * 13.0, q.y * 0.7, q.z * 13.0)).b;\n  let pore = smoothstep(0.8, 0.94, texNoise(vec3f(q.x * 24.0, q.y * 1.1, q.z * 24.0)).b) * detail;\n  let knot = smoothstep(0.82, 0.95, texNoise(q * 0.22 + vec3f(7.3, 1.1, 4.7)).r);\n  let mul = vec3f(0.9 - late * 0.26 + (fiber - 0.5) * 0.32 - pore * 0.18 - knot * 0.2, 0.88 - late * 0.28 + (fiber - 0.5) * 0.3 - pore * 0.16 - knot * 0.22, 0.82 - late * 0.3 + (fiber - 0.5) * 0.28 - pore * 0.14 - knot * 0.24);\n  let height = (fiber - 0.5) * 0.5 - pore * 0.9 - late * 0.12 - knot * 0.4;\n  let rough = late * 0.06 + pore * 0.12;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 3 拉絲金屬：沿 Y 方向的方向性細髮絲紋\nfn procBrushedMetal(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let streakA = texNoise(vec3f(q.x * 1.6, q.y * 0.08, q.z * 1.6)).b;\n  let streakB = texNoise(vec3f(q.x * 4.5, q.y * 0.16, q.z * 4.5)).b;\n  let streakC = texNoise(vec3f(q.x * 12.0, q.y * 0.3, q.z * 12.0)).g * detail;\n  let st = streakA * 0.45 + streakB * 0.35 + streakC * 0.2;\n  let scratch = smoothstep(0.86, 0.97, streakB * streakA * 2.2) * detail;\n  let mul = vec3f(1.0 + (st - 0.5) * 0.12 + scratch * 0.1);\n  let height = (st - 0.5) * 0.7 - scratch * 0.4;\n  let rough = (st - 0.5) * 0.16 - scratch * 0.1;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 4 織布：經緯交織微凹凸（triplanar）\nfn weavePattern(uv: vec2f) -> vec2f {\n  let f = uv * 34.0;\n  let cell = floor(f);\n  let fr = fract(f);\n  let over = step(0.5, fract((cell.x + cell.y) * 0.5));\n  let hWarp = sin(fr.x * PI);\n  let hWeft = sin(fr.y * PI);\n  let gentle = 0.75 + 0.25 * sin((f.x + f.y) * PI * 0.5);\n  let h = mix(hWarp, hWeft, over) * gentle;\n  let tone = mix(0.55 + 0.45 * hWarp, 0.55 + 0.45 * hWeft, over);\n  return vec2f(h, tone);\n}\n\nfn procFabric(p: vec3f, n: vec3f, s: f32, detail: f32) -> ProcSample {\n  let w = triWeights(n);\n  let px = weavePattern(p.yz * s);\n  let py = weavePattern(p.xz * s);\n  let pz = weavePattern(p.xy * s);\n  let weave = w.x * px + w.y * py + w.z * pz;\n  let fuzz = texNoise(p * s * 3.5).b;\n  let fuzz2 = texNoise(p * s * 9.0).g * detail;\n  let mul = vec3f(0.84 + weave.y * 0.24 + (fuzz - 0.5) * 0.1);\n  let height = (weave.x - 0.5) * 1.5 + (fuzz - 0.5) * 0.5 + (fuzz2 - 0.5) * 0.25;\n  let rough = (fuzz - 0.5) * 0.1;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 5 石材：色斑、礦脈裂隙、顆粒\nfn procStone(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.3).r;\n  let n2 = texNoise(q * 1.1).g;\n  let veinField = abs(texNoise(q * 0.42 + vec3f(3.1, 1.7, 9.2)).g - 0.5);\n  let crack = (1.0 - smoothstep(0.0, 0.028, veinField)) * smoothstep(0.25, 0.55, n1);\n  let grain = texNoise(q * 4.0).b;\n  let speck = smoothstep(0.82, 0.95, texNoise(q * 9.0).b) * detail;\n  let mul = 0.86 + (n1 - 0.5) * 0.32 + (n2 - 0.5) * 0.2 - crack * 0.4 + speck * 0.25;\n  let height = (n2 - 0.5) * 0.7 + (grain - 0.5) * 0.45 * detail - crack * 0.9 + speck * 0.2;\n  let rough = (n2 - 0.5) * 0.14 + crack * 0.1;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 6 柏油：骨料顆粒與膠結料\nfn procAsphalt(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let agg = texNoise(q * 5.5).a;\n  let agg2 = texNoise(q * 11.0).a;\n  let grain = texNoise(q * 9.0).b;\n  let stone = 1.0 - smoothstep(0.15, 0.5, min(agg, agg2 * 1.15));\n  let mul = 0.72 + stone * 0.5 + (grain - 0.5) * 0.22 * detail;\n  let height = stone * 0.9 + (grain - 0.5) * 0.4;\n  let rough = (grain - 0.5) * 0.1 - stone * 0.05;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 7 泥土：土塊、小石\nfn procSoil(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.55).r;\n  let clump = texNoise(q * 2.8).g;\n  let peb = texNoise(q * 5.0).a;\n  let fine = texNoise(q * 8.0).b * detail;\n  let stone = 1.0 - smoothstep(0.08, 0.32, peb);\n  let mul = 0.78 + (n1 - 0.5) * 0.36 + (clump - 0.5) * 0.22 + stone * 0.22;\n  let height = (clump - 0.5) * 1.2 + stone * 0.7 + (fine - 0.5) * 0.35;\n  let rough = (clump - 0.5) * 0.08;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 8 苔蘚：蓬鬆簇狀\nfn procMoss(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 1.6).r;\n  let tuft = texNoise(q * 5.5).g;\n  let speck = texNoise(q * 12.0).b * detail;\n  let mul = vec3f(0.78 + tuft * 0.36, 0.86 + tuft * 0.26, 0.74 + n1 * 0.2);\n  let height = (tuft - 0.5) * 1.5 + (speck - 0.5) * 0.6;\n  let rough = (speck - 0.5) * 0.08;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 9 白灰泥：抹刀波紋與細孔\nfn procPlaster(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let trowel = texNoise(vec3f(q.x * 0.7, q.y * 2.6, q.z * 0.7)).g;\n  let n2 = texNoise(q * 1.9).r;\n  let pit = smoothstep(0.86, 0.95, texNoise(q * 7.0).b) * detail;\n  let mul = 0.95 + (trowel - 0.5) * 0.09 + (n2 - 0.5) * 0.06 - pit * 0.12;\n  let height = (trowel - 0.5) * 0.55 + (n2 - 0.5) * 0.28 - pit * 0.5;\n  let rough = (n2 - 0.5) * 0.06;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 10 葉片：逐實例色偏（向陽亮綠／內層深橄欖／3–5% 微黃老葉）＋葉脈\nfn procLeaf(p: vec3f, n: vec3f, s: f32, detail: f32, seed: u32) -> ProcSample {\n  let h1 = fract(f32(seed) * 0.6180339887);\n  let h2 = fract(f32(seed) * 0.7548776662);\n  let h3 = fract(f32(seed) * 0.5698402910);\n  var tint = vec3f(1.0);\n  if (h3 < 0.045) {\n    tint = vec3f(2.1, 1.55, 0.42) * (0.82 + 0.36 * h1);\n  } else if (h1 < 0.45) {\n    tint = mix(vec3f(0.60, 0.68, 0.56), vec3f(0.94, 1.0, 0.84), h2);\n  } else {\n    tint = mix(vec3f(1.0, 1.05, 0.86), vec3f(1.34, 1.24, 0.9), h2);\n  }\n  let q = p * s;\n  let mottle = texNoise(q * 1.6).r;\n  // 世界空間葉脈條紋（沿葉片局部座標未知，以 triplanar 投影條紋近似）\n  let w = triWeights(n);\n  let vx = abs(fract(p.z * s * 3.2) - 0.5);\n  let vy = abs(fract(p.x * s * 3.2) - 0.5);\n  let vz = abs(fract(p.y * s * 3.2) - 0.5);\n  let vein = w.x * (1.0 - smoothstep(0.0, 0.08, vx)) + w.y * (1.0 - smoothstep(0.0, 0.08, vy)) + w.z * (1.0 - smoothstep(0.0, 0.08, vz));\n  let fine = texNoise(q * 6.0).b * detail;\n  let mul = tint * (0.86 + 0.26 * mottle) * (1.0 - vein * 0.12) * (0.96 + 0.08 * fine);\n  let height = (mottle - 0.5) * 0.6 - vein * 0.55 + (fine - 0.5) * 0.25;\n  let rough = (mottle - 0.5) * 0.1 + vein * 0.06;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 11 玻璃微塵與水漬\nfn procGlassMicro(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let dustField = texNoise(q * 4.0).b;\n  let dust = smoothstep(0.7, 0.9, dustField) * (0.4 + 0.6 * detail);\n  let stain = smoothstep(0.5, 0.72, texNoise(q * 0.5).g);\n  let smudge = texNoise(q * 1.4).r;\n  let mul = 1.0 - dust * 0.08 - stain * 0.05;\n  let height = dust * 0.45 + stain * 0.35 * smudge;\n  let rough = dust * 0.28 + stain * 0.2 + (smudge - 0.5) * 0.06;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 12 釉面陶瓷：釉面波紋\nfn procCeramic(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let wave = texNoise(vec3f(q.x * 1.1, q.y * 1.5, q.z * 1.1)).g;\n  let peel = texNoise(q * 9.0).b * detail;\n  let mul = 1.0 + (wave - 0.5) * 0.05;\n  let height = (wave - 0.5) * 0.75 + (peel - 0.5) * 0.3;\n  let rough = (wave - 0.5) * 0.05;\n  return ProcSample(vec3f(mul), height, rough, 1.0);\n}\n\n// 13 玉石：絮狀紋理與色帶\nfn procJade(p: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let n1 = texNoise(q * 0.45).r;\n  let n2 = texNoise(q * 1.3).g;\n  let cloud = smoothstep(0.42, 0.72, texNoise(q * 0.7 + vec3f(4.0, 2.0, 1.0)).r);\n  let fine = texNoise(q * 6.0).b * detail;\n  let mul = vec3f(0.86 + n1 * 0.22, 0.92 + n2 * 0.16, 0.88 + cloud * 0.2) * (0.97 + 0.06 * fine);\n  let height = (n1 - 0.5) * 0.45 + (fine - 0.5) * 0.2;\n  let rough = (n2 - 0.5) * 0.07;\n  return ProcSample(mul, height, rough, 1.0);\n}\n\n// 14 錯縫磚牆：0.5 × 0.19 交錯磚塊、砂漿縫、逐磚色差與高度抖動\nfn procHash12(v: vec2f) -> f32 {\n  var p = fract(vec3f(v.x, v.y, v.x) * 0.1031);\n  p = p + vec3f(dot(p, p.yzx + vec3f(33.33)));\n  return fract((p.x + p.y) * p.z);\n}\n\nfn brickFace(uv: vec2f) -> ProcSample {\n  let bw: f32 = 0.5;\n  let bh: f32 = 0.19;\n  let ny = uv.y / bh;\n  let row = floor(ny);\n  let odd = row - 2.0 * floor(row * 0.5);\n  let nx = uv.x / bw + odd * 0.5;\n  let col = floor(nx);\n  let fx = nx - col;\n  let fy = ny - row;\n  let edge = min(min(fx, 1.0 - fx) * bw, min(fy, 1.0 - fy) * bh);\n  let mortar = 1.0 - smoothstep(0.004, 0.012, edge);\n  let bevel = 1.0 - smoothstep(0.010, 0.032, edge);\n  let h1 = procHash12(vec2f(col + 5.0, row + 11.0));\n  let h2 = procHash12(vec2f(col + 41.0, row - 17.0));\n  let h3 = procHash12(vec2f(col - 29.0, row + 61.0));\n  // 逐磚色調（暖紅棕為主，略帶冷暖差）\n  let tone = 0.86 + 0.26 * h1;\n  let brickMul = vec3f(\n    tone * (0.98 + 0.06 * h2),\n    tone * (0.94 + 0.08 * h2),\n    tone * (0.92 + 0.10 * h3)\n  );\n  let mortarMul = vec3f(0.52, 0.53, 0.55) * (0.82 + 0.3 * h2);\n  let mul = mix(brickMul, mortarMul, mortar);\n  // 磚面微幅高度抖動 + 邊緣倒角；砂漿為凹陷低點\n  let jitter = (h3 - 0.5) * 0.3 + (h2 - 0.5) * 0.12;\n  let faceH = 0.55 + jitter - bevel * 0.35;\n  let height = mix(faceH, -0.8, mortar);\n  let rough = mix((h1 - 0.5) * 0.12, 0.2, mortar);\n  let ao = clamp(mix(1.0, 0.55, mortar) * (1.0 - bevel * 0.25), 0.0, 1.0);\n  return ProcSample(mul, height, rough, ao);\n}\n\nfn procBrick(p: vec3f, n: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let dt = clamp(detail, 0.0, 2.0);\n  let an = abs(n);\n  // 硬式 triplanar 投影：結構化磚紋只取主軸平面，避免混合造成鬼影\n  var cell: ProcSample;\n  if (an.z >= an.x && an.z >= an.y) {\n    cell = brickFace(q.xy);\n  } else if (an.x >= an.y) {\n    cell = brickFace(q.zy);\n  } else {\n    cell = brickFace(q.xz);\n  }\n  let low = texNoise(q * 0.8 + vec3f(2.3, 5.1, 1.7)).r;\n  let grain = texNoise(q * 10.0).b;\n  let grainMul = (0.92 + 0.14 * low) * (0.95 + 0.08 * grain * dt);\n  let mul = cell.albedoMul * grainMul;\n  let height = cell.height + (grain - 0.5) * 0.18 * dt;\n  let rough = cell.roughnessAdd + (low - 0.5) * 0.08;\n  let ao = clamp(cell.ao, 0.0, 1.0);\n  return ProcSample(mul, height, rough, ao);\n}\n\n// 15 和瓦屋頂：沿坡面延伸的圓弧瓦壟 × 0.3 寬、0.42 長的疊瓦階梯\nfn roofTileCell(uv: vec2f) -> ProcSample {\n  let tw: f32 = 0.3;\n  let tl: f32 = 0.42;\n  let nx = uv.x / tw;\n  let ny = uv.y / tl;\n  let col = floor(nx);\n  let row = floor(ny);\n  let ux = nx - col;\n  let vy = ny - row;\n  // 圓弧瓦壟（谷 0、脊 1）與疊瓦階梯（v 順坡遞增，接縫處落階）\n  let hump = 0.5 - 0.5 * cos(TWO_PI * ux);\n  let ridge = pow(max(hump, 0.0), 0.85);\n  let valley = 1.0 - smoothstep(0.0, 0.5, hump);\n  let stepShadow = 1.0 - smoothstep(0.0, 0.26, vy);\n  let lip = smoothstep(0.84, 1.0, vy);\n  let h1 = procHash12(vec2f(col + 13.0, row + 29.0));\n  let h2 = procHash12(vec2f(col - 31.0, row + 7.0));\n  let jitter = (h1 - 0.5) * 0.14;\n  let height = ridge * 1.1 + vy * 0.6 + lip * 0.22 + jitter - stepShadow * 0.5;\n  let shade = (0.78 + 0.24 * ridge) * (1.0 - 0.42 * stepShadow) * (0.94 + 0.12 * h2);\n  let tint = mix(vec3f(0.9, 0.94, 1.0), vec3f(1.0), ridge);\n  let mul = tint * shade;\n  let rough = 0.05 + valley * 0.16 + stepShadow * 0.24 + lip * 0.06 + (h2 - 0.5) * 0.06;\n  let ao = clamp((0.6 + 0.4 * ridge) * (1.0 - 0.42 * stepShadow) * (1.0 - 0.18 * lip), 0.0, 1.0);\n  return ProcSample(mul, height, rough, ao);\n}\n\nfn procRoofTile(p: vec3f, n: vec3f, s: f32, detail: f32) -> ProcSample {\n  let q = p * s;\n  let dt = clamp(detail, 0.0, 2.0);\n  let an = abs(n);\n  // 屋頂主導時投影至 XZ，其餘依法線主軸投影至立面，避免多面疊加鬼影\n  var cell: ProcSample;\n  if (an.y >= 0.45 || (an.y >= an.x && an.y >= an.z)) {\n    // 以法線水平分量為下坡方向（法線翻面時取反），瓦壟沿落水線延伸\n    let h = select(-n.xz, n.xz, n.y >= 0.0);\n    let hl = length(h);\n    let dir = select(vec2f(0.0, 1.0), h / max(hl, 1e-6), hl > 1e-4);\n    let side = vec2f(-dir.y, dir.x);\n    cell = roofTileCell(vec2f(dot(q.xz, side), dot(q.xz, dir)));\n  } else if (an.z >= an.x) {\n    // XY 面（法線 Z）：u 沿 X、v 沿 -Y（順坡向下）\n    cell = roofTileCell(vec2f(q.x, -q.y));\n  } else {\n    // ZY 面（法線 X）：u 沿 Z、v 沿 -Y\n    cell = roofTileCell(vec2f(q.z, -q.y));\n  }\n  let grime = texNoise(q * 1.3 + vec3f(7.0, 3.0, 5.0)).g;\n  let fine = texNoise(q * 11.0).b;\n  let dust = (0.92 + 0.14 * grime) * (0.96 + 0.08 * fine * dt);\n  let mul = cell.albedoMul * dust;\n  let height = cell.height + (fine - 0.5) * 0.15 * dt;\n  let rough = cell.roughnessAdd + (grime - 0.5) * 0.06;\n  let ao = clamp(cell.ao, 0.0, 1.0);\n  return ProcSample(mul, height, rough, ao);\n}\n\n// ---------------- 自訂程序化註冊注入區 ----------------\n// __PRISM_CUSTOM_FUNCTIONS__\n\nfn prismProceduralCustom(id: u32, p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample {\n  // __PRISM_CUSTOM_SWITCH__\n  return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0);\n}\n\n// ---------------- 統一評估入口 ----------------\n\nfn evalProcedural(id: u32, p: vec3f, n: vec3f, curv: f32, seed: u32, scale: f32, detail: f32, strength: f32) -> ProcSample {\n  if (id == 0u) {\n    return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0);\n  }\n  if (id >= 64u) {\n    let c = prismProceduralCustom(id, p, n, curv, seed);\n    return applyStrength(c, strength);\n  }\n  let s = max(scale, 1e-4);\n  let d = max(detail, 0.0);\n  switch (id) {\n    case 1u: { return applyStrength(procConcrete(p, s, d), strength); }\n    case 2u: { return applyStrength(procWood(p, s, d), strength); }\n    case 3u: { return applyStrength(procBrushedMetal(p, s, d), strength); }\n    case 4u: { return applyStrength(procFabric(p, n, s, d), strength); }\n    case 5u: { return applyStrength(procStone(p, s, d), strength); }\n    case 6u: { return applyStrength(procAsphalt(p, s, d), strength); }\n    case 7u: { return applyStrength(procSoil(p, s, d), strength); }\n    case 8u: { return applyStrength(procMoss(p, s, d), strength); }\n    case 9u: { return applyStrength(procPlaster(p, s, d), strength); }\n    case 10u: { return applyStrength(procLeaf(p, n, s, d, seed), strength); }\n    case 11u: { return applyStrength(procGlassMicro(p, s, d), strength); }\n    case 12u: { return applyStrength(procCeramic(p, s, d), strength); }\n    case 13u: { return applyStrength(procJade(p, s, d), strength); }\n    case 14u: { return applyStrength(procBrick(p, n, s, d), strength); }\n    case 15u: { return applyStrength(procRoofTile(p, n, s, d), strength); }\n    default: { return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0); }\n  }\n}\n\n// ---------------- 微凹凸：由程序化高度場擾動法線 ----------------\n\nfn microBumpNormal(N: vec3f, T: vec3f, B: vec3f, p: vec3f, mat: Material, seed: u32) -> vec3f {\n  let bump = mat.micro.x;\n  if (bump <= 0.0 || mat.flags.x == 0u) {\n    return N;\n  }\n  let scale = mat.micro.y;\n  let detail = mat.micro.z;\n  let strength = mat.micro.w;\n  let eps: f32 = 0.0015;\n  let id = mat.flags.x;\n  let h0 = evalProcedural(id, p, N, 0.0, seed, scale, detail, strength).height;\n  let ht = evalProcedural(id, p + T * eps, N, 0.0, seed, scale, detail, strength).height;\n  let hb = evalProcedural(id, p + B * eps, N, 0.0, seed, scale, detail, strength).height;\n  let dhdu = (ht - h0) / eps;\n  let dhdv = (hb - h0) / eps;\n  // 限制斜率避免高頻爆走\n  let su = clamp(dhdu * bump, -1.5, 1.5);\n  let sv = clamp(dhdv * bump, -1.5, 1.5);\n  return normalize(N - T * su - B * sv);\n}\n\n// ---------------- 舊化層（Weathering） ----------------\n\nstruct WeatherResult {\n  albedoMul: vec3f,\n  roughnessAdd: f32,\n  heightAdd: f32,\n};\n\nfn applyWeathering(mat: Material, p: vec3f, n: vec3f, curv: f32, seed: u32) -> WeatherResult {\n  var mul = vec3f(1.0);\n  var roughAdd: f32 = 0.0;\n  var heightAdd: f32 = 0.0;\n\n  let cavity = mat.weathering.x;\n  let edgeWear = mat.weathering.y;\n  let edgeWidth = max(mat.weathering.z, 0.0015);\n  let bottomWet = mat.weathering.w;\n  let wetHeight = mat.weather2.x;\n  let scratches = mat.weather2.y;\n  let dirt = mat.weather2.z;\n\n  // 接縫髒污（Cavity / Crevice AO 近似）：凹曲率 + 低頻孔隙噪聲\n  if (cavity > 0.0 || dirt > 0.0) {\n    let d1 = texNoise(p * 2.4 + vec3f(f32(seed) * 0.017)).g;\n    let drip = texNoise(vec3f(p.x * 3.2, p.y * 0.45, p.z * 3.2)).b;\n    let crevice = max(-curv, 0.0) * 1.25 + smoothstep(0.55, 0.82, d1) * 0.55;\n    let cav = clamp(cavity * crevice, 0.0, 0.85);\n    let dirtAmt = clamp(dirt * (0.35 + 0.65 * smoothstep(0.35, 0.75, d1 * 0.6 + drip * 0.5)), 0.0, 0.85);\n    mul = mul * (1.0 - cav * 0.55) * (1.0 - dirtAmt * 0.32);\n    roughAdd = roughAdd + cav * 0.1 + dirtAmt * 0.12;\n    heightAdd = heightAdd + dirtAmt * 0.15;\n  }\n\n  // 稜角磨損（Edge Wear）：凸曲率 + 高頻崩角噪聲\n  if (edgeWear > 0.0) {\n    let chipFreq = 0.6 / edgeWidth;\n    let chip = texNoise(p * chipFreq).b;\n    let edgeMask = smoothstep(0.015, 0.1, curv) * edgeWear * (0.35 + 0.65 * smoothstep(0.35, 0.65, chip));\n    let wearCol = 1.0 + edgeMask * 0.55;\n    mul = mix(mul, mul * vec3f(wearCol), clamp(edgeMask * 1.4, 0.0, 1.0));\n    roughAdd = roughAdd + edgeMask * 0.14;\n    heightAdd = heightAdd - edgeMask * 0.25;\n  }\n\n  // 底部潮濕：低於 wetHeight 的區域變暗、變光滑\n  if (bottomWet > 0.0) {\n    let wet = bottomWet * (1.0 - smoothstep(wetHeight - 0.05, wetHeight + 0.015, p.y));\n    let dampNoise = 0.75 + 0.25 * texNoise(p * 5.0).g;\n    let w = clamp(wet * dampNoise, 0.0, 1.0);\n    mul = mul * (1.0 - w * 0.42);\n    roughAdd = roughAdd - w * 0.38;\n  }\n\n  // 細微表面刮痕\n  if (scratches > 0.0) {\n    let st = texNoise(vec3f(p.x * 52.0, p.y * 2.0, p.z * 52.0)).b * texNoise(p * 7.0 + vec3f(2.0)).g;\n    let sc = smoothstep(0.34, 0.5, st) * scratches;\n    mul = mul * (1.0 + sc * 0.22);\n    roughAdd = roughAdd + sc * 0.22;\n    heightAdd = heightAdd + sc * 0.1;\n  }\n\n  return WeatherResult(mul, roughAdd, heightAdd);\n}\n\n// ---------------- 水面波紋擾動法線 ----------------\n\nfn waterRippleNormal(worldXZ: vec2f, time: f32, scale: f32, strength: f32) -> vec3f {\n  let p = worldXZ * scale;\n  let t = time;\n  var g = vec2f(0.0, 0.0);\n  g = g + vec2f(1.0, 0.35) * cos(dot(p, vec2f(1.0, 0.35)) * 2.1 + t * 1.15) * 0.5;\n  g = g + vec2f(-0.45, 1.0) * cos(dot(p, vec2f(-0.45, 1.0)) * 3.3 + t * 1.5) * 0.32;\n  g = g + vec2f(0.7, -0.8) * cos(dot(p, vec2f(0.7, -0.8)) * 5.7 + t * 2.05) * 0.18;\n  let e: f32 = 0.03;\n  let tt = t * 0.22;\n  let n0 = texNoise(vec3f(p.x, p.y, tt)).b;\n  let nx = texNoise(vec3f(p.x + e, p.y, tt)).b;\n  let ny = texNoise(vec3f(p.x, p.y + e, tt)).b;\n  g = g + vec2f(nx - n0, ny - n0) * (10.0 / e) * 0.06;\n  let st = clamp(strength, 0.0, 1.0);\n  g = g * st;\n  return normalize(vec3f(-g.x, 1.0, -g.y));\n}\n",
 };
 globalThis.__PRISM_INLINE_SHADERS__ = INLINED_SHADERS;
 
@@ -792,13 +793,14 @@ const FRAME_PARAM_OFFSETS = {
   emissive: 144,
   misc: 160,
   fogAlbedo: 176,
-  reserved0: 192,
-  reserved1: 208,
+  skyClouds: 192,
+  skyStars: 208,
   reserved2: 224,
   reserved3: 240,
 };
 const SHADOW_UBO_OFFSETS = { right: 0, up: 16, dir: 32, origin: 48 };
 const DENOISE_PARAM_OFFSETS = { info: 0, res: 16, sigmas: 32, mix: 48 };
+// reserved0 (offset 32) 用作 flare：(flareStrength, flareW, flareH, pad)
 const BLIT_PARAM_OFFSETS = { resolution: 0, output: 16, reserved0: 32, reserved1: 48 };
 const SSAO_PARAM_OFFSETS = { res: 0, params: 16, reserved0: 32, reserved1: 48 };
 
@@ -1063,6 +1065,8 @@ const PROCEDURAL_IDS = Object.freeze({
   glassMicro: 11,
   ceramic: 12,
   jade: 13,
+  brick: 14,
+  roofTile: 15,
 });
 
 const customProcedurals = new Map(); // name -> { id, wgsl }
@@ -1415,6 +1419,14 @@ P('wood', {
 P('oak', { preset: 'wood', name: 'oak', color: 0x9b7748 });
 P('walnut', { preset: 'wood', name: 'walnut', color: 0x5e4127, roughness: 0.55 });
 
+P('teak', { preset: 'wood', name: 'teak', color: 0xa67a4e, roughness: 0.56 });
+P('pine', { preset: 'wood', name: 'pine', color: 0xd2a878, roughness: 0.66 });
+P('birch', { preset: 'wood', name: 'birch', color: 0xd8c9a8, roughness: 0.58 });
+P('bamboo', { preset: 'wood', name: 'bamboo', color: 0xb9a55a, roughness: 0.48, clearcoat: 0.25, proceduralScale: 8.0 });
+P('darkWood', { preset: 'wood', name: 'darkWood', color: 0x2e2118, roughness: 0.58 });
+P('lacqueredWood', { preset: 'wood', name: 'lacqueredWood', color: 0x6e1410, roughness: 0.28, clearcoat: 0.85, clearcoatRoughness: 0.08, dirt: 0.05, roughnessVariation: 0.04 });
+P('vermilion', { preset: 'wood', name: 'vermilion', color: 0xd23a1e, roughness: 0.32, clearcoat: 0.75, clearcoatRoughness: 0.08, proceduralScale: 2.4, edgeWear: 0.3 });
+
 P('brushedMetal', {
   name: 'brushedMetal', color: 0xcfd2d6, metallic: 1, roughness: 0.32,
   anisotropy: 0.78, procedural: 'brushedMetal', proceduralScale: 6.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
@@ -1425,6 +1437,19 @@ P('steel', { preset: 'brushedMetal', name: 'steel', color: 0xb9bcc0, roughness: 
 P('aluminum', { preset: 'brushedMetal', name: 'aluminum', color: 0xd6d8db, roughness: 0.27, anisotropy: 0.62 });
 P('brass', { preset: 'brushedMetal', name: 'brass', color: 0xd4a84a, roughness: 0.28, anisotropy: 0.55 });
 P('copper', { preset: 'brushedMetal', name: 'copper', color: 0xd07a56, roughness: 0.3, anisotropy: 0.5 });
+P('bronze', { preset: 'brushedMetal', name: 'bronze', color: 0x9a6a3a, roughness: 0.38, anisotropy: 0.55 });
+P('gold', { preset: 'brushedMetal', name: 'gold', color: 0xffd27a, roughness: 0.22, anisotropy: 0.6 });
+P('silver', { preset: 'brushedMetal', name: 'silver', color: 0xe8e8ea, roughness: 0.16, anisotropy: 0.45 });
+P('chrome', {
+  preset: 'brushedMetal', name: 'chrome', color: 0xf2f3f5, roughness: 0.06, anisotropy: 0,
+  microBump: 0.00008, edgeWear: 0.1, scratches: 0.06, dirt: 0.03, roughnessVariation: 0.02,
+});
+P('iron', { preset: 'brushedMetal', name: 'iron', color: 0x5a5c60, roughness: 0.62, anisotropy: 0.4, dirt: 0.25, scratches: 0.3 });
+P('titanium', { preset: 'brushedMetal', name: 'titanium', color: 0xa9adb2, roughness: 0.34, anisotropy: 0.5 });
+P('rust', {
+  preset: 'stone', name: 'rust', color: 0x8a4a2a, metallic: 0.25, roughness: 0.88,
+  proceduralScale: 5.0, microBump: 0.004, cavity: 0.3, edgeWear: 0.15, dirt: 0.35,
+});
 
 P('fabric', {
   name: 'fabric', color: 0x8f8478, roughness: 0.9, metallic: 0,
@@ -1435,6 +1460,19 @@ P('fabric', {
 
 P('linen', { preset: 'fabric', name: 'linen', color: 0xd8cfbf, sheen: 0.65 });
 P('velvet', { preset: 'fabric', name: 'velvet', color: 0x4a2230, sheen: 1.0, sheenRoughness: 0.35, roughness: 0.95 });
+P('suede', { preset: 'fabric', name: 'suede', color: 0x8a6a4a, roughness: 0.92, sheen: 0.9, sheenRoughness: 0.7, proceduralScale: 22.0, microBump: 0.001 });
+P('silk', {
+  preset: 'fabric', name: 'silk', color: 0xd8c8c8, roughness: 0.32, sheen: 1.0, sheenRoughness: 0.25,
+  anisotropy: 0.5, proceduralScale: 40.0, microBump: 0.0004, dirt: 0.03, roughnessVariation: 0.04,
+});
+P('leather', {
+  preset: 'fabric', name: 'leather', color: 0x5a3722, roughness: 0.55, sheen: 0.35,
+  proceduralScale: 14.0, microBump: 0.0012, cavity: 0.2, dirt: 0.1, roughnessVariation: 0.08,
+});
+P('cardboard', {
+  preset: 'fabric', name: 'cardboard', color: 0xb08a5a, roughness: 0.92, sheen: 0.25,
+  proceduralScale: 18.0, microBump: 0.0008, dirt: 0.08,
+});
 
 P('stone', {
   name: 'stone', color: 0x8b8a86, roughness: 0.85, metallic: 0,
@@ -1444,6 +1482,30 @@ P('stone', {
 
 P('slate', { preset: 'stone', name: 'slate', color: 0x55595e, roughness: 0.62, proceduralScale: 3.0, cavity: 0.25, dirt: 0.12 });
 P('marble', { preset: 'stone', name: 'marble', color: 0xe6e3dd, roughness: 0.22, clearcoat: 0.35, clearcoatRoughness: 0.08, proceduralScale: 1.8, cavity: 0.05, edgeWear: 0.02, dirt: 0.03 });
+
+P('granite', {
+  preset: 'stone', name: 'granite', color: 0x8f8f92, roughness: 0.55,
+  proceduralScale: 4.5, cavity: 0.15, edgeWear: 0.06, dirt: 0.08, roughnessVariation: 0.06,
+});
+P('limestone', { preset: 'stone', name: 'limestone', color: 0xcfc7b4, roughness: 0.82, proceduralScale: 1.8 });
+P('sandstone', { preset: 'stone', name: 'sandstone', color: 0xc2a473, roughness: 0.86, proceduralScale: 2.6 });
+P('brick', {
+  preset: 'stone', name: 'brick', color: 0x9a4632, roughness: 0.88,
+  procedural: 'brick', proceduralScale: 2.0, microBump: 0.004, cavity: 0.2, edgeWear: 0.15, dirt: 0.15, roughnessVariation: 0.08,
+});
+P('terracotta', {
+  preset: 'stone', name: 'terracotta', color: 0xb85c3a, roughness: 0.85,
+  procedural: 'stone', proceduralScale: 4.0, cavity: 0.2, edgeWear: 0.25, edgeWearWidth: 0.008, dirt: 0.18,
+});
+P('roofTile', {
+  preset: 'stone', name: 'roofTile', color: 0x3a3f47, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.12,
+  procedural: 'roofTile', proceduralScale: 3.0, microBump: 0.003, cavity: 0.2, dirt: 0.15,
+});
+P('gravel', { preset: 'stone', name: 'gravel', color: 0x9a958c, roughness: 0.95, proceduralScale: 12.0, microBump: 0.006 });
+P('cork', {
+  preset: 'stone', name: 'cork', color: 0xb48a5c, roughness: 0.9,
+  proceduralScale: 14.0, microBump: 0.003, cavity: 0.25, edgeWear: 0.05, dirt: 0.08,
+});
 
 P('asphalt', {
   name: 'asphalt', color: 0x3a3a3c, roughness: 0.88, metallic: 0,
@@ -1455,6 +1517,11 @@ P('soil', {
   name: 'soil', color: 0x5a4634, roughness: 0.95, metallic: 0,
   procedural: 'soil', proceduralScale: 4.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
   microBump: 0.01, cavity: 0.3, dirt: 0.25, roughnessVariation: 0.08, sheen: 0.1, sheenColor: 0x9a8a70,
+});
+
+P('sand', {
+  preset: 'soil', name: 'sand', color: 0xd2bd94, roughness: 0.95,
+  proceduralScale: 10.0, microBump: 0.004, cavity: 0.12, dirt: 0.08, sheen: 0.15,
 });
 
 P('moss', {
@@ -1470,12 +1537,39 @@ P('plaster', {
   microBump: 0.0012, cavity: 0.12, dirt: 0.06, roughnessVariation: 0.05,
 });
 
+P('stucco', {
+  preset: 'plaster', name: 'stucco', color: 0xe4dfd2, roughness: 0.9,
+  proceduralScale: 3.2, microBump: 0.002, cavity: 0.16, dirt: 0.08,
+});
+P('drywall', {
+  preset: 'plaster', name: 'drywall', color: 0xe8e8e4, roughness: 0.9,
+  proceduralScale: 2.0, microBump: 0.0004, cavity: 0.05, dirt: 0.04, roughnessVariation: 0.03,
+});
+
 P('glass', {
   name: 'glass', color: 0xffffff, roughness: 0.015, metallic: 0, ior: 1.5, transmission: 1.0, thickness: 0.006,
   attenuationColor: 0xdff2ee, attenuationDistance: 0.6, dispersion: 0.0,
   procedural: 'glassMicro', proceduralScale: 3.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
   microBump: 0.00006, scratches: 0.12, dirt: 0.06, doubleSided: true, castShadow: false,
 });
+
+P('frostedGlass', {
+  preset: 'glass', name: 'frostedGlass', color: 0xffffff, roughness: 0.42, ior: 1.5, transmission: 1.0, thickness: 0.006,
+  procedural: 'glassMicro', proceduralScale: 8.0, microBump: 0.0004, scratches: 0.06, dirt: 0.08,
+  doubleSided: true, castShadow: false,
+});
+P('acrylic', {
+  preset: 'glass', name: 'acrylic', color: 0xffffff, roughness: 0.06, ior: 1.49, transmission: 0.92, thickness: 0.008,
+  procedural: 'glassMicro', proceduralScale: 6.0, microBump: 0.00005, scratches: 0.15, dirt: 0.04,
+  doubleSided: true, castShadow: false,
+});
+P('ice', {
+  preset: 'glass', name: 'ice', color: 0xf4fbff, roughness: 0.08, ior: 1.31, transmission: 0.9, thickness: 0.05,
+  attenuationColor: 0xa8d8e8, attenuationDistance: 0.4,
+  procedural: 'glassMicro', proceduralScale: 10.0, microBump: 0.00035, scratches: 0.2, dirt: 0.08,
+  doubleSided: true, castShadow: false,
+});
+P('mirror', { name: 'mirror', color: 0xf8f8f8, metallic: 1, roughness: 0.01, anisotropy: 0, microBump: 0 });
 
 P('water', {
   name: 'water', color: 0xffffff, roughness: 0.01, metallic: 0, ior: 1.333, transmission: 1.0, thickness: 0,
@@ -1489,6 +1583,13 @@ P('leaf', {
   sheen: 0.18, sheenRoughness: 0.6, sheenColor: 0xcfe89a,
   procedural: 'leaf', proceduralScale: 10.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
   microBump: 0.0005, doubleSided: true,
+});
+
+P('sakura', {
+  name: 'sakura', color: 0xf6b8cc, roughness: 0.55, metallic: 0, ior: 1.42,
+  sheen: 0.4, sheenRoughness: 0.55, sheenColor: 0xffe0ea,
+  translucency: 0.7, translucencyColor: 0xffc8d8, subsurface: 0.35, subsurfaceColor: 0xffb0c4,
+  procedural: 'none', doubleSided: true, castShadow: false,
 });
 
 P('jade', {
@@ -1505,6 +1606,28 @@ P('ceramic', {
 });
 
 P('rubber', { name: 'rubber', color: 0x1b1b1d, roughness: 0.92, metallic: 0, sheen: 0.12, sheenColor: 0x333333 });
+P('plastic', { name: 'plastic', color: 0xd8d8d8, roughness: 0.42, metallic: 0, clearcoat: 0.15, clearcoatRoughness: 0.2 });
+P('glossyPlastic', { name: 'glossyPlastic', color: 0xd0d0d0, roughness: 0.12, metallic: 0, clearcoat: 0.6, clearcoatRoughness: 0.04 });
+P('paper', {
+  name: 'paper', color: 0xf0ead8, roughness: 0.9, metallic: 0,
+  translucency: 0.15, translucencyColor: 0xfff6e4, sheen: 0.1, sheenRoughness: 0.7,
+});
+P('wax', {
+  name: 'wax', color: 0xf0e2c0, roughness: 0.42, metallic: 0,
+  subsurface: 0.8, subsurfaceColor: 0xffedc8, translucency: 0.3, translucencyColor: 0xffe4b0,
+  clearcoat: 0.1, clearcoatRoughness: 0.2,
+});
+P('foam', {
+  name: 'foam', color: 0xf2f0ec, roughness: 0.96, metallic: 0, ior: 1.05,
+  sheen: 0.3, sheenRoughness: 0.8, procedural: 'plaster', proceduralScale: 22.0,
+  microBump: 0.004, cavity: 0.1, dirt: 0.04,
+});
+P('snow', {
+  name: 'snow', color: 0xf4f7fb, roughness: 0.78, metallic: 0, ior: 1.31,
+  sheen: 0.5, sheenRoughness: 0.6, sheenColor: 0xffffff,
+  subsurface: 0.55, subsurfaceColor: 0xe8f2ff, translucency: 0.15, translucencyColor: 0xdfeeff,
+  procedural: 'plaster', proceduralScale: 5.0, microBump: 0.002,
+});
 P('carPaint', { name: 'carPaint', color: 0x8a1420, metallic: 0.65, roughness: 0.34, clearcoat: 1.0, clearcoatRoughness: 0.03, microBump: 0.0002 });
 P('emissive', { name: 'emissive', color: 0x000000, emissive: 0xffffff, emissiveStrength: 10, roughness: 0.6, castShadow: false });
 __exports["PROCEDURAL_IDS"] = PROCEDURAL_IDS;
@@ -2784,7 +2907,7 @@ __def("renderer/shader_loader.js", function(__exports, __req) {
 
 const { getCustomProceduralEntries, getProceduralVersion } = __req("core/material.js");
 
-const SHADER_ENTRIES = Object.freeze(['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'ssao', 'composite']);
+const SHADER_ENTRIES = Object.freeze(['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'flare', 'ssao', 'composite']);
 
 const ENTRY_FILES = {
   pathtrace: ['common.wgsl', 'procedural.wgsl', 'bsdf.wgsl', 'bvh.wgsl', 'pathtrace.wgsl'],
@@ -2792,13 +2915,15 @@ const ENTRY_FILES = {
   denoise: ['common.wgsl', 'denoise_atrous.wgsl'],
   blit: ['common.wgsl', 'blit.wgsl'],
   bloom: ['common.wgsl', 'bloom.wgsl'],
+  flare: ['common.wgsl', 'flare.wgsl'],
   ssao: ['common.wgsl', 'hybrid_ao.wgsl'],
   composite: ['common.wgsl', 'hybrid_composite.wgsl'],
 };
 const KNOWN_SHADERS = new Set(Object.values(ENTRY_FILES).flat());
 
 const rawCache = new Map(); // filename -> Promise<string>
-const assembledCache = new Map(); // `${entry}:${proceduralVersion}` -> Promise<string>
+// key：含程序化片段的 entry 為 `${entry}:${version}`，其餘固定為 `${entry}`（不含程序化程式碼）
+const assembledCache = new Map();
 
 function clearShaderCache() {
   assembledCache.clear();
@@ -2850,11 +2975,10 @@ function injectCustomProcedurals(proceduralSrc) {
 /** 載入並組裝指定 entry 的完整 WGSL 字串 */
 async function loadShader(entry) {
   if (!ENTRY_FILES[entry]) throw new Error(`PrismRT: unknown shader entry "${entry}"`);
-  const version = getProceduralVersion();
-  const key = `${entry}:${version}`;
+  const files = ENTRY_FILES[entry];
+  const key = files.includes('procedural.wgsl') ? `${entry}:${getProceduralVersion()}` : entry;
   if (assembledCache.has(key)) return assembledCache.get(key);
   const promise = (async () => {
-    const files = ENTRY_FILES[entry];
     const parts = [];
     for (const file of files) {
       let src = await loadRaw(file);
@@ -2897,6 +3021,7 @@ class BlitPass {
     this.paramsBuffer = null;
     this._bindGroups = new Map(); // key -> GPUBindGroup
     this._paramsScratch = new ArrayBuffer(64);
+    this._paramsF32 = new Float32Array(this._paramsScratch); // 重用，避免每幀新建視圖
     this.bloomModule = null;
     this.bloomPipeline = null;
     this.bloomLayout = null;
@@ -2906,14 +3031,22 @@ class BlitPass {
     this._bloomBlurGroups = [];
     this._bloomExtractGroups = new Map();
     this._bloomScratch = new Float32Array(16);
+    this.flareModule = null;
+    this.flarePipeline = null;
+    this.flareLayout = null;
+    this.flareBuffers = [];
+    this.flareA = null;
+    this._flareGroups = new Map();
+    this._flareScratch = new Float32Array(16);
   }
 
   async init() {
     const r = this.r;
     const device = r.device;
-    const [code, bloomCode] = await Promise.all([loadShader('blit'), loadShader('bloom')]);
+    const [code, bloomCode, flareCode] = await Promise.all([loadShader('blit'), loadShader('bloom'), loadShader('flare')]);
     this.module = await r._createModule('blit', code);
     this.bloomModule = await r._createModule('bloom', bloomCode);
+    this.flareModule = await r._createModule('flare', flareCode);
 
     const makeLayout = (sampleType) => device.createBindGroupLayout({
       label: `PrismRT:blitLayout:${sampleType}`,
@@ -2921,6 +3054,7 @@ class BlitPass {
         { binding: 0, visibility: fragVisibility(), buffer: { type: 'uniform' } },
         { binding: 1, visibility: fragVisibility(), texture: { sampleType, viewDimension: '2d' } },
         { binding: 2, visibility: fragVisibility(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        { binding: 3, visibility: fragVisibility(), texture: { sampleType, viewDimension: '2d' } },
       ],
     });
     this.layouts.unfilterable = makeLayout('unfilterable-float');
@@ -2954,21 +3088,46 @@ class BlitPass {
     for (let i = 0; i < 7; i++) {
       this.bloomBuffers.push(device.createBuffer({ label: `PrismRT:bloomParams${i}`, size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
     }
+
+    this.flareLayout = device.createBindGroupLayout({
+      label: 'PrismRT:flareLayout',
+      entries: [
+        { binding: 0, visibility: computeVisibility(), buffer: { type: 'uniform' } },
+        { binding: 1, visibility: computeVisibility(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        { binding: 2, visibility: computeVisibility(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+      ],
+    });
+    this.flarePipeline = device.createComputePipeline({
+      label: 'PrismRT:flarePipeline',
+      layout: device.createPipelineLayout({ label: 'PrismRT:flarePipelineLayout', bindGroupLayouts: [this.flareLayout] }),
+      compute: { module: this.flareModule, entryPoint: 'main' },
+    });
+    this.flareBuffers.push(device.createBuffer({ label: 'PrismRT:flareParams', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
+
+    // 半解析度 flare 目標（encode 時依來源尺寸重建）
+    const flareTex = device.createTexture({
+      label: 'PrismRT:flareA',
+      size: [1, 1, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+    });
+    this.flareA = { texture: flareTex, view: flareTex.createView(), width: 1, height: 1 };
   }
 
   clearCache() {
     this._bindGroups.clear();
     this._bloomExtractGroups.clear();
+    this._flareGroups.clear();
   }
 
-  _getBindGroup(view, variant, bloomView = view) {
+  _getBindGroup(view, variant, bloomView = view, flareView = view) {
     let m = this._bindGroups.get(view);
     if (!m) {
       m = {};
       this._bindGroups.set(view, m);
     }
     const entry = m[variant];
-    if (entry && entry.bloomView === bloomView) return entry.bg;
+    if (entry && entry.bloomView === bloomView && entry.flareView === flareView) return entry.bg;
     const bg = this.r.device.createBindGroup({
       label: `PrismRT:blitBindGroup:${variant}`,
       layout: this.layouts[variant],
@@ -2976,19 +3135,23 @@ class BlitPass {
         { binding: 0, resource: { buffer: this.paramsBuffer } },
         { binding: 1, resource: view },
         { binding: 2, resource: bloomView },
+        { binding: 3, resource: flareView },
       ],
     });
-    m[variant] = { bg, bloomView };
+    m[variant] = { bg, bloomView, flareView };
     return bg;
   }
 
   _destroyBloomTextures() {
     if (this.bloomA) this.bloomA.texture.destroy();
     if (this.bloomB) this.bloomB.texture.destroy();
+    if (this.flareA) this.flareA.texture.destroy();
     this.bloomA = null;
     this.bloomB = null;
+    this.flareA = null;
     this._bloomBlurGroups = [];
     this._bloomExtractGroups.clear();
+    this._flareGroups.clear();
     this._bindGroups.clear();
   }
 
@@ -3009,6 +3172,7 @@ class BlitPass {
     };
     this.bloomA = make('PrismRT:bloomA');
     this.bloomB = make('PrismRT:bloomB');
+    this.flareA = make('PrismRT:flareA');
     const mk = (label, srcView, dstView, bufferIndex) => device.createBindGroup({
       label,
       layout: this.bloomLayout,
@@ -3043,10 +3207,14 @@ class BlitPass {
     const r = this.r;
     const bloomOpt = r.options ? r.options.bloom : null;
     const bloomOn = !!bloomOpt && bloomOpt.enabled !== false && bloomOpt.strength > 0 && srcWidth > 0 && srcHeight > 0;
+    const flareOpt = r.options ? r.options.flare : null;
+    const flareOn = !!flareOpt && flareOpt.enabled !== false && flareOpt.strength > 0 && srcWidth > 0 && srcHeight > 0;
     let bloomView = srcView;
     let bloomStrength = 0;
-    if (bloomOn) {
+    if (bloomOn || flareOn) {
       this._ensureBloomTextures(srcWidth, srcHeight);
+    }
+    if (bloomOn) {
       const bw = this.bloomA.width, bh = this.bloomA.height;
       this._writeBloomParams(0, srcWidth, srcHeight, bw, bh, 0, bloomOpt.threshold, 1);
       let bg = this._bloomExtractGroups.get(srcView);
@@ -3081,20 +3249,57 @@ class BlitPass {
       bloomView = this.bloomA.view;
       bloomStrength = bloomOpt.strength;
     }
+
+    // flare：於 bloom 後、blit 前編碼半解析度星芒 compute
+    let flareView = srcView;
+    let flareStrength = 0;
+    const flareW = flareOn ? this.flareA.width : 0;
+    const flareH = flareOn ? this.flareA.height : 0;
+    if (flareOn) {
+      const f = this._flareScratch;
+      f[0] = srcWidth; f[1] = srcHeight; f[2] = flareW; f[3] = flareH;
+      f[4] = flareOpt.threshold; f[5] = flareOpt.length; f[6] = flareOpt.sharpness; f[7] = flareOpt.halo;
+      f[8] = flareOpt.rotation; f[9] = flareOpt.arms; f[10] = 0; f[11] = 0;
+      f[12] = flareOpt.tint[0]; f[13] = flareOpt.tint[1]; f[14] = flareOpt.tint[2]; f[15] = 0;
+      r.device.queue.writeBuffer(this.flareBuffers[0], 0, this._flareScratch);
+      let fg = this._flareGroups.get(srcView);
+      if (!fg) {
+        fg = r.device.createBindGroup({
+          label: 'PrismRT:flare',
+          layout: this.flareLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.flareBuffers[0] } },
+            { binding: 1, resource: srcView },
+            { binding: 2, resource: this.flareA.view },
+          ],
+        });
+        this._flareGroups.set(srcView, fg);
+      }
+      const fp = encoder.beginComputePass({ label: 'PrismRT:flare' });
+      fp.setPipeline(this.flarePipeline);
+      fp.setBindGroup(0, fg);
+      fp.dispatchWorkgroups(Math.ceil(flareW / 8), Math.ceil(flareH / 8), 1);
+      fp.end();
+      flareView = this.flareA.view;
+      flareStrength = flareOpt.strength;
+    }
+
     const canvasTex = r.context.getCurrentTexture();
     const target = dstView ?? canvasTex.createView();
     const dstW = canvasTex.width;
     const dstH = canvasTex.height;
-    const f32 = new Float32Array(this._paramsScratch);
+    const f32 = this._paramsF32;
     f32[0] = srcWidth; f32[1] = srcHeight; f32[2] = dstW; f32[3] = dstH;
     f32[4] = exposure; f32[5] = tonemapMode; f32[6] = bloomStrength; f32[7] = 0;
+    f32[8] = flareStrength; f32[9] = flareW; f32[10] = flareH; f32[11] = 0;
+    for (let i = 12; i < 16; i++) f32[i] = 0;
     r.device.queue.writeBuffer(this.paramsBuffer, 0, this._paramsScratch);
     const pass = encoder.beginRenderPass({
       label: 'PrismRT:blit',
       colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
     });
     pass.setPipeline(this.pipelines[variant]);
-    pass.setBindGroup(0, this._getBindGroup(srcView, variant, bloomView));
+    pass.setBindGroup(0, this._getBindGroup(srcView, variant, bloomView, flareView));
     pass.draw(3, 1, 0, 0);
     pass.end();
   }
@@ -3104,6 +3309,8 @@ class BlitPass {
     this.paramsBuffer = null;
     for (const b of this.bloomBuffers) b.destroy();
     this.bloomBuffers = [];
+    for (const b of this.flareBuffers) b.destroy();
+    this.flareBuffers = [];
     this._destroyBloomTextures();
   }
 }
@@ -4207,6 +4414,10 @@ const DEFAULT_SKY = {
   sunAngularRadius: 0.53,
 };
 
+const SKY_CLOUDS_DEFAULTS = { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 };
+const SKY_STARS_DEFAULTS = { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 };
+const FLARE_DEFAULTS = { enabled: true, threshold: 1.0, strength: 0.35, arms: 6, length: 0.35, sharpness: 2.5, halo: 0.25, rotation: 0, tint: [1, 1, 1] };
+
 const DEFAULT_OPTIONS = {
   mode: 'pathtrace',
   exposure: 1.0,
@@ -4219,13 +4430,14 @@ const DEFAULT_OPTIONS = {
   denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 },
   wind: { enabled: false, strength: 0.03, speed: 1.6, turbulence: 2.0 },
   water: { enabled: true, scale: 6.0, strength: 0.35 },
-  sky: { ...DEFAULT_SKY },
+  sky: { ...DEFAULT_SKY, clouds: false, stars: false },
   resolutionScale: 1.0,
   maxPixelRatio: 2,
   shadowMapSize: 2048,
   spotShadowMapSize: 1024,
   ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 },
   bloom: { enabled: true, threshold: 1.1, strength: 0.07 },
+  flare: false,
   fog: false,
   frustumCulling: true,
   msaa: 4,
@@ -4236,18 +4448,83 @@ const DEFAULT_OPTIONS = {
   onStats: null,
 };
 
+function normalizeSkyClouds(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return { ...SKY_CLOUDS_DEFAULTS };
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('PrismRT: sky.clouds must be false, true or an options object');
+  const c = { ...SKY_CLOUDS_DEFAULTS, ...value };
+  if (typeof c.enabled !== 'boolean') throw new Error('PrismRT: sky.clouds.enabled must be a boolean');
+  if (typeof c.coverage !== 'number' || !Number.isFinite(c.coverage) || c.coverage < 0 || c.coverage > 1) {
+    throw new Error('PrismRT: sky.clouds.coverage must be a finite number in [0,1]');
+  }
+  if (typeof c.density !== 'number' || !Number.isFinite(c.density) || c.density < 0) {
+    throw new Error('PrismRT: sky.clouds.density must be a finite number >= 0');
+  }
+  if (typeof c.scale !== 'number' || !Number.isFinite(c.scale) || !(c.scale > 0)) {
+    throw new Error('PrismRT: sky.clouds.scale must be a positive finite number');
+  }
+  if (typeof c.speed !== 'number' || !Number.isFinite(c.speed)) {
+    throw new Error('PrismRT: sky.clouds.speed must be a finite number');
+  }
+  return c;
+}
+
+function normalizeSkyStars(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return { ...SKY_STARS_DEFAULTS };
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('PrismRT: sky.stars must be false, true or an options object');
+  const s = { ...SKY_STARS_DEFAULTS, ...value };
+  if (typeof s.enabled !== 'boolean') throw new Error('PrismRT: sky.stars.enabled must be a boolean');
+  if (typeof s.intensity !== 'number' || !Number.isFinite(s.intensity) || s.intensity < 0) {
+    throw new Error('PrismRT: sky.stars.intensity must be a finite number >= 0');
+  }
+  if (typeof s.density !== 'number' || !Number.isFinite(s.density) || s.density < 0) {
+    throw new Error('PrismRT: sky.stars.density must be a finite number >= 0');
+  }
+  if (typeof s.twinkle !== 'number' || !Number.isFinite(s.twinkle) || s.twinkle < 0) {
+    throw new Error('PrismRT: sky.stars.twinkle must be a finite number >= 0');
+  }
+  return s;
+}
+
+function normalizeFlare(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return { ...FLARE_DEFAULTS, tint: [...FLARE_DEFAULTS.tint] };
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('PrismRT: flare must be false, true or an options object');
+  const f = { ...FLARE_DEFAULTS, ...value };
+  f.tint = Array.isArray(value.tint) ? [...value.tint] : [...FLARE_DEFAULTS.tint];
+  if (typeof f.enabled !== 'boolean') throw new Error('PrismRT: flare.enabled must be a boolean');
+  if (typeof f.threshold !== 'number' || !Number.isFinite(f.threshold) || f.threshold < 0) throw new Error('PrismRT: flare.threshold must be a finite number >= 0');
+  if (typeof f.strength !== 'number' || !Number.isFinite(f.strength) || f.strength < 0) throw new Error('PrismRT: flare.strength must be a finite number >= 0');
+  if (!Number.isInteger(f.arms) || f.arms < 2 || f.arms > 12) throw new Error('PrismRT: flare.arms must be an integer in [2,12]');
+  if (typeof f.length !== 'number' || !Number.isFinite(f.length) || f.length <= 0 || f.length > 0.6) throw new Error('PrismRT: flare.length must be a finite number in (0,0.6]');
+  if (typeof f.sharpness !== 'number' || !Number.isFinite(f.sharpness)) throw new Error('PrismRT: flare.sharpness must be a finite number');
+  if (typeof f.halo !== 'number' || !Number.isFinite(f.halo) || f.halo < 0 || f.halo > 1) throw new Error('PrismRT: flare.halo must be a finite number in [0,1]');
+  if (typeof f.rotation !== 'number' || !Number.isFinite(f.rotation)) throw new Error('PrismRT: flare.rotation must be a finite number');
+  if (!Array.isArray(f.tint) || f.tint.length !== 3 || !f.tint.every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
+    throw new Error('PrismRT: flare.tint must be an array of 3 finite non-negative numbers');
+  }
+  return f;
+}
+
 function mergeOptions(raw) {
   if (raw === null || typeof raw !== 'object') throw new Error('PrismRT: options must be an object');
   const o = { ...DEFAULT_OPTIONS, ...raw };
   o.denoise = raw.denoise === false ? false : { ...DEFAULT_OPTIONS.denoise, ...(raw.denoise || {}) };
   o.ssao = raw.ssao === false ? false : { ...DEFAULT_OPTIONS.ssao, ...(raw.ssao || {}) };
   o.bloom = raw.bloom === false ? false : { ...DEFAULT_OPTIONS.bloom, ...(raw.bloom || {}) };
+  o.flare = normalizeFlare(raw.flare);
   const fogRaw = raw.fog === undefined || raw.fog === null || raw.fog === false ? false : (raw.fog === true ? {} : raw.fog);
   if (fogRaw !== false && (typeof fogRaw !== 'object' || Array.isArray(fogRaw))) throw new Error('PrismRT: fog must be false, true or an options object');
   o.fog = fogRaw === false ? false : { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1], ...fogRaw };
   o.wind = { ...DEFAULT_OPTIONS.wind, ...(raw.wind || {}) };
   o.water = { ...DEFAULT_OPTIONS.water, ...(raw.water || {}) };
   o.sky = raw.sky === false ? false : { ...DEFAULT_SKY, ...(raw.sky || {}) };
+  if (o.sky) {
+    const rawSky = (raw.sky && typeof raw.sky === 'object') ? raw.sky : {};
+    o.sky.clouds = normalizeSkyClouds(rawSky.clouds);
+    o.sky.stars = normalizeSkyStars(rawSky.stars);
+  }
   if (o.mode !== 'pathtrace' && o.mode !== 'hybrid') throw new Error(`PrismRT: unknown render mode "${o.mode}"`);
   if (o.tonemap !== 'agx' && o.tonemap !== 'neutral') throw new Error(`PrismRT: unknown tonemap "${o.tonemap}" (use 'agx' or 'neutral')`);
   if (!(o.exposure > 0) || !Number.isFinite(o.exposure)) throw new Error('PrismRT: exposure must be a positive finite number');
@@ -5040,6 +5317,17 @@ class PrismRT {
     if (fogOn) {
       f32[40] = fogCfg.density; f32[41] = fogCfg.heightMin; f32[42] = fogCfg.heightMax; f32[43] = fogCfg.anisotropy;
       f32[44] = fogCfg.albedo[0]; f32[45] = fogCfg.albedo[1]; f32[46] = fogCfg.albedo[2]; f32[47] = 0;
+    }
+    // M11 天空雲層／星空（FrameParams skyClouds@192、skyStars@208；關閉時留 0）
+    if (skyOn) {
+      const clouds = o.sky.clouds;
+      if (clouds && clouds.enabled) {
+        f32[48] = clouds.coverage; f32[49] = clouds.density; f32[50] = clouds.scale; f32[51] = clouds.speed;
+      }
+      const stars = o.sky.stars;
+      if (stars && stars.enabled) {
+        f32[52] = stars.intensity; f32[53] = stars.density; f32[54] = stars.twinkle; f32[55] = 0;
+      }
     }
     return f32;
   }
@@ -9374,7 +9662,7 @@ __exports["createGlassware"] = createGlassware;
 
 // ---- builders/botany_builder.js ----
 __def("builders/botany_builder.js", function(__exports, __req) {
-// PrismRT 植物建構器：8 三角 3D 葉片、程序化分枝樹（樹皮 + 葉片/葉柄 GPU instancing）與葉叢
+// PrismRT 植物建構器：8 三角 3D 葉片、程序化分枝樹（連續主幹 + 葉片/葉柄 GPU instancing）、櫻花樹與葉叢
 // 與 AGENTS.md §10 builders → botany_builder.js 對應
 
 const { Vec3, Quat, Mat4, PRNG, computeNormals } = __req("core/math.js");
@@ -9385,11 +9673,19 @@ const { Group, Mesh, InstancedMesh } = __req("core/scene.js");
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const UP = new Vec3(0, 1, 0);
 const MAX_TREE_LEAVES = 20000;
+const MAX_SAKURA_BLOSSOMS = 40000;
 const MAX_CLUSTER_LEAVES = 5000;
 const MAX_BARK_TRIANGLES = 80000;
 const PETIOLE_SEGMENTS = 5;
 const LEAF_MIN_SCALE = 0.75;
 const LEAF_MAX_SCALE = 1.25;
+// 主幹單一連續 sweep：下段（根→分叉）8 段 + 上段（主梢）6 段；僅首尾端蓋
+const TRUNK_LOWER_SEGMENTS = 8;
+const TRUNK_UPPER_SEGMENTS = 6;
+const TRUNK_VERTICAL_FRACTION = 0.25;
+const TRUNK_TIP_TAPER = 0.55;   // 主梢末端半徑 / 分叉處半徑
+const BRANCH_TAPER = 0.55;      // 枝條末端半徑 / 起點半徑
+const BRANCH_INSET = 1.0;       // 枝條基部沿母枝方向內縮的母枝半徑倍數（端蓋完全埋入母枝內部）
 
 // ---------- 參數驗證與通用助手 ----------
 
@@ -9669,8 +9965,30 @@ function _assignSeeds(leaves, scores, innerRatio, yellowRatio) {
   return seeds;
 }
 
+const SEED_MOD = 2147483647; // 2^31 - 1（質數）
+const SEED_STEP = 1103515245; // 與 SEED_MOD 互質的步進，使相鄰實例 seed 均勻分散
+
+/** 產生 count 個唯一且 ≥ 1 的決定性 seed（mod 質數等差數列；count < SEED_MOD 時保證不重複） */
+function _uniqueSeeds(count, salt) {
+  const seeds = new Array(count);
+  let s = (salt >>> 0) % SEED_MOD;
+  for (let i = 0; i < count; i++) {
+    s = (s + SEED_STEP) % SEED_MOD;
+    seeds[i] = s === 0 ? SEED_MOD : s;
+  }
+  return seeds;
+}
+
+function _defaultBarkMaterial() {
+  return Material.fromPreset('wood', { color: 0x5a4634, roughness: 0.85 });
+}
+
 function _defaultPetioleMaterial() {
   return Material.fromPreset('wood', { color: 0x4d6b2f, roughness: 0.7, procedural: 'none' });
+}
+
+function _defaultSakuraPetioleMaterial() {
+  return Material.fromPreset('wood', { color: 0x6a4c3c, roughness: 0.7, procedural: 'none' });
 }
 
 function _createPetioleGeometry(petioleRadius, petioleTaper) {
@@ -9685,7 +10003,219 @@ function _createPetioleGeometry(petioleRadius, petioleTaper) {
   return geo;
 }
 
-// ---------- createTree ----------
+// ---------- 樹幹/枝條骨架與樹皮 ----------
+
+function _assertBarkBudget(label, levels, branchesPerLevel, radialSegments) {
+  let maxBranches = 0, cap = 1;
+  for (let d = 1; d <= levels; d++) {
+    cap *= (branchesPerLevel + 1);
+    maxBranches += cap;
+    if (maxBranches > 1e7) break;
+  }
+  // 主幹單一連續 sweep：(2·(下段+上段)+2)·R 三角；每根枝條 2 段 + 2 端蓋 = 6R 三角
+  const trunkTris = (2 * (TRUNK_LOWER_SEGMENTS + TRUNK_UPPER_SEGMENTS) + 2) * radialSegments;
+  const maxBarkTris = trunkTris + maxBranches * 6 * radialSegments;
+  if (maxBarkTris > MAX_BARK_TRIANGLES) {
+    throw new Error(
+      `PrismRT: ${label} branching (levels=${levels}, branchesPerLevel=${branchesPerLevel}, radialSegments=${radialSegments}) may produce up to ${maxBarkTris} bark triangles ` +
+      `(budget ${MAX_BARK_TRIANGLES}); reduce levels, branchesPerLevel or radialSegments`,
+    );
+  }
+}
+
+/**
+ * 生成樹木骨架並縮放至目標高度：
+ * - 主幹為單一連續路徑（下段 8 段微彎 + 主梢上段 6 段，共 15 個取樣點），半徑沿路徑由 trunkRadius 平滑單調錐度遞減
+ *   （分叉處半徑 = 0.8·trunkRadius·radDecay，主梢末端 = 分叉處 × 0.55）；中途不切段、不加端蓋。
+ * - 各級枝條為 2 段折線 sweep，基部沿母枝方向內縮一個母枝半徑（BRANCH_INSET），起點環與端蓋完全埋入母枝內部，
+ *   分枝自然穿出母枝表面，接縫不再有外露端蓋或半徑階差。
+ * - 最末級枝條收集於 terminalTwigs（levels = 1 時另含主梢上段 node，供葉片附著）。
+ */
+function _buildSkeleton({ seed, H, trunkR, LV, BPL, lenDecay, radDecay, angle, spread, foliageLift, fixedTrunkChildren = null }) {
+  const rng = new PRNG(seed);
+  const trunkLen = 0.42 * H; // 主幹下段名義長度（根 → 第一分叉）
+  const L1 = 0.28 * H;       // 一級枝名義長度
+
+  // ---- 主幹下段：1/4 前保持垂直使基部環落在 y=0 平面，之後才逐漸傾斜/彎曲 ----
+  const leanAngle = rng.range(0.04, 0.10);
+  const leanAz = rng.range(0, Math.PI * 2);
+  const bendAz = leanAz + rng.range(Math.PI * 0.5, Math.PI * 1.5);
+  const leanMax = Math.sin(leanAngle) * trunkLen;
+  const curveAmp = rng.range(0.02, 0.05) * trunkLen;
+  const lowerPath = [];
+  for (let i = 0; i <= TRUNK_LOWER_SEGMENTS; i++) {
+    const t = i / TRUNK_LOWER_SEGMENTS;
+    const s = Math.max(0, (t - TRUNK_VERTICAL_FRACTION) / (1 - TRUNK_VERTICAL_FRACTION));
+    const lateral = leanMax * Math.pow(s, 1.5);
+    const bend = curveAmp * Math.sin(Math.PI * s);
+    lowerPath.push(new Vec3(
+      lateral * Math.cos(leanAz) + bend * Math.cos(bendAz),
+      trunkLen * t,
+      lateral * Math.sin(leanAz) + bend * Math.sin(bendAz),
+    ));
+  }
+  // 半徑剖面（平滑單調）：根 trunkR → 分叉處 rJunction
+  const rJunction = trunkR * 0.8 * radDecay;
+  const lowerRadii = new Array(lowerPath.length);
+  for (let i = 0; i < lowerPath.length; i++) {
+    const t = i / TRUNK_LOWER_SEGMENTS;
+    lowerRadii[i] = trunkR + (rJunction - trunkR) * Math.pow(t, 0.92);
+  }
+  const lowerNode = { depth: 0, az: 0, path: lowerPath, radii: lowerRadii };
+
+  const branchNodes = [];
+  const terminalTwigs = [];
+
+  const spawnBranch = (sample, childDepth, az, lenBase) => {
+    const theta = angle * rng.range(0.8, 1.2);
+    const frame = _perpFrame(sample.dir);
+    const scalePerp = Math.sin(theta);
+    const ca = Math.cos(az) * scalePerp, sa = Math.sin(az) * scalePerp;
+    const pdx = frame.side.x * ca + frame.up.x * sa;
+    const pdy = frame.side.y * ca + frame.up.y * sa;
+    const pdz = frame.side.z * ca + frame.up.z * sa;
+    const cosT = Math.cos(theta);
+    // 向光性：越外側越上揚
+    const upBias = 0.06 + 0.06 * (childDepth - 1);
+    const dir = new Vec3(
+      sample.dir.x * cosT + pdx,
+      sample.dir.y * cosT + pdy + upBias,
+      sample.dir.z * cosT + pdz,
+    ).normalize();
+    // 第二段略向上彎曲 + 少量隨機
+    const dir1 = new Vec3(
+      dir.x + rng.range(-0.12, 0.12),
+      dir.y + 0.12,
+      dir.z + rng.range(-0.12, 0.12),
+    ).normalize();
+    const len = lenBase * rng.range(0.82, 1.15);
+    const rStart = sample.radius * radDecay;
+    const rEnd = rStart * BRANCH_TAPER;
+    // 基部沿母枝方向內縮一個母枝半徑：rStart < 母枝半徑，起點環與端蓋整個落在母枝木質內部
+    const p0 = sample.pos.clone().addScaledVector(sample.dir, -sample.radius * BRANCH_INSET);
+    const p1 = p0.clone().addScaledVector(dir, len * 0.5);
+    const p2 = p1.clone().addScaledVector(dir1, len * 0.5);
+    const node = {
+      depth: childDepth,
+      az,
+      path: [p0, p1, p2],
+      radii: [rStart, (rStart + rEnd) * 0.5, rEnd],
+    };
+    branchNodes.push(node);
+    if (childDepth === LV) terminalTwigs.push(node);
+    else spawnChildren(node, childDepth, len);
+  };
+
+  const spawnChildren = (parent, parentDepth, parentLen) => {
+    if (parentDepth >= LV) return;
+    const childDepth = parentDepth + 1;
+    const n = 2 + rng.int(BPL);
+    const azBase = rng.range(0, Math.PI * 2);
+    for (let k = 0; k < n; k++) {
+      const u = 0.40 + 0.60 * ((k + rng.range(0.25, 0.75)) / n);
+      const sample = _samplePolyline(parent, u);
+      const az = parent.az + GOLDEN_ANGLE * (k + 1) + rng.range(-0.35, 0.35);
+      spawnBranch(sample, childDepth, az, parentLen * lenDecay);
+    }
+  };
+
+  // ---- 主幹下段子枝（深度 1）：沿中上段依序上升；最後一枝為主梢 ----
+  // fixedTrunkChildren（櫻花樹）固定用 BPL+1 個主枝槽位（BPL 根下段主枝 + 主梢），確保四面樹冠均衡
+  const n0 = fixedTrunkChildren ?? (2 + rng.int(BPL));
+  const azBaseTrunk = rng.range(0, Math.PI * 2);
+  for (let k = 0; k < n0 - 1; k++) {
+    const u = 0.38 + 0.50 * ((k + rng.range(0.2, 0.8)) / (n0 - 1));
+    const sample = _samplePolyline(lowerNode, u);
+    const az = azBaseTrunk + (k / n0) * Math.PI * 2 + rng.range(-0.3, 0.3);
+    spawnBranch(sample, 1, az, L1);
+  }
+
+  // ---- 主梢：延續主幹為同一條連續漸細 sweep 的上段（無獨立端蓋接縫）----
+  const topSample = _samplePolyline(lowerNode, 1.0);
+  const trunkTop = lowerPath[lowerPath.length - 1];
+  const leaderAz = azBaseTrunk + ((n0 - 1) / n0) * Math.PI * 2 + rng.range(-0.3, 0.3);
+  const leaderTheta = angle * rng.range(0.8, 1.2);
+  let upperNode;
+  {
+    const frame = _perpFrame(topSample.dir);
+    const scalePerp = Math.sin(leaderTheta);
+    const ca = Math.cos(leaderAz) * scalePerp, sa = Math.sin(leaderAz) * scalePerp;
+    const pdx = frame.side.x * ca + frame.up.x * sa;
+    const pdy = frame.side.y * ca + frame.up.y * sa;
+    const pdz = frame.side.z * ca + frame.up.z * sa;
+    const cosT = Math.cos(leaderTheta);
+    const leaderDir = new Vec3(
+      topSample.dir.x * cosT + pdx,
+      topSample.dir.y * cosT + pdy + 0.38,
+      topSample.dir.z * cosT + pdz,
+    ).normalize();
+    const leaderDir1 = new Vec3(
+      leaderDir.x + rng.range(-0.12, 0.12),
+      leaderDir.y + 0.12,
+      leaderDir.z + rng.range(-0.12, 0.12),
+    ).normalize();
+    const leaderLen = L1 * rng.range(0.82, 1.15);
+    // 上段路徑取樣同一折線：前半 leaderDir、後半 leaderDir1（與舊版主梢中心線一致）
+    const upperPath = [trunkTop];
+    const halfLen = leaderLen * 0.5;
+    for (let j = 1; j <= TRUNK_UPPER_SEGMENTS; j++) {
+      const t = j / TRUNK_UPPER_SEGMENTS;
+      if (t <= 0.5) {
+        upperPath.push(trunkTop.clone().addScaledVector(leaderDir, leaderLen * t));
+      } else {
+        upperPath.push(trunkTop.clone().addScaledVector(leaderDir, halfLen).addScaledVector(leaderDir1, leaderLen * (t - 0.5)));
+      }
+    }
+    // 上段半徑自 rJunction 連續錐度至 rJunction·TRUNK_TIP_TAPER（與下段末端同值，無階差）
+    const upperRadii = new Array(upperPath.length);
+    for (let j = 0; j < upperPath.length; j++) {
+      const s = j / TRUNK_UPPER_SEGMENTS;
+      upperRadii[j] = rJunction * (1 - (1 - TRUNK_TIP_TAPER) * s);
+    }
+    upperNode = { depth: 1, az: leaderAz, path: upperPath, radii: upperRadii };
+    // 主梢上的子枝（深度 2 起），子樹結構與舊版主梢枝相同
+    spawnChildren(upperNode, 1, leaderLen);
+    if (LV === 1) terminalTwigs.push(upperNode);
+  }
+
+  // 合併主幹路徑（下段 + 上段；upperNode.path[0] 與 lowerPath 末端共用同一 Vec3）
+  const trunkPath = lowerPath.concat(upperNode.path.slice(1));
+  const trunkRadii = lowerRadii.concat(upperNode.radii.slice(1));
+
+  // ---- 骨架縮放：XZ 乘 crownSpread；Y 縮至樹冠頂目標（葉片延伸後總高 ≈ height）----
+  let rawMaxY = 0;
+  for (let i = 0; i < trunkPath.length; i++) if (trunkPath[i].y > rawMaxY) rawMaxY = trunkPath[i].y;
+  for (let i = 0; i < branchNodes.length; i++) {
+    const path = branchNodes[i].path;
+    for (let j = 0; j < path.length; j++) if (path[j].y > rawMaxY) rawMaxY = path[j].y;
+  }
+  const barkTopTarget = Math.max(H - foliageLift, 0.9 * H);
+  const kY = barkTopTarget / rawMaxY;
+  for (let i = 0; i < trunkPath.length; i++) {
+    const p = trunkPath[i];
+    p.x *= spread; p.y *= kY; p.z *= spread;
+  }
+  for (let i = 0; i < branchNodes.length; i++) {
+    const path = branchNodes[i].path;
+    for (let j = 0; j < path.length; j++) {
+      const p = path[j];
+      p.x *= spread; p.y *= kY; p.z *= spread;
+    }
+  }
+  return { rng, trunkPath, trunkRadii, branchNodes, terminalTwigs, upperNode, kY };
+}
+
+/** 主幹（單一 sweep）+ 全部枝條 sweep 合併為單一樹皮幾何 */
+function _buildBarkGeometry(trunkPath, trunkRadii, branchNodes, radialSegments) {
+  const parts = [createSweep({ path: trunkPath, radius: trunkRadii, radialSegments, closed: false, capStart: true, capEnd: true })];
+  for (let i = 0; i < branchNodes.length; i++) {
+    const b = branchNodes[i];
+    parts.push(createSweep({ path: b.path, radius: b.radii, radialSegments, closed: false, capStart: true, capEnd: true }));
+  }
+  return mergeGeometries(parts);
+}
+
+// ---------- 葉片/花瓣實例化（createTree 與 createSakuraTree 共用）----------
 
 const _treeM = new Mat4();
 const _treeMid = new Vec3();
@@ -9697,9 +10227,117 @@ const _treeZLeaf = new Vec3();
 const _treeXPet = new Vec3();
 const _treeZPet = new Vec3();
 
+const LEAF_STYLE = Object.freeze({
+  uMin: 0.30, uSpan: 0.70,
+  dirOut: 0.40, dirUp: 0.32, dirSun: 0.32, dirBranch: 0.22, dirJitter: 0.55,
+  upDir: 0.78, upLift: 0.10, upOut: 0.24, upSun: 0.10, upJitter: 0.30,
+  nOut: 0.50, nLift: 0.60, nSun: 0.22, nJitter: 0.26,
+  roll: 0.45, scaleMin: LEAF_MIN_SCALE, scaleMax: LEAF_MAX_SCALE,
+});
+
+const BLOSSOM_STYLE = Object.freeze({
+  uMin: 0.25, uSpan: 0.75,
+  dirOut: 0.45, dirUp: 0.30, dirSun: 0.26, dirBranch: 0.20, dirJitter: 0.55,
+  upDir: 0.75, upLift: 0.10, upOut: 0.26, upSun: 0.10, upJitter: 0.30,
+  nOut: 0.52, nLift: 0.58, nSun: 0.20, nJitter: 0.26,
+  roll: 0.65, scaleMin: LEAF_MIN_SCALE, scaleMax: LEAF_MAX_SCALE,
+});
+
 /**
- * 程序化喬木：主幹（4 段微彎）+ 遞迴分枝（levels 層），全部樹皮合併成單一 Mesh('tree_bark')；
+ * 於節點折線池上依長度加權散佈 count 片葉片/花瓣：每片含葉柄（attach → base）、
+ * 葉片矩陣（+Y 沿生長方向、+Z 約朝外/上、隨機滾轉與縮放 0.75–1.25），葉柄與葉片共用 wind 旗標。
+ * 回傳 { leaves, petioles, bases, jitters, crownCenter }。
+ */
+function _placeFoliage(cfg) {
+  const { rng, nodes, count, leafGeo, leafMat, petioleGeo, petioleMat, petLen, sunN, style, leafName, petioleName } = cfg;
+  const doWind = cfg.wind;
+  if (!Array.isArray(nodes) || nodes.length === 0) throw new Error('PrismRT: foliage attachment pool is empty');
+  const leaves = new InstancedMesh(leafGeo, leafMat, count, { name: leafName, wind: doWind });
+  const petioles = new InstancedMesh(petioleGeo, petioleMat, count, { name: petioleName, wind: doWind });
+
+  // 節點權重：依折線長度加權；樹冠中心 = 節點點雲 AABB 中心
+  const cum = new Array(nodes.length);
+  let total = 0;
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let ni = 0; ni < nodes.length; ni++) {
+    const path = nodes[ni].path;
+    let len = 0;
+    for (let j = 0; j < path.length; j++) {
+      const p = path[j];
+      if (j > 0) len += p.distanceTo(path[j - 1]);
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+      if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
+    }
+    total += len;
+    cum[ni] = total;
+  }
+  if (!(total > 0)) throw new Error('PrismRT: foliage attachment nodes have zero total length');
+  const nNodes = nodes.length;
+  const crownCenter = new Vec3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+
+  const bases = new Array(count);
+  const jitters = new Array(count);
+  const out = new Vec3(), dirLeaf = new Vec3(), leafUp = new Vec3(), nRef = new Vec3();
+  for (let i = 0; i < count; i++) {
+    // 1) 選定節點上的附著點（u 偏向枝條外段）
+    const pick = rng.next() * total;
+    let lo = 0, hi = nNodes - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] < pick) lo = mid + 1; else hi = mid;
+    }
+    const node = nodes[lo];
+    const u = style.uMin + style.uSpan * Math.sqrt(rng.next());
+    const s = _samplePolyline(node, u);
+    const attach = s.pos;
+    out.copy(attach).sub(crownCenter);
+    if (out.lengthSq() < 1e-12) out.copy(UP); else out.normalize();
+
+    // 2) 葉柄方向：朝外 + 向上 + 朝太陽 + 沿枝條 + 隨機
+    const jit = rng.unitVec3();
+    dirLeaf.set(
+      out.x * style.dirOut + sunN.x * style.dirSun + s.dir.x * style.dirBranch + jit.x * style.dirJitter,
+      out.y * style.dirOut + style.dirUp + sunN.y * style.dirSun + s.dir.y * style.dirBranch + jit.y * style.dirJitter,
+      out.z * style.dirOut + sunN.z * style.dirSun + s.dir.z * style.dirBranch + jit.z * style.dirJitter,
+    ).normalize();
+    const base = attach.clone().addScaledVector(dirLeaf, petLen);
+
+    // 3) 葉片/花瓣朝向：+Y 沿生長方向，+Z（法線）大致朝外/上 + 擾動 + 滾轉
+    const jit2 = rng.unitVec3();
+    leafUp.set(
+      dirLeaf.x * style.upDir + out.x * style.upOut + sunN.x * style.upSun + jit2.x * style.upJitter,
+      dirLeaf.y * style.upDir + style.upLift + out.y * style.upOut + sunN.y * style.upSun + jit2.y * style.upJitter,
+      dirLeaf.z * style.upDir + out.z * style.upOut + sunN.z * style.upSun + jit2.z * style.upJitter,
+    ).normalize();
+    const jit3 = rng.unitVec3();
+    nRef.set(
+      out.x * style.nOut + sunN.x * style.nSun + jit3.x * style.nJitter,
+      out.y * style.nOut + style.nLift + sunN.y * style.nSun + jit3.y * style.nJitter,
+      out.z * style.nOut + sunN.z * style.nSun + jit3.z * style.nJitter,
+    );
+    _makeFrame(leafUp, nRef, rng.range(-style.roll, style.roll), _treeQLeaf, _treeXLeaf, _treeZLeaf);
+    const sc = rng.range(style.scaleMin, style.scaleMax);
+    _treeM.compose(base, _treeQLeaf, _treeScale.set(sc, sc, sc));
+    leaves.setMatrixAt(i, _treeM);
+
+    // 4) 葉柄：attach（底）→ base（頂）；X/Z 軸沿用葉片基底，使風擺方向一致
+    _makeFrame(dirLeaf, _treeZLeaf, 0, _treeQPet, _treeXPet, _treeZPet);
+    _treeMid.addVectors(attach, base).scale(0.5);
+    _treeM.compose(_treeMid, _treeQPet, _treeScale.set(1, petLen, 1));
+    petioles.setMatrixAt(i, _treeM);
+
+    bases[i] = base;
+    jitters[i] = rng.range(-0.3, 0.3);
+  }
+  return { leaves, petioles, bases, jitters, crownCenter };
+}
+
+/**
+ * 程序化喬木：主幹為單一連續漸細 sweep（根 → 第一分叉 → 主梢，共 15 環、僅首尾端蓋），
+ * 遞迴分枝（levels 層）基部內縮埋入母枝，全部樹皮合併成單一 Mesh('tree_bark')；
  * 葉片 InstancedMesh('tree_leaves') + 葉柄 InstancedMesh('tree_petioles')，每片葉具唯一 seed（逐葉色偏）。
+ * leafCount = 0 為枯枝模式：不建立葉片/葉柄（userData.leafMesh = null、petioleMesh = null）。
  * 骨架先以名義尺寸生成，再將 XZ 乘 crownSpread、Y 縮放使樹冠頂（葉片延伸後）落在 height 附近。
  * 回傳 Group('tree')，userData = { leafCount, leafMesh, barkMesh, petioleMesh }。
  */
@@ -9744,144 +10382,22 @@ function createTree(params = {}) {
   const petioleMatOpt = _optionalMaterial(petioleMaterial, 'createTree petioleMaterial');
   const sunN = _normalizeDirection(sunDir, 'createTree sunDir');
 
-  // 最壞情況樹皮三角數上限（每節點 2..branchesPerLevel+1 個子枝）：主幹 4 段 10R、每枝 2 段 2 端蓋 6R
-  let maxBranches = 0, cap = 1;
-  for (let d = 1; d <= LV; d++) {
-    cap *= (BPL + 1);
-    maxBranches += cap;
-    if (maxBranches > 1e7) break;
-  }
-  const maxBarkTris = 10 * R + maxBranches * 6 * R;
-  if (maxBarkTris > MAX_BARK_TRIANGLES) {
-    throw new Error(
-      `PrismRT: createTree branching (levels=${LV}, branchesPerLevel=${BPL}, radialSegments=${R}) may produce up to ${maxBarkTris} bark triangles ` +
-      `(budget ${MAX_BARK_TRIANGLES}); reduce levels, branchesPerLevel or radialSegments`,
-    );
-  }
+  _assertBarkBudget('createTree', LV, BPL, R);
 
-  const rng = new PRNG(seed);
-
-  // ---- 主幹：4 段、輕微傾斜 + 自然彎曲，半徑 trunkRadius → 0.8·trunkRadius ----
-  // 第一段保持垂直（p0→p1 沿 +Y），使基部環恰落在 y=0 平面、不低於地面；其後才逐步傾斜/彎曲。
-  const trunkLen = 0.42 * H;
-  const TRUNK_SEGMENTS = 4;
-  const leanAngle = rng.range(0.04, 0.10);
-  const leanAz = rng.range(0, Math.PI * 2);
-  const bendAz = leanAz + rng.range(Math.PI * 0.5, Math.PI * 1.5);
-  const leanMax = Math.sin(leanAngle) * trunkLen;
-  const curveAmp = rng.range(0.02, 0.05) * trunkLen;
-  const trunkPath = [];
-  const trunkRadii = [];
-  for (let i = 0; i <= TRUNK_SEGMENTS; i++) {
-    const t = i / TRUNK_SEGMENTS;
-    const s = Math.max(0, (t - 0.25) / 0.75); // 0.25 之後才偏離中軸
-    const lateral = leanMax * Math.pow(s, 1.5);
-    const bend = curveAmp * Math.sin(Math.PI * s);
-    trunkPath.push(new Vec3(
-      lateral * Math.cos(leanAz) + bend * Math.cos(bendAz),
-      trunkLen * t,
-      lateral * Math.sin(leanAz) + bend * Math.sin(bendAz),
-    ));
-    trunkRadii.push(trunkR * (1 - 0.2 * t));
-  }
-
-  // ---- 遞迴分枝骨架（名義尺寸；之後縮放至 height）----
-  const L1 = 0.28 * H; // 一級枝名義長度
-  const branchNodes = [];
-  const terminalTwigs = [];
-
-  const spawnChildren = (parent, parentLen) => {
-    if (parent.depth >= LV) return;
-    const childDepth = parent.depth + 1;
-    const isTrunk = parent.depth === 0;
-    const n = 2 + rng.int(BPL); // 2..branchesPerLevel+1
-    // 主幹子枝（一級主枝）以等角分佈 + 隨機起始角，使樹冠均衡；其餘層級以黃金角遞增方位
-    const azBase = rng.range(0, Math.PI * 2);
-    for (let k = 0; k < n; k++) {
-      let u;
-      if (isTrunk) {
-        // 沿主幹中上段依序上升，最後一枝從主幹頂端延續（主梢）
-        u = k === n - 1 ? 1.0 : 0.38 + 0.50 * ((k + rng.range(0.2, 0.8)) / (n - 1));
-      } else {
-        u = 0.40 + 0.60 * ((k + rng.range(0.25, 0.75)) / n);
-      }
-      const sample = _samplePolyline(parent, u);
-      const isLeader = isTrunk && k === n - 1;
-      const az = isTrunk
-        ? azBase + (k / n) * Math.PI * 2 + rng.range(-0.3, 0.3)
-        : parent.az + GOLDEN_ANGLE * (k + 1) + rng.range(-0.35, 0.35);
-      const theta = angle * rng.range(0.8, 1.2);
-      const frame = _perpFrame(sample.dir);
-      const scalePerp = Math.sin(theta);
-      const ca = Math.cos(az) * scalePerp, sa = Math.sin(az) * scalePerp;
-      const pdx = frame.side.x * ca + frame.up.x * sa;
-      const pdy = frame.side.y * ca + frame.up.y * sa;
-      const pdz = frame.side.z * ca + frame.up.z * sa;
-      const cosT = Math.cos(theta);
-      // 向光性：主梢最直，其餘枝條下層較平展、越外側越上揚
-      const upBias = isLeader ? 0.38 : 0.06 + 0.06 * (childDepth - 1);
-      const dir = new Vec3(
-        sample.dir.x * cosT + pdx,
-        sample.dir.y * cosT + pdy + upBias,
-        sample.dir.z * cosT + pdz,
-      ).normalize();
-      // 第二段略向上彎曲 + 少量隨機
-      const dir1 = new Vec3(
-        dir.x + rng.range(-0.12, 0.12),
-        dir.y + 0.12,
-        dir.z + rng.range(-0.12, 0.12),
-      ).normalize();
-      const len = (isTrunk ? L1 : parentLen * lenDecay) * rng.range(0.82, 1.15);
-      const rStart = sample.radius * radDecay;
-      const rEnd = rStart * 0.55;
-      const p0 = sample.pos;
-      const p1 = p0.clone().addScaledVector(dir, len * 0.5);
-      const p2 = p1.clone().addScaledVector(dir1, len * 0.5);
-      const node = {
-        depth: childDepth,
-        az,
-        path: [p0, p1, p2],
-        radii: [rStart, (rStart + rEnd) * 0.5, rEnd],
-      };
-      branchNodes.push(node);
-      if (childDepth === LV) terminalTwigs.push(node);
-      else spawnChildren(node, len);
-    }
-  };
-  spawnChildren({ depth: 0, az: 0, path: trunkPath, radii: trunkRadii }, 0);
-
-  // ---- 骨架縮放：XZ 乘 crownSpread；Y 縮至樹冠頂目標（葉片延伸後總高 ≈ height）----
-  let rawMaxY = 0;
-  for (let i = 0; i < trunkPath.length; i++) if (trunkPath[i].y > rawMaxY) rawMaxY = trunkPath[i].y;
-  for (let i = 0; i < branchNodes.length; i++) {
-    const path = branchNodes[i].path;
-    for (let j = 0; j < path.length; j++) if (path[j].y > rawMaxY) rawMaxY = path[j].y;
-  }
   const leafLift = nLeaves > 0 ? 0.8 * (petLen + lLen) : 0;
-  const barkTopTarget = Math.max(H - leafLift, 0.9 * H);
-  const kY = barkTopTarget / rawMaxY;
-  for (let i = 0; i < trunkPath.length; i++) {
-    const p = trunkPath[i];
-    p.x *= spread; p.y *= kY; p.z *= spread;
-  }
-  for (let i = 0; i < branchNodes.length; i++) {
-    const path = branchNodes[i].path;
-    for (let j = 0; j < path.length; j++) {
-      const p = path[j];
-      p.x *= spread; p.y *= kY; p.z *= spread;
-    }
-  }
-
-  // ---- 樹皮：主幹 + 全部枝條的 tapered sweep 合併為單一幾何 ----
-  const barkParts = [createSweep({ path: trunkPath, radius: trunkRadii, radialSegments: R, closed: false, capStart: true, capEnd: true })];
-  for (let i = 0; i < branchNodes.length; i++) {
-    const b = branchNodes[i];
-    barkParts.push(createSweep({ path: b.path, radius: b.radii, radialSegments: R, closed: false, capStart: true, capEnd: true }));
-  }
-  const barkGeo = mergeGeometries(barkParts);
+  const skel = _buildSkeleton({ seed, H, trunkR, LV, BPL, lenDecay, radDecay, angle, spread, foliageLift: leafLift });
+  const barkGeo = _buildBarkGeometry(skel.trunkPath, skel.trunkRadii, skel.branchNodes, R);
   barkGeo.name = 'tree_bark';
-  const barkMat = barkMatOpt ?? Material.fromPreset('wood', { color: 0x5a4634, roughness: 0.85 });
+  const barkMat = barkMatOpt ?? _defaultBarkMaterial();
   const bark = new Mesh(barkGeo, barkMat, { name: 'tree_bark' });
+
+  const group = new Group('tree');
+  if (nLeaves === 0) {
+    // 枯枝模式：僅保留樹皮，不建立葉片與葉柄
+    group.add(bark);
+    group.userData = { leafCount: 0, leafMesh: null, barkMesh: bark, petioleMesh: null };
+    return group;
+  }
 
   // ---- 葉片與葉柄 ----
   const leafGeo = createLeafGeometry({ length: lLen, width: lWid, fold: lFold, droop: lDroop });
@@ -9889,116 +10405,136 @@ function createTree(params = {}) {
   const petioleGeo = _createPetioleGeometry(petRad, taper);
   const petioleMat = petioleMatOpt ?? _defaultPetioleMaterial();
   // 葉柄與葉片共用 wind 旗標與 seed：hybrid 風擺時葉柄頂端與葉基同步位移，不會脫節
-  const leaves = new InstancedMesh(leafGeo, leafMat, nLeaves, { name: 'tree_leaves', wind: doWind });
-  const petioles = new InstancedMesh(petioleGeo, petioleMat, nLeaves, { name: 'tree_petioles', wind: doWind });
+  const { leaves, petioles, bases: leafBases, jitters, crownCenter } = _placeFoliage({
+    rng: skel.rng, nodes: skel.terminalTwigs, count: nLeaves,
+    leafGeo, leafMat, petioleGeo, petioleMat, petLen, wind: doWind, sunN,
+    style: LEAF_STYLE, leafName: 'tree_leaves', petioleName: 'tree_petioles',
+  });
 
-  let seeds = [];
-  if (nLeaves > 0) {
-    // 末梢枝條依長度加權取樣；樹冠中心 = 末梢枝條點雲 AABB 中心
-    const twigCum = new Array(terminalTwigs.length);
-    let twigTotal = 0;
-    let cMinX = Infinity, cMinY = Infinity, cMinZ = Infinity, cMaxX = -Infinity, cMaxY = -Infinity, cMaxZ = -Infinity;
-    for (let ti = 0; ti < terminalTwigs.length; ti++) {
-      const path = terminalTwigs[ti].path;
-      let tl = 0;
-      for (let j = 0; j < path.length; j++) {
-        const p = path[j];
-        if (j > 0) tl += p.distanceTo(path[j - 1]);
-        if (p.x < cMinX) cMinX = p.x; if (p.x > cMaxX) cMaxX = p.x;
-        if (p.y < cMinY) cMinY = p.y; if (p.y > cMaxY) cMaxY = p.y;
-        if (p.z < cMinZ) cMinZ = p.z; if (p.z > cMaxZ) cMaxZ = p.z;
-      }
-      twigTotal += tl;
-      twigCum[ti] = twigTotal;
-    }
-    const crownCenter = new Vec3((cMinX + cMaxX) * 0.5, (cMinY + cMaxY) * 0.5, (cMinZ + cMaxZ) * 0.5);
-    const nTwigs = terminalTwigs.length;
-
-    const leafBases = new Array(nLeaves);
-    const jitters = new Array(nLeaves);
-    const out = new Vec3(), dirLeaf = new Vec3(), leafUp = new Vec3(), nRef = new Vec3();
-    for (let i = 0; i < nLeaves; i++) {
-      // 1) 選定末梢枝條上的附著點
-      const pick = rng.next() * twigTotal;
-      let lo = 0, hi = nTwigs - 1;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (twigCum[mid] < pick) lo = mid + 1; else hi = mid;
-      }
-      const twig = terminalTwigs[lo];
-      const u = 0.30 + 0.70 * Math.sqrt(rng.next()); // 偏向枝條外段
-      const s = _samplePolyline(twig, u);
-      const attach = s.pos;
-      out.copy(attach).sub(crownCenter);
-      if (out.lengthSq() < 1e-12) out.copy(UP); else out.normalize();
-
-      // 2) 葉柄方向：朝外 + 向上 + 朝太陽 + 沿枝條 + 隨機
-      const jit = rng.unitVec3();
-      dirLeaf.set(
-        out.x * 0.40 + sunN.x * 0.32 + s.dir.x * 0.22 + jit.x * 0.55,
-        out.y * 0.40 + 0.32 + sunN.y * 0.32 + s.dir.y * 0.22 + jit.y * 0.55,
-        out.z * 0.40 + sunN.z * 0.32 + s.dir.z * 0.22 + jit.z * 0.55,
-      ).normalize();
-      const base = attach.clone().addScaledVector(dirLeaf, petLen);
-
-      // 3) 葉片朝向：+Y 沿生長方向（朝外/上/朝光偏置），+Z（法線）大致朝外/上 + 擾動 + 滾轉
-      const jit2 = rng.unitVec3();
-      leafUp.set(
-        dirLeaf.x * 0.78 + out.x * 0.24 + sunN.x * 0.10 + jit2.x * 0.30,
-        dirLeaf.y * 0.78 + 0.10 + out.y * 0.24 + sunN.y * 0.10 + jit2.y * 0.30,
-        dirLeaf.z * 0.78 + out.z * 0.24 + sunN.z * 0.10 + jit2.z * 0.30,
-      ).normalize();
-      const jit3 = rng.unitVec3();
-      nRef.set(
-        out.x * 0.50 + sunN.x * 0.22 + jit3.x * 0.26,
-        out.y * 0.50 + 0.60 + sunN.y * 0.22 + jit3.y * 0.26,
-        out.z * 0.50 + sunN.z * 0.22 + jit3.z * 0.26,
-      );
-      _makeFrame(leafUp, nRef, rng.range(-0.45, 0.45), _treeQLeaf, _treeXLeaf, _treeZLeaf);
-      const sc = rng.range(LEAF_MIN_SCALE, LEAF_MAX_SCALE);
-      _treeM.compose(base, _treeQLeaf, _treeScale.set(sc, sc, sc));
-      leaves.setMatrixAt(i, _treeM);
-
-      // 4) 葉柄：attach（底）→ base（頂）；X/Z 軸沿用葉片基底，使風擺方向一致
-      _makeFrame(dirLeaf, _treeZLeaf, 0, _treeQPet, _treeXPet, _treeZPet);
-      _treeMid.addVectors(attach, base).scale(0.5);
-      _treeM.compose(_treeMid, _treeQPet, _treeScale.set(1, petLen, 1));
-      petioles.setMatrixAt(i, _treeM);
-
-      leafBases[i] = base;
-      jitters[i] = rng.range(-0.3, 0.3);
-    }
-
-    // 5) 曝光分數：朝太陽 + 高度 + 距主幹軸半徑 + 隨機擾動
-    let minY = Infinity, maxY = -Infinity, maxRadial = 0;
-    for (let i = 0; i < nLeaves; i++) {
-      const b = leafBases[i];
-      if (b.y < minY) minY = b.y;
-      if (b.y > maxY) maxY = b.y;
-      const rad = Math.hypot(b.x, b.z);
-      if (rad > maxRadial) maxRadial = rad;
-    }
-    const ySpan = maxY - minY;
-    const scores = new Array(nLeaves);
-    for (let i = 0; i < nLeaves; i++) {
-      const b = leafBases[i];
-      const rx = b.x - crownCenter.x, ry = b.y - crownCenter.y, rz = b.z - crownCenter.z;
-      const rl = Math.hypot(rx, ry, rz);
-      const sunAlign = rl > 1e-9 ? (rx * sunN.x + ry * sunN.y + rz * sunN.z) / rl : 0;
-      const heightNorm = ySpan > 1e-9 ? (b.y - minY) / ySpan : 0.5;
-      const radialNorm = maxRadial > 1e-9 ? Math.hypot(b.x, b.z) / maxRadial : 0.5;
-      scores[i] = sunAlign * 0.8 + heightNorm * 0.6 + radialNorm * 1.8 + jitters[i];
-    }
-    seeds = _assignSeeds(leaves, scores, innerRatio, yellowRatio);
-    petioles.setSeeds(seeds);
+  // ---- 曝光分數：朝太陽 + 高度 + 距主幹軸半徑 + 隨機擾動 ----
+  let minY = Infinity, maxY = -Infinity, maxRadial = 0;
+  for (let i = 0; i < nLeaves; i++) {
+    const b = leafBases[i];
+    if (b.y < minY) minY = b.y;
+    if (b.y > maxY) maxY = b.y;
+    const rad = Math.hypot(b.x, b.z);
+    if (rad > maxRadial) maxRadial = rad;
   }
+  const ySpan = maxY - minY;
+  const scores = new Array(nLeaves);
+  for (let i = 0; i < nLeaves; i++) {
+    const b = leafBases[i];
+    const rx = b.x - crownCenter.x, ry = b.y - crownCenter.y, rz = b.z - crownCenter.z;
+    const rl = Math.hypot(rx, ry, rz);
+    const sunAlign = rl > 1e-9 ? (rx * sunN.x + ry * sunN.y + rz * sunN.z) / rl : 0;
+    const heightNorm = ySpan > 1e-9 ? (b.y - minY) / ySpan : 0.5;
+    const radialNorm = maxRadial > 1e-9 ? Math.hypot(b.x, b.z) / maxRadial : 0.5;
+    scores[i] = sunAlign * 0.8 + heightNorm * 0.6 + radialNorm * 1.8 + jitters[i];
+  }
+  const seeds = _assignSeeds(leaves, scores, innerRatio, yellowRatio);
+  petioles.setSeeds(seeds);
 
   leaves.computeBounds();
   petioles.computeBounds();
-
-  const group = new Group('tree');
   group.add(bark, leaves, petioles);
   group.userData = { leafCount: nLeaves, leafMesh: leaves, barkMesh: bark, petioleMesh: petioles };
+  return group;
+}
+
+// ---------- createSakuraTree ----------
+
+/**
+ * 程序化櫻花樹：稠密分枝（預設 levels=5、branchesPerLevel=3、crownSpread=1.05），
+ * 主幹/枝條樹皮合併為 Mesh('sakura_tree_bark')；花瓣沿用 8 三角葉片幾何縮小比例，散佈於整棵樹冠
+ * （深度 ≥ 2 的所有枝條依長度加權 + 主梢上段），花瓣柄為 InstancedMesh('sakura_tree_petioles')。
+ * 花瓣與花瓣柄共用唯一 seed（≥ 1）與 wind 旗標；回傳 Group('sakura_tree')，
+ * userData = { leafCount: blossomCount, blossomCount, leafMesh, barkMesh, petioleMesh }。
+ */
+function createSakuraTree(params = {}) {
+  _requireObject(params, 'createSakuraTree');
+  const {
+    seed = 7, height = 2.6, trunkRadius = 0.11, levels = 5, branchesPerLevel = 3,
+    branchLengthDecay = 0.74, branchRadiusDecay = 0.6, branchAngle = 0.55,
+    blossomCount = 7000, blossomLength = 0.055, blossomWidth = 0.048, blossomFold = 0.3, blossomDroop = 0.22,
+    petioleLength = 0.02, petioleRadius = 0.0014, leafMaterial = null, barkMaterial = null,
+    petioleMaterial = null, petioleTaper = 0.6, sunDir = [0.35, 0.85, 0.4],
+    wind = true, radialSegments = 8, crownSpread = 1.05,
+  } = params;
+
+  if (!Number.isInteger(seed)) throw new Error('PrismRT: createSakuraTree seed must be an integer');
+  const H = _pos(height, 'createSakuraTree height');
+  const trunkR = _pos(trunkRadius, 'createSakuraTree trunkRadius');
+  const LV = _int(levels, 'createSakuraTree levels', 1);
+  const BPL = _int(branchesPerLevel, 'createSakuraTree branchesPerLevel', 1);
+  const lenDecay = _unitInterval(branchLengthDecay, 'createSakuraTree branchLengthDecay');
+  const radDecay = _unitInterval(branchRadiusDecay, 'createSakuraTree branchRadiusDecay');
+  const angle = _pos(branchAngle, 'createSakuraTree branchAngle');
+  if (angle > 1.25) throw new Error(`PrismRT: createSakuraTree branchAngle must be in (0, 1.25] radians (got ${angle})`);
+  const nBlossoms = _int(blossomCount, 'createSakuraTree blossomCount', 0, MAX_SAKURA_BLOSSOMS);
+  const bLen = _pos(blossomLength, 'createSakuraTree blossomLength');
+  const bWid = _pos(blossomWidth, 'createSakuraTree blossomWidth');
+  const bFold = _nonNeg(blossomFold, 'createSakuraTree blossomFold');
+  const bDroop = _nonNeg(blossomDroop, 'createSakuraTree blossomDroop');
+  const petLen = _pos(petioleLength, 'createSakuraTree petioleLength');
+  const petRad = _pos(petioleRadius, 'createSakuraTree petioleRadius');
+  const taper = _unitInterval(petioleTaper, 'createSakuraTree petioleTaper');
+  const doWind = _bool(wind, 'createSakuraTree wind');
+  const R = _int(radialSegments, 'createSakuraTree radialSegments', 3);
+  const spread = _pos(crownSpread, 'createSakuraTree crownSpread');
+  const leafMatOpt = _optionalMaterial(leafMaterial, 'createSakuraTree leafMaterial');
+  const barkMatOpt = _optionalMaterial(barkMaterial, 'createSakuraTree barkMaterial');
+  const petioleMatOpt = _optionalMaterial(petioleMaterial, 'createSakuraTree petioleMaterial');
+  const sunN = _normalizeDirection(sunDir, 'createSakuraTree sunDir');
+  _assertBarkBudget('createSakuraTree', LV, BPL, R);
+
+  const foliageLift = nBlossoms > 0 ? 0.8 * (petLen + bLen) : 0;
+  const skel = _buildSkeleton({ seed, H, trunkR, LV, BPL, lenDecay, radDecay, angle, spread, foliageLift, fixedTrunkChildren: BPL + 1 });
+  const barkGeo = _buildBarkGeometry(skel.trunkPath, skel.trunkRadii, skel.branchNodes, R);
+  barkGeo.name = 'sakura_tree_bark';
+  const barkMat = barkMatOpt ?? _defaultBarkMaterial();
+  const bark = new Mesh(barkGeo, barkMat, { name: 'sakura_tree_bark' });
+
+  const group = new Group('sakura_tree');
+  if (nBlossoms === 0) {
+    group.add(bark);
+    group.userData = { leafCount: 0, blossomCount: 0, leafMesh: null, barkMesh: bark, petioleMesh: null };
+    return group;
+  }
+
+  // 花叢附著池：深度 ≥ 2 的所有枝條（含末梢）＋主梢上段，依枝長加權；levels = 1 無深層枝時退回全部枝條
+  const blossomNodes = [];
+  for (let i = 0; i < skel.branchNodes.length; i++) {
+    if (skel.branchNodes[i].depth >= 2) blossomNodes.push(skel.branchNodes[i]);
+  }
+  if (blossomNodes.length === 0) {
+    for (let i = 0; i < skel.branchNodes.length; i++) blossomNodes.push(skel.branchNodes[i]);
+  }
+  blossomNodes.push(skel.upperNode);
+
+  const blossomGeo = createLeafGeometry({ length: bLen, width: bWid, fold: bFold, droop: bDroop });
+  const blossomMat = leafMatOpt ?? Material.fromPreset('sakura', { procedural: 'none' });
+  const petioleGeo = _createPetioleGeometry(petRad, taper);
+  const petioleMat = petioleMatOpt ?? _defaultSakuraPetioleMaterial();
+  const { leaves: blossoms, petioles } = _placeFoliage({
+    rng: skel.rng, nodes: blossomNodes, count: nBlossoms,
+    leafGeo: blossomGeo, leafMat: blossomMat, petioleGeo, petioleMat, petLen, wind: doWind, sunN,
+    style: BLOSSOM_STYLE, leafName: 'sakura_tree_blossoms', petioleName: 'sakura_tree_petioles',
+  });
+  // 唯一且 ≥ 1 的逐花 seed（決定性）；花瓣與花瓣柄共用，使風擺/紋理同步
+  const seeds = _uniqueSeeds(nBlossoms, seed);
+  blossoms.setSeeds(seeds);
+  petioles.setSeeds(seeds);
+
+  blossoms.computeBounds();
+  petioles.computeBounds();
+  group.add(bark, blossoms, petioles);
+  group.userData = {
+    leafCount: nBlossoms,
+    blossomCount: nBlossoms,
+    leafMesh: blossoms,
+    barkMesh: bark,
+    petioleMesh: petioles,
+  };
   return group;
 }
 
@@ -10110,6 +10646,7 @@ function createLeafCluster(params = {}) {
 }
 __exports["createLeafGeometry"] = createLeafGeometry;
 __exports["createTree"] = createTree;
+__exports["createSakuraTree"] = createSakuraTree;
 __exports["createLeafCluster"] = createLeafCluster;
 
 });
@@ -10512,6 +11049,1903 @@ __exports["createGround"] = createGround;
 __exports["createReflectingPool"] = createReflectingPool;
 __exports["createStonePath"] = createStonePath;
 __exports["createGrassPatch"] = createGrassPatch;
+
+});
+
+// ---- builders/east_asian_builder.js ----
+__def("builders/east_asian_builder.js", function(__exports, __req) {
+// PrismRT 東方建築建構器：寶塔、本堂、鳥居、朱紅拱橋、石燈籠、紙燈籠（純 CPU；與 AGENTS.md §10 builders → east_asian_builder.js 對應）
+
+const { Vec3, Mat4 } = __req("core/math.js");
+const { Geometry, createBeveledBox, createCylinder, createSphere, createSweep, createLathe, transformGeometry, mergeGeometries } = __req("core/geometry.js");
+const { Material, hasMaterialPreset } = __req("core/material.js");
+const { Group, Mesh } = __req("core/scene.js");
+
+// ---------- 參數驗證助手 ----------
+
+function _opts(value, label) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`PrismRT: ${label} expects an options object`);
+  return value;
+}
+
+function _num(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`PrismRT: ${label} must be a finite number`);
+  return value;
+}
+
+function _pos(value, label) {
+  const v = _num(value, label);
+  if (!(v > 0)) throw new Error(`PrismRT: ${label} must be > 0`);
+  return v;
+}
+
+function _nonNeg(value, label) {
+  const v = _num(value, label);
+  if (v < 0) throw new Error(`PrismRT: ${label} must be >= 0`);
+  return v;
+}
+
+function _int(value, label, min, max = null) {
+  if (!Number.isInteger(value) || value < min || (max !== null && value > max)) {
+    throw new Error(`PrismRT: ${label} must be an integer ${max === null ? `>= ${min}` : `in [${min}, ${max}]`}`);
+  }
+  return value;
+}
+
+function _bool(value, label) {
+  if (typeof value !== 'boolean') throw new Error(`PrismRT: ${label} must be a boolean`);
+  return value;
+}
+
+function _hexColor(value, label) {
+  const v = _num(value, label);
+  if (!Number.isInteger(v) || v < 0 || v > 0xffffff) throw new Error(`PrismRT: ${label} must be an integer color in [0, 0xffffff]`);
+  return v;
+}
+
+function _materialOverrides(value, allowedKeys, label) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`PrismRT: ${label} must be an object mapping material roles to Material instances`);
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.includes(key)) throw new Error(`PrismRT: ${label} unknown material role "${key}" (allowed: ${allowedKeys.join(', ')})`);
+    const m = value[key];
+    if (m === null || m === undefined) continue;
+    if (!(m instanceof Material)) throw new Error(`PrismRT: ${label}.${key} must be a Material instance`);
+    out[key] = m;
+  }
+  return out;
+}
+
+/** 優先使用具名 preset；不存在時退回最接近的既有 preset（兩者皆無則大聲失敗） */
+function _preset(name, overrides, fallbackName = null) {
+  if (hasMaterialPreset(name)) return Material.fromPreset(name, overrides);
+  if (fallbackName && hasMaterialPreset(fallbackName)) return Material.fromPreset(fallbackName, overrides);
+  return Material.fromPreset(name, overrides);
+}
+
+const ROLE_PRESETS = {
+  vermilion: ['vermilion', 'lacqueredWood'], // 朱漆：漆木為最接近的既有 preset
+  darkWood: ['darkWood', 'walnut'],
+  plaster: ['plaster', 'limestone'],
+  roof: ['roofTile', 'stone'], // 瓦：屋瓦 preset 缺時退回石材
+  gold: ['gold', 'brass'],
+  bronze: ['bronze', 'brass'],
+  stone: ['stone', 'granite'],
+};
+
+function _materialSet(overrides, roles) {
+  const out = {};
+  for (const role of roles) {
+    const [name, fallback] = ROLE_PRESETS[role] ?? ['default', 'default'];
+    out[role] = overrides[role] ?? _preset(name, undefined, fallback);
+  }
+  return out;
+}
+
+/** 發光材質：emissive preset 不存在時以一般 Material 建立，避免在舊版本執行期出錯 */
+function _emissive(color, strength, name) {
+  const params = { name, color, emissive: color, emissiveStrength: strength, roughness: 0.6, castShadow: false };
+  if (hasMaterialPreset('emissive')) return _preset('emissive', params);
+  return new Material(params);
+}
+
+// ---------- 幾何助手 ----------
+
+function _moved(geo, x, y, z) {
+  return transformGeometry(geo, new Mat4().makeTranslation(x, y, z));
+}
+
+function _quad(I, a, b, c, d) {
+  I.push(a, b, c, a, c, d);
+}
+
+/** 12 三角的簡易盒（每面獨立頂點，computeNormals 得平面法線）；格柵/欄杆/斗拱用 */
+function _box(w, h, d) {
+  const x = w / 2, y = h / 2, z = d / 2;
+  const faces = [
+    [[x, -y, -z], [x, y, -z], [x, y, z], [x, -y, z]],       // +X
+    [[-x, -y, z], [-x, y, z], [-x, y, -z], [-x, -y, -z]],   // -X
+    [[-x, y, z], [x, y, z], [x, y, -z], [-x, y, -z]],       // +Y
+    [[-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z]],   // -Y
+    [[-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z]],       // +Z
+    [[x, -y, -z], [-x, -y, -z], [-x, y, -z], [x, y, -z]],   // -Z
+  ];
+  const P = [], U = [], I = [];
+  const uv = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (const f of faces) {
+    const base = P.length / 3;
+    for (let k = 0; k < 4; k++) {
+      P.push(f[k][0], f[k][1], f[k][2]);
+      U.push(uv[k][0], uv[k][1]);
+    }
+    _quad(I, base, base + 1, base + 2, base + 3);
+  }
+  const g = new Geometry({ positions: P, uvs: U, indices: I, name: 'box' });
+  g.computeNormals();
+  g.computeBounds();
+  return g;
+}
+
+/** 底面對齊 baseY 的簡易盒 */
+function _boxAt(w, h, d, x, baseY, z) {
+  return _moved(_box(w, h, d), x, baseY + h / 2, z);
+}
+
+function _cylAt(radius, height, x, yCenter, z, radialSegments = 10) {
+  const geo = createCylinder({ radiusTop: radius, radiusBottom: radius, height, radialSegments, heightSegments: 1 });
+  return _moved(geo, x, yCenter, z);
+}
+
+/** 矩形截面梁：沿折線路徑掃出（笠木、扶手、正脊用），端點封蓋 */
+function _rectBeam(path, halfA, halfB) {
+  const pts = path.map((p) => (p instanceof Vec3 ? p : new Vec3(p.x, p.y, p.z)));
+  if (pts.length < 2) throw new Error('PrismRT: _rectBeam requires at least 2 path points');
+  const n = pts.length;
+  const tangents = [];
+  for (let i = 0; i < n; i++) {
+    let dx, dy, dz;
+    if (i === 0) { dx = pts[1].x - pts[0].x; dy = pts[1].y - pts[0].y; dz = pts[1].z - pts[0].z; }
+    else if (i === n - 1) { dx = pts[i].x - pts[i - 1].x; dy = pts[i].y - pts[i - 1].y; dz = pts[i].z - pts[i - 1].z; }
+    else { dx = pts[i + 1].x - pts[i - 1].x; dy = pts[i + 1].y - pts[i - 1].y; dz = pts[i + 1].z - pts[i - 1].z; }
+    const l = Math.hypot(dx, dy, dz);
+    if (!(l > 1e-12)) throw new Error(`PrismRT: _rectBeam degenerate tangent at ${i}`);
+    tangents.push(new Vec3(dx / l, dy / l, dz / l));
+  }
+  const t0 = tangents[0];
+  const ref = Math.abs(t0.y) < 0.9 ? new Vec3(0, 1, 0) : new Vec3(0, 0, 1);
+  let n0 = new Vec3(
+    t0.y * ref.z - t0.z * ref.y,
+    t0.z * ref.x - t0.x * ref.z,
+    t0.x * ref.y - t0.y * ref.x,
+  );
+  n0 = n0.normalize();
+  const frames = [n0];
+  for (let i = 1; i < n; i++) {
+    const t = tangents[i];
+    const prev = frames[i - 1];
+    const d = prev.x * t.x + prev.y * t.y + prev.z * t.z;
+    const proj = new Vec3(prev.x - d * t.x, prev.y - d * t.y, prev.z - d * t.z);
+    frames.push(proj.length() > 1e-8 ? proj.normalize() : n0.clone());
+  }
+  const P = [], U = [], I = [];
+  const ring = [];
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], t = tangents[i], nv = frames[i];
+    const b = new Vec3(t.y * nv.z - t.z * nv.y, t.z * nv.x - t.x * nv.z, t.x * nv.y - t.y * nv.x);
+    const corners = [
+      [p.x + nv.x * halfA + b.x * halfB, p.y + nv.y * halfA + b.y * halfB, p.z + nv.z * halfA + b.z * halfB],
+      [p.x + nv.x * halfA - b.x * halfB, p.y + nv.y * halfA - b.y * halfB, p.z + nv.z * halfA - b.z * halfB],
+      [p.x - nv.x * halfA - b.x * halfB, p.y - nv.y * halfA - b.y * halfB, p.z - nv.z * halfA - b.z * halfB],
+      [p.x - nv.x * halfA + b.x * halfB, p.y - nv.y * halfA + b.y * halfB, p.z - nv.z * halfA + b.z * halfB],
+    ];
+    const base = P.length / 3;
+    for (let k = 0; k < 4; k++) {
+      P.push(corners[k][0], corners[k][1], corners[k][2]);
+      U.push(i / (n - 1), k / 4);
+    }
+    ring.push(base);
+  }
+  for (let i = 0; i < n - 1; i++) {
+    for (let k = 0; k < 4; k++) {
+      const k2 = (k + 1) % 4;
+      _quad(I, ring[i] + k, ring[i + 1] + k, ring[i + 1] + k2, ring[i] + k2);
+    }
+  }
+  _quad(I, ring[0], ring[0] + 1, ring[0] + 2, ring[0] + 3);
+  _quad(I, ring[n - 1] + 3, ring[n - 1] + 2, ring[n - 1] + 1, ring[n - 1]);
+  const g = new Geometry({ positions: P, uvs: U, indices: I, name: 'rectBeam' });
+  g.computeNormals();
+  g.computeBounds();
+  return g;
+}
+
+/** 屋面高度：凹曲坡面 + 四角起翹；style='hip' 四坡攢尖、'gable' 入母屋 */
+function _roofHeight(u, v, eaveY, ridgeY, eaveLift, eaveCurve, style) {
+  let s;
+  if (style === 'gable') {
+    const gableStart = 0.52;
+    const au = Math.abs(u);
+    const hip = au <= gableStart ? 0 : (au - gableStart) / (1 - gableStart);
+    s = Math.max(Math.abs(v), hip);
+  } else {
+    s = Math.max(Math.abs(u), Math.abs(v));
+  }
+  s = Math.min(1, Math.max(0, s));
+  const curvePower = 1 + 3.4 * eaveCurve; // eaveCurve 真實作用於頂點：>0 時坡面下凹
+  const slope = eaveY + (ridgeY - eaveY) * Math.pow(1 - s, curvePower);
+  const corner = Math.pow(Math.abs(u * v), 2) * Math.pow(s, 3); // 僅四角起翹
+  return slope + eaveLift * corner;
+}
+
+/** 真實網格屋面：上表面 + 下表面（厚 roofThickness）+ 四周側壁 */
+function _roofGeometry({ halfX, halfZ, eaveY, ridgeY, thickness, eaveLift, eaveCurve, segments, style }) {
+  const n = segments;
+  const rows = n + 1;
+  const layerSize = rows * rows;
+  const P = [], U = [], I = [];
+  for (let layer = 0; layer < 2; layer++) {
+    for (let i = 0; i <= n; i++) {
+      const u = -1 + (2 * i) / n;
+      for (let j = 0; j <= n; j++) {
+        const v = -1 + (2 * j) / n;
+        const y = _roofHeight(u, v, eaveY, ridgeY, eaveLift, eaveCurve, style);
+        P.push(u * halfX, y - layer * thickness, v * halfZ);
+        U.push((u + 1) / 2, (v + 1) / 2);
+      }
+    }
+  }
+  const top = (i, j) => i * rows + j;
+  const bot = (i, j) => layerSize + i * rows + j;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      _quad(I, top(i, j), top(i, j + 1), top(i + 1, j + 1), top(i + 1, j));       // 上表面 +Y
+      _quad(I, bot(i, j), bot(i + 1, j), bot(i + 1, j + 1), bot(i, j + 1));       // 下表面 -Y
+    }
+  }
+  for (let i = 0; i < n; i++) _quad(I, top(i, 0), top(i + 1, 0), bot(i + 1, 0), bot(i, 0));       // -Z
+  for (let j = 0; j < n; j++) _quad(I, top(n, j), top(n, j + 1), bot(n, j + 1), bot(n, j));       // +X
+  for (let i = n; i > 0; i--) _quad(I, top(i, n), top(i - 1, n), bot(i - 1, n), bot(i, n));       // +Z
+  for (let j = n; j > 0; j--) _quad(I, top(0, j), top(0, j - 1), bot(0, j - 1), bot(0, j));       // -X
+  const g = new Geometry({ positions: P, uvs: U, indices: I, name: 'roof' });
+  g.computeNormals();
+  g.computeBounds();
+  return g;
+}
+
+/** 瓦壟、屋脊與檐口滾邊：皆為沿真實屋面高度取樣的 sweep */
+function _roofDetails({ halfX, halfZ, eaveY, ridgeY, eaveLift, eaveCurve, style, ribCount, ribRadius }) {
+  const lift = (u, v) => _roofHeight(u, v, eaveY, ridgeY, eaveLift, eaveCurve, style) + ribRadius * 0.7;
+  const at = (u, v) => new Vec3(u * halfX, lift(u, v), v * halfZ);
+  const parts = [];
+  const ribSteps = 5;
+
+  // 四面斜坡的放射狀瓦壟
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  for (const [du, dv] of dirs) {
+    for (let k = 0; k < ribCount; k++) {
+      const f = -0.86 + (1.72 * (k + 0.5)) / ribCount;
+      const path = [];
+      for (let s = 0; s <= ribSteps; s++) {
+        const t = 0.08 + (0.9 * s) / ribSteps;
+        path.push(du !== 0 ? at(du * t, f * t) : at(f * t, dv * t));
+      }
+      parts.push(createSweep({ path, radius: ribRadius, radialSegments: 4, capStart: false, capEnd: false }));
+    }
+  }
+
+  // 屋脊 / 垂脊
+  const ridgeRadius = ribRadius * 2.1;
+  if (style === 'gable') {
+    const start = -0.52;
+    const path = [];
+    for (let i = 0; i <= 6; i++) path.push(at(start + (1.04 * i) / 6, 0));
+    parts.push(createSweep({ path, radius: ridgeRadius, radialSegments: 6, capStart: false, capEnd: false }));
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const rp = [];
+        for (let i = 0; i <= 5; i++) {
+          const t = i / 5;
+          rp.push(at(sx * (0.52 + 0.48 * t), sz * t));
+        }
+        parts.push(createSweep({ path: rp, radius: ridgeRadius, radialSegments: 6, capStart: false, capEnd: false }));
+      }
+    }
+  } else {
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const rp = [];
+        for (let i = 0; i <= 5; i++) {
+          const t = i / 5;
+          rp.push(at(sx * t, sz * t));
+        }
+        parts.push(createSweep({ path: rp, radius: ridgeRadius, radialSegments: 6, capStart: false, capEnd: false }));
+      }
+    }
+  }
+
+  // 檐口滾邊
+  const edgeSteps = 8;
+  for (let side = 0; side < 4; side++) {
+    const ep = [];
+    for (let i = 0; i <= edgeSteps; i++) {
+      const t = -1 + (2 * i) / edgeSteps;
+      if (side === 0) ep.push(at(t, -1));
+      else if (side === 1) ep.push(at(1, t));
+      else if (side === 2) ep.push(at(-t, 1));
+      else ep.push(at(-1, -t));
+    }
+    parts.push(createSweep({ path: ep, radius: ribRadius * 1.35, radialSegments: 5, capStart: false, capEnd: false }));
+  }
+  return parts;
+}
+
+/** 拱橋橋面：分段薄板（上/下表面 + 兩側 + 兩端），真實跟隨拱形 */
+function _archDeck(span, width, rise, segments, thickness) {
+  const rows = segments + 1;
+  const layerSize = rows * 2;
+  const P = [], U = [], I = [];
+  for (let layer = 0; layer < 2; layer++) {
+    for (let i = 0; i < rows; i++) {
+      const t = i / segments;
+      const x = (t - 0.5) * span;
+      const y = rise * (1 - Math.pow(2 * t - 1, 2)) - layer * thickness;
+      for (let j = 0; j < 2; j++) {
+        P.push(x, y, (j - 0.5) * width);
+        U.push(t, j);
+      }
+    }
+  }
+  const top = (i, j) => i * 2 + j;
+  const bot = (i, j) => layerSize + i * 2 + j;
+  for (let i = 0; i < segments; i++) {
+    _quad(I, top(i, 0), top(i, 1), top(i + 1, 1), top(i + 1, 0));
+    _quad(I, bot(i, 0), bot(i + 1, 0), bot(i + 1, 1), bot(i, 1));
+    _quad(I, top(i, 0), top(i + 1, 0), bot(i + 1, 0), bot(i, 0));
+    _quad(I, top(i, 1), bot(i, 1), bot(i + 1, 1), top(i + 1, 1));
+  }
+  _quad(I, top(0, 0), bot(0, 0), bot(0, 1), top(0, 1));
+  _quad(I, top(segments, 1), bot(segments, 1), bot(segments, 0), top(segments, 0));
+  const g = new Geometry({ positions: P, uvs: U, indices: I, name: 'archDeck' });
+  g.computeNormals();
+  g.computeBounds();
+  return g;
+}
+
+// ---------- createPagoda ----------
+
+/**
+ * 五重塔：石基座 + 逐層柱壁窗欄杆 + 曲線起翹屋頂 + 斗拱 + 懸燈 + 相輪。
+ * 每層寬度依 taper 收分，高度按 tierHeight/baseTierHeight 累加，相輪計入 spireTop。
+ */
+function createPagoda(options = {}) {
+  const p = _opts(options, 'createPagoda');
+  const {
+    tiers = 5, baseWidth = 4.2, tierHeight = 2.3, baseTierHeight = 2.9,
+    taper = 0.86, roofOverhang = 0.95, roofThickness = 0.14,
+    eaveLift = 0.34, eaveCurve = 0.22, columnRadius = 0.11,
+    railing = true, brackets = true, lanterns = true, spireHeight = 4.6,
+    core = true, materials,
+  } = p;
+
+  const T = _int(tiers, 'createPagoda tiers', 1, 24);
+  const BW = _pos(baseWidth, 'createPagoda baseWidth');
+  const TH = _pos(tierHeight, 'createPagoda tierHeight');
+  const BTH = _pos(baseTierHeight, 'createPagoda baseTierHeight');
+  const TP = _num(taper, 'createPagoda taper');
+  if (!(TP > 0 && TP <= 1)) throw new Error('PrismRT: createPagoda taper must be in (0, 1]');
+  const OV = _nonNeg(roofOverhang, 'createPagoda roofOverhang');
+  const RT = _pos(roofThickness, 'createPagoda roofThickness');
+  const LIFT = _nonNeg(eaveLift, 'createPagoda eaveLift');
+  const CURVE = _nonNeg(eaveCurve, 'createPagoda eaveCurve');
+  const CR = _pos(columnRadius, 'createPagoda columnRadius');
+  const SH = _pos(spireHeight, 'createPagoda spireHeight');
+  const hasRailing = _bool(railing, 'createPagoda railing');
+  const hasBrackets = _bool(brackets, 'createPagoda brackets');
+  const hasLanterns = _bool(lanterns, 'createPagoda lanterns');
+  const hasCore = _bool(core, 'createPagoda core');
+  const overrides = _materialOverrides(materials, ['vermilion', 'darkWood', 'plaster', 'roof', 'gold', 'stone', 'lantern'], 'createPagoda materials');
+  const mats = _materialSet(overrides, ['vermilion', 'darkWood', 'plaster', 'roof', 'gold', 'stone']);
+  const lanternMat = overrides.lantern ?? _emissive(0xffb060, 3, 'pagoda_lantern');
+  if (!(BW / 2 > CR * 2)) throw new Error('PrismRT: createPagoda baseWidth is too small for columnRadius');
+
+  const group = new Group('pagoda');
+
+  // 石基座（頂面 y=0）
+  const baseW = BW * 1.12;
+  const baseGeo = mergeGeometries([
+    _moved(createBeveledBox({ width: baseW, height: 0.42, depth: baseW, radius: 0.03, bevelSegments: 2, pivot: 'bottom' }), 0, -0.42, 0),
+    _moved(createBeveledBox({ width: baseW * 0.9, height: 0.18, depth: baseW * 0.9, radius: 0.02, bevelSegments: 2, pivot: 'bottom' }), 0, -0.18, 0),
+  ]);
+  baseGeo.name = 'pagoda_base';
+  group.add(new Mesh(baseGeo, mats.stone, { name: 'pagoda_base' }));
+
+  const lanternProfile = [
+    [0, -0.11], [0.055, -0.11], [0.075, -0.08], [0.085, 0], [0.075, 0.08], [0.055, 0.11], [0, 0.11],
+  ];
+  const lanternGeo = createLathe({ profile: lanternProfile, segments: 10 });
+
+  let floorY = 0;
+  let topY = 0;
+  for (let i = 0; i < T; i++) {
+    const idx = i + 1;
+    const w = BW * Math.pow(TP, i);
+    const th = i === 0 ? BTH : TH;
+    const half = w / 2;
+    const roofBaseY = floorY + th;
+    const roofRise = Math.max(0.5, w * 0.32);
+    const ridgeY = roofBaseY + roofRise;
+    topY = ridgeY;
+
+    const tier = new Group(`pagoda_tier_${idx}`);
+    const inset = CR * 1.6;
+    const cx = half - inset;
+    const cz = half - inset;
+    const colMidY = floorY + th / 2;
+
+    // 朱紅柱：四角 + 四邊中柱
+    const colParts = [];
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) colParts.push(_cylAt(CR, th, sx * cx, colMidY, sz * cz));
+      colParts.push(_cylAt(CR, th, sx * cx, colMidY, 0));
+      colParts.push(_cylAt(CR, th, 0, colMidY, sx * cz));
+    }
+    const colsGeo = mergeGeometries(colParts);
+    colsGeo.name = `pagoda_tier_${idx}_columns`;
+    tier.add(new Mesh(colsGeo, mats.vermilion, { name: `pagoda_tier_${idx}_columns` }));
+
+    // 白灰泥壁（底層正面留門洞）
+    const wallH = th * 0.74;
+    const wallBase = floorY + 0.06;
+    const wallParts = [];
+    if (i === 0) {
+      const door = w * 0.22;
+      const side = (w - 2 * inset - door) / 2;
+      const zFace = cz - inset * 0.35;
+      for (const sz of [-1, 1]) {
+        wallParts.push(_boxAt(side, wallH, 0.07, -(door + side) / 2, wallBase, sz * zFace));
+        wallParts.push(_boxAt(side, wallH, 0.07, (door + side) / 2, wallBase, sz * zFace));
+      }
+    } else {
+      for (const sz of [-1, 1]) wallParts.push(_boxAt(w - 2 * inset, wallH, 0.07, 0, wallBase, sz * (cz - inset * 0.35)));
+    }
+    for (const sx of [-1, 1]) wallParts.push(_boxAt(0.07, wallH, w - 2 * inset, sx * (cx - inset * 0.35), wallBase, 0));
+    const wallsGeo = mergeGeometries(wallParts);
+    wallsGeo.name = `pagoda_tier_${idx}_walls`;
+    tier.add(new Mesh(wallsGeo, mats.plaster, { name: `pagoda_tier_${idx}_walls` }));
+
+    // 深木格柵窗：四面各二窗，每窗框 + 三直欞 + 二橫欞
+    const winParts = [];
+    const winW = w * 0.18;
+    const winH = th * 0.34;
+    const winY = floorY + th * 0.46;
+    const bar = Math.max(0.018, CR * 0.22);
+    const addWindow = (x, z, alongX) => {
+      const bw = alongX ? winW : bar;
+      const bd = alongX ? bar : winW;
+      winParts.push(_moved(_box(bw, bar, bd), x, winY + winH / 2, z));
+      winParts.push(_moved(_box(bw, bar, bd), x, winY - winH / 2, z));
+      winParts.push(_moved(_box(bw, winH, bd), x, winY, z));
+      for (let k = 0; k < 3; k++) {
+        const off = ((k + 1) / 4 - 0.5) * winW;
+        winParts.push(alongX
+          ? _moved(_box(bar, winH, bar), x + off, winY, z)
+          : _moved(_box(bar, winH, bar), x, winY, z + off));
+      }
+      for (let k = 0; k < 2; k++) {
+        const off = ((k + 1) / 3 - 0.5) * winH;
+        winParts.push(alongX
+          ? _moved(_box(winW, bar, bar), x, winY + off, z)
+          : _moved(_box(bar, bar, winW), x, winY + off, z));
+      }
+    };
+    for (const sx of [-1, 1]) {
+      const xFace = sx * (cx + CR * 0.4);
+      for (const k of [-1, 1]) addWindow(xFace, k * w * 0.26, false);
+      for (const k of [-1, 1]) addWindow(k * w * 0.26, sx * (cz + CR * 0.4), true);
+    }
+    const windowsGeo = mergeGeometries(winParts);
+    windowsGeo.name = `pagoda_tier_${idx}_windows`;
+    tier.add(new Mesh(windowsGeo, mats.darkWood, { name: `pagoda_tier_${idx}_windows` }));
+
+    // 陽台欄杆
+    if (hasRailing) {
+      const railParts = [];
+      const rY = roofBaseY - 0.04;
+      const reach = half + OV * 0.55;
+      const postH = 0.34;
+      for (let side = 0; side < 4; side++) {
+        const alongX = side < 2;
+        const fixed = side % 2 === 0 ? -reach : reach;
+        for (let k = 0; k <= 5; k++) {
+          const t = -reach + (2 * reach * k) / 5;
+          railParts.push(alongX
+            ? _boxAt(0.05, postH, 0.05, t, rY, fixed)
+            : _boxAt(0.05, postH, 0.05, fixed, rY, t));
+        }
+        for (const hh of [0.12, 0.3]) {
+          railParts.push(alongX
+            ? _moved(_box(2 * reach, 0.04, 0.05), 0, rY + hh, fixed)
+            : _moved(_box(0.05, 0.04, 2 * reach), fixed, rY + hh, 0));
+        }
+      }
+      const railGeo = mergeGeometries(railParts);
+      railGeo.name = `pagoda_tier_${idx}_railing`;
+      tier.add(new Mesh(railGeo, mats.vermilion, { name: `pagoda_tier_${idx}_railing` }));
+    }
+
+    // 檐下斗拱
+    if (hasBrackets) {
+      const bracketParts = [];
+      const by = roofBaseY - 0.16;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const bxx = sx * cx, bzz = sz * cz;
+          bracketParts.push(_boxAt(CR * 3.4, 0.055, CR * 1.3, bxx, by, bzz));
+          bracketParts.push(_boxAt(CR * 1.3, 0.055, CR * 3.4, bxx, by + 0.06, bzz));
+          bracketParts.push(_boxAt(CR * 2.6, 0.05, CR * 2.6, bxx, by + 0.12, bzz));
+        }
+      }
+      for (const sx of [-1, 1]) {
+        bracketParts.push(_boxAt(CR * 3.0, 0.05, CR * 1.2, sx * cx, by, 0));
+        bracketParts.push(_boxAt(CR * 1.2, 0.05, CR * 3.0, 0, by, sx * cz));
+      }
+      const bracketGeo = mergeGeometries(bracketParts);
+      bracketGeo.name = `pagoda_tier_${idx}_brackets`;
+      tier.add(new Mesh(bracketGeo, mats.darkWood, { name: `pagoda_tier_${idx}_brackets` }));
+    }
+
+    // 曲線起翹屋頂：凹曲屋面 + 瓦壟 + 垂脊 + 檐口
+    const roofArgs = {
+      halfX: half + OV, halfZ: half + OV, eaveY: roofBaseY, ridgeY,
+      thickness: RT, eaveLift: LIFT, eaveCurve: CURVE, segments: 14, style: 'hip',
+    };
+    const roofGeo = mergeGeometries([
+      _roofGeometry(roofArgs),
+      ..._roofDetails({ ...roofArgs, ribCount: 7, ribRadius: 0.03 }),
+    ]);
+    roofGeo.name = `pagoda_roof_${idx}`;
+    tier.add(new Mesh(roofGeo, mats.roof, { name: `pagoda_roof_${idx}` }));
+
+    // 四角懸掛紙燈籠
+    if (hasLanterns) {
+      const lParts = [];
+      const reach = half + OV * 0.5;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          lParts.push(_moved(lanternGeo, sx * reach, roofBaseY - 0.42, sz * reach));
+        }
+      }
+      const lGeo = mergeGeometries(lParts);
+      lGeo.name = `pagoda_lantern_${idx}`;
+      tier.add(new Mesh(lGeo, lanternMat, { name: `pagoda_lantern_${idx}`, castShadow: false }));
+    }
+
+    group.add(tier);
+    floorY = roofBaseY + roofRise * 0.62;
+  }
+
+  // 相輪：lathe 九輪 + 寶珠
+  const spireProfile = [[0, 0], [0.17, 0.02], [0.17, 0.06], [0, 0.09]];
+  for (let k = 0; k < 9; k++) {
+    const y0 = 0.13 + k * (SH * 0.082);
+    const r = 0.34 * (1 - (0.6 * k) / 9);
+    spireProfile.push([0, y0], [r, y0 + 0.012], [r, y0 + 0.032], [0, y0 + 0.05]);
+  }
+  spireProfile.push([0, SH * 0.75], [0.12, SH * 0.84], [0.19, SH * 0.9], [0.16, SH * 0.95], [0.08, SH * 0.99], [0, SH]);
+  const spire = new Group('pagoda_spire');
+  const spireGeo = _moved(createLathe({ profile: spireProfile, segments: 16 }), 0, topY, 0);
+  spireGeo.name = 'pagoda_spire_rings';
+  spire.add(new Mesh(spireGeo, mats.gold, { name: 'pagoda_spire_rings' }));
+  group.add(spire);
+
+  if (hasCore) {
+    const coreGeo = _cylAt(CR * 0.7, topY, 0, topY / 2, 0, 8);
+    coreGeo.name = 'pagoda_core';
+    group.add(new Mesh(coreGeo, mats.darkWood, { name: 'pagoda_core' }));
+  }
+
+  group.userData = { tiers: T, tierHeight: TH, topY, spireTop: topY + SH };
+  return group;
+}
+
+// ---------- createTempleHall ----------
+
+/** 本堂／大殿：柱列、白壁格栅、入母屋風曲線大屋頂、正脊鬼瓦、石階、檐下斗拱。 */
+function createTempleHall(options = {}) {
+  const p = _opts(options, 'createTempleHall');
+  const {
+    width = 10, depth = 6.5, height = 4.2, roofHeight = 2.7, roofOverhang = 1.1,
+    eaveLift = 0.32, eaveCurve = 0.25, columns = 6, wallPanels = true,
+    steps = 4, ridgeOrnaments = true, materials,
+  } = p;
+
+  const W = _pos(width, 'createTempleHall width');
+  const D = _pos(depth, 'createTempleHall depth');
+  const H = _pos(height, 'createTempleHall height');
+  const RH = _pos(roofHeight, 'createTempleHall roofHeight');
+  const OV = _nonNeg(roofOverhang, 'createTempleHall roofOverhang');
+  const LIFT = _nonNeg(eaveLift, 'createTempleHall eaveLift');
+  const CURVE = _nonNeg(eaveCurve, 'createTempleHall eaveCurve');
+  const C = _int(columns, 'createTempleHall columns', 2, 24);
+  const S = _int(steps, 'createTempleHall steps', 0, 24);
+  const walls = _bool(wallPanels, 'createTempleHall wallPanels');
+  const ornaments = _bool(ridgeOrnaments, 'createTempleHall ridgeOrnaments');
+  const mats = _materialSet(
+    _materialOverrides(materials, ['vermilion', 'darkWood', 'plaster', 'roof', 'gold', 'stone'], 'createTempleHall materials'),
+    ['vermilion', 'darkWood', 'plaster', 'roof', 'gold', 'stone'],
+  );
+  if (!(W / 2 > 0.5)) throw new Error('PrismRT: createTempleHall width is too small');
+  if (!(D / 2 > 0.5)) throw new Error('PrismRT: createTempleHall depth is too small');
+
+  const group = new Group('temple_hall');
+
+  // 石臺基（頂面 y=0）
+  const baseGeo = mergeGeometries([
+    _moved(createBeveledBox({ width: W + 0.9, height: 0.4, depth: D + 0.9, radius: 0.04, bevelSegments: 2, pivot: 'bottom' }), 0, -0.4, 0),
+    _moved(createBeveledBox({ width: W + 0.5, height: 0.14, depth: D + 0.5, radius: 0.02, bevelSegments: 2, pivot: 'bottom' }), 0, -0.14, 0),
+  ]);
+  baseGeo.name = 'temple_base';
+  group.add(new Mesh(baseGeo, mats.stone, { name: 'temple_base' }));
+
+  const body = new Group('hall_body');
+  const colR = Math.min(0.17, W / (C * 6));
+  const marginX = W / 2 - colR - 0.18;
+  const marginZ = D / 2 - colR - 0.18;
+  const colParts = [];
+  for (let k = 0; k < C; k++) {
+    const x = -marginX + (2 * marginX * k) / (C - 1);
+    colParts.push(_cylAt(colR, H, x, H / 2, -marginZ, 12));
+    colParts.push(_cylAt(colR, H, x, H / 2, marginZ, 12));
+  }
+  const colGeo = mergeGeometries(colParts);
+  colGeo.name = 'hall_columns';
+  body.add(new Mesh(colGeo, mats.vermilion, { name: 'hall_columns' }));
+
+  if (walls) {
+    const wallParts = [];
+    const wallH = H * 0.8;
+    const doorW = W * 0.2;
+    const wallBase = 0.04;
+    for (const sz of [-1, 1]) {
+      if (sz > 0) {
+        const side = (W - doorW) / 2;
+        for (const sx of [-1, 1]) wallParts.push(_boxAt(side, wallH, 0.09, sx * (doorW + side) / 2, wallBase, sz * (marginZ - 0.06)));
+      } else {
+        wallParts.push(_boxAt(W - 0.4, wallH, 0.09, 0, wallBase, sz * (marginZ - 0.06)));
+      }
+    }
+    for (const sx of [-1, 1]) wallParts.push(_boxAt(0.09, wallH, D - 0.4, sx * (marginX - 0.06), wallBase, 0));
+    const wallGeo = mergeGeometries(wallParts);
+    wallGeo.name = 'hall_walls';
+    body.add(new Mesh(wallGeo, mats.plaster, { name: 'hall_walls' }));
+
+    const lattice = [];
+    const bar = 0.03;
+    const addPanel = (x, z, alongX, pw, ph, cy) => {
+      const bw = alongX ? pw : bar, bd = alongX ? bar : pw;
+      lattice.push(_moved(_box(bw, bar, bd), x, cy + ph / 2, z));
+      lattice.push(_moved(_box(bw, bar, bd), x, cy - ph / 2, z));
+      for (let k = 0; k < 4; k++) {
+        lattice.push(alongX
+          ? _moved(_box(bar, ph, bar), x + ((k + 1) / 5 - 0.5) * pw, cy, z)
+          : _moved(_box(bar, ph, bar), x, cy, z + ((k + 1) / 5 - 0.5) * pw));
+      }
+      for (let k = 0; k < 3; k++) {
+        lattice.push(alongX
+          ? _moved(_box(pw, bar, bar), x, cy + ((k + 1) / 4 - 0.5) * ph, z)
+          : _moved(_box(bar, bar, pw), x, cy + ((k + 1) / 4 - 0.5) * ph, z));
+      }
+    };
+    for (const sz of [-1, 1]) {
+      const z = sz * (marginZ + 0.02);
+      const panelCenter = (doorW + (W - doorW) / 2) / 2;
+      for (const sx of [-1, 1]) addPanel(sx * panelCenter, z, true, (W - doorW) * 0.4, H * 0.5, H * 0.46);
+    }
+    for (const sx of [-1, 1]) {
+      for (const k of [-1, 1]) addPanel(sx * (marginX + 0.02), k * D * 0.23, false, D * 0.3, H * 0.5, H * 0.46);
+    }
+    const latticeGeo = mergeGeometries(lattice);
+    latticeGeo.name = 'hall_lattice';
+    body.add(new Mesh(latticeGeo, mats.darkWood, { name: 'hall_lattice' }));
+  }
+
+  // 額枋與斗拱
+  const beamParts = [];
+  for (const sz of [-1, 1]) beamParts.push(_moved(_box(2 * marginX + 0.3, 0.16, 0.2), 0, H - 0.08, sz * marginZ));
+  for (const sx of [-1, 1]) beamParts.push(_moved(_box(0.2, 0.16, 2 * marginZ + 0.3), sx * marginX, H - 0.08, 0));
+  for (let k = 0; k < C; k++) {
+    const x = -marginX + (2 * marginX * k) / (C - 1);
+    for (const sz of [-1, 1]) beamParts.push(_boxAt(0.42, 0.09, 0.16, x, H + 0.08, sz * marginZ));
+  }
+  const beamGeo = mergeGeometries(beamParts);
+  beamGeo.name = 'hall_beams';
+  body.add(new Mesh(beamGeo, mats.vermilion, { name: 'hall_beams' }));
+  group.add(body);
+
+  // 入母屋風曲線大屋頂
+  const roofArgs = {
+    halfX: W / 2 + OV, halfZ: D / 2 + OV, eaveY: H, ridgeY: H + RH,
+    thickness: Math.max(0.12, RH * 0.055), eaveLift: LIFT, eaveCurve: CURVE, segments: 16, style: 'gable',
+  };
+  const roofGeo = mergeGeometries([
+    _roofGeometry(roofArgs),
+    ..._roofDetails({ ...roofArgs, ribCount: 9, ribRadius: 0.042 }),
+  ]);
+  roofGeo.name = 'roof';
+  group.add(new Mesh(roofGeo, mats.roof, { name: 'roof' }));
+
+  if (ornaments) {
+    const ridgePath = [
+      new Vec3(-roofArgs.halfX * 0.52, H + RH + 0.06, 0),
+      new Vec3(0, H + RH + 0.06, 0),
+      new Vec3(roofArgs.halfX * 0.52, H + RH + 0.06, 0),
+    ];
+    const ridgeGeo = _rectBeam(ridgePath, 0.11, 0.13);
+    ridgeGeo.name = 'ridge_main';
+    group.add(new Mesh(ridgeGeo, mats.roof, { name: 'ridge_main' }));
+
+    const oniProfile = [[0, 0], [0.12, 0.01], [0.16, 0.08], [0.1, 0.18], [0.05, 0.24], [0, 0.26]];
+    for (const sx of [-1, 1]) {
+      const oniGeo = _moved(createLathe({ profile: oniProfile, segments: 8 }), sx * roofArgs.halfX * 0.52, H + RH + 0.04, 0);
+      oniGeo.name = `ridge_onigawara_${sx < 0 ? 0 : 1}`;
+      group.add(new Mesh(oniGeo, mats.gold, { name: `ridge_onigawara_${sx < 0 ? 0 : 1}` }));
+    }
+  }
+
+  // 正面石階
+  if (S > 0) {
+    const stepParts = [];
+    const stepW = Math.min(2.4, W * 0.32);
+    const stepH = 0.15, stepD = 0.36;
+    for (let i = 0; i < S; i++) {
+      const topY = -0.03 - i * stepH;
+      stepParts.push(_boxAt(stepW, stepH, stepD, 0, topY - stepH, D / 2 + OV + 0.18 + i * stepD * 0.82));
+    }
+    const stepGeo = mergeGeometries(stepParts);
+    stepGeo.name = 'steps';
+    group.add(new Mesh(stepGeo, mats.stone, { name: 'steps' }));
+  }
+
+  group.userData = { width: W, depth: D, height: H, roofTop: H + RH };
+  return group;
+}
+
+// ---------- createToriiGate ----------
+
+/** 朱紅鳥居：微內傾兩柱、貫、上緣微翹的笠木／島木、額束。 */
+function createToriiGate(options = {}) {
+  const p = _opts(options, 'createToriiGate');
+  const { width = 3.4, height = 3.4, pillarRadius = 0.17, topBeam = 0.34, materials } = p;
+  const W = _pos(width, 'createToriiGate width');
+  const H = _pos(height, 'createToriiGate height');
+  const R = _pos(pillarRadius, 'createToriiGate pillarRadius');
+  const TB = _pos(topBeam, 'createToriiGate topBeam');
+  if (!(R < W / 2)) throw new Error('PrismRT: createToriiGate pillarRadius must be < width/2');
+  if (!(TB < H / 2)) throw new Error('PrismRT: createToriiGate topBeam must be < height/2');
+  const mats = _materialSet(
+    _materialOverrides(materials, ['vermilion', 'darkWood'], 'createToriiGate materials'),
+    ['vermilion', 'darkWood'],
+  );
+
+  const group = new Group('torii');
+  for (const sx of [-1, 1]) {
+    const x0 = sx * W / 2;
+    const pillar = createSweep({
+      path: [
+        new Vec3(x0, 0, 0),
+        new Vec3(x0 * 0.99, H * 0.5, 0),
+        new Vec3(x0 * 0.965, H, 0),
+      ],
+      radius: R,
+      radialSegments: 12,
+      capStart: true,
+      capEnd: true,
+    });
+    pillar.name = `torii_pillar_${sx < 0 ? 0 : 1}`;
+    group.add(new Mesh(pillar, mats.vermilion, { name: `torii_pillar_${sx < 0 ? 0 : 1}` }));
+  }
+
+  const nuki = _moved(_box(W + 0.5, TB * 0.5, TB * 0.7), 0, H * 0.68, 0);
+  nuki.name = 'torii_nuki';
+  group.add(new Mesh(nuki, mats.vermilion, { name: 'torii_nuki' }));
+
+  const lift = TB * 0.6;
+  const capPath = (yOffset, scale) => [
+    new Vec3(-W / 2 - 0.55 * scale, H + lift * scale + yOffset, 0),
+    new Vec3(-W / 2 - 0.28 * scale, H + lift * 0.55 * scale + yOffset, 0),
+    new Vec3(-W / 2, H + 0.02 + yOffset, 0),
+    new Vec3(0, H + 0.06 + yOffset, 0),
+    new Vec3(W / 2, H + 0.02 + yOffset, 0),
+    new Vec3(W / 2 + 0.28 * scale, H + lift * 0.55 * scale + yOffset, 0),
+    new Vec3(W / 2 + 0.55 * scale, H + lift * scale + yOffset, 0),
+  ];
+  const kasagi = _rectBeam(capPath(0, 1), TB * 0.38, TB * 0.5);
+  kasagi.name = 'torii_kasagi';
+  group.add(new Mesh(kasagi, mats.vermilion, { name: 'torii_kasagi' }));
+
+  const shimaki = _rectBeam(capPath(-TB * 0.52, 0.94), TB * 0.26, TB * 0.4);
+  shimaki.name = 'torii_shimaki';
+  group.add(new Mesh(shimaki, mats.vermilion, { name: 'torii_shimaki' }));
+
+  const gaku = _moved(_box(TB * 0.6, H * 0.12, TB * 0.42), 0, H * 0.85, 0);
+  gaku.name = 'torii_gakuzuka';
+  group.add(new Mesh(gaku, mats.darkWood, { name: 'torii_gakuzuka' }));
+  return group;
+}
+
+// ---------- createRedBridge ----------
+
+/** 朱紅拱橋：拱形橋面、兩側扶手 sweep、立柱與寶珠、兩端石橋墩。 */
+function createRedBridge(options = {}) {
+  const p = _opts(options, 'createRedBridge');
+  const {
+    span = 6, width = 1.7, rise = 1.15, segments = 28,
+    railHeight = 0.85, railPosts = 9, deckThickness = 0.08, materials,
+  } = p;
+  const SP = _pos(span, 'createRedBridge span');
+  const W = _pos(width, 'createRedBridge width');
+  const RISE = _pos(rise, 'createRedBridge rise');
+  const SEG = _int(segments, 'createRedBridge segments', 4, 256);
+  const RH = _pos(railHeight, 'createRedBridge railHeight');
+  const RP = _int(railPosts, 'createRedBridge railPosts', 2, 64);
+  const DT = _pos(deckThickness, 'createRedBridge deckThickness');
+  const mats = _materialSet(
+    _materialOverrides(materials, ['vermilion', 'darkWood', 'stone'], 'createRedBridge materials'),
+    ['vermilion', 'darkWood', 'stone'],
+  );
+  if (!(DT < RISE)) throw new Error('PrismRT: createRedBridge deckThickness must be < rise');
+
+  const group = new Group('red_bridge');
+  const archY = (t) => RISE * (1 - Math.pow(2 * t - 1, 2));
+
+  const deckGeo = _archDeck(SP, W, RISE, SEG, DT);
+  deckGeo.name = 'bridge_deck';
+  group.add(new Mesh(deckGeo, mats.darkWood, { name: 'bridge_deck' }));
+
+  const railPathSteps = Math.max(SEG, 24);
+  for (const sz of [-1, 1]) {
+    const z = sz * (W / 2 - 0.04);
+    const railPath = [];
+    for (let i = 0; i <= railPathSteps; i++) {
+      const t = i / railPathSteps;
+      railPath.push(new Vec3((t - 0.5) * SP, archY(t) + RH, z));
+    }
+    const railGeo = _rectBeam(railPath, 0.055, 0.055);
+    railGeo.name = `bridge_rail_${sz < 0 ? 0 : 1}`;
+    group.add(new Mesh(railGeo, mats.vermilion, { name: `bridge_rail_${sz < 0 ? 0 : 1}` }));
+
+    const postParts = [];
+    for (let i = 0; i < RP; i++) {
+      const t = i / (RP - 1);
+      const x = (t - 0.5) * SP;
+      const base = archY(t) + DT * 0.4;
+      const h = archY(t) + RH - base;
+      postParts.push(_boxAt(0.075, h, 0.075, x, base, z));
+      postParts.push(_moved(createSphere({ radius: 0.055, widthSegments: 8, heightSegments: 5 }), x, archY(t) + RH + 0.05, z));
+    }
+    const postGeo = mergeGeometries(postParts);
+    postGeo.name = `bridge_posts_${sz < 0 ? 0 : 1}`;
+    group.add(new Mesh(postGeo, mats.vermilion, { name: `bridge_posts_${sz < 0 ? 0 : 1}` }));
+  }
+
+  for (const sx of [-1, 1]) {
+    const pierGeo = _moved(
+      createBeveledBox({ width: 0.52, height: 0.72, depth: W + 0.28, radius: 0.03, bevelSegments: 2, pivot: 'bottom' }),
+      sx * SP / 2, -0.72, 0,
+    );
+    pierGeo.name = `bridge_pier_${sx < 0 ? 0 : 1}`;
+    group.add(new Mesh(pierGeo, mats.stone, { name: `bridge_pier_${sx < 0 ? 0 : 1}` }));
+  }
+
+  group.userData = { span: SP, width: W, rise: RISE };
+  return group;
+}
+
+// ---------- createStoneLantern ----------
+
+/** 石燈籠：lathe 基座／竿／中台／笠／寶珠，火袋四面開窗並可發光。 */
+function createStoneLantern(options = {}) {
+  const p = _opts(options, 'createStoneLantern');
+  const { height = 1.5, baseWidth = 0.62, lightColor = 0xffc880, lightStrength = 0, material } = p;
+  const H = _pos(height, 'createStoneLantern height');
+  const BW = _pos(baseWidth, 'createStoneLantern baseWidth');
+  const LC = _hexColor(lightColor, 'createStoneLantern lightColor');
+  const LS = _nonNeg(lightStrength, 'createStoneLantern lightStrength');
+  let stoneMat;
+  if (material === undefined || material === null) stoneMat = _preset('granite', undefined, 'stone');
+  else if (material instanceof Material) stoneMat = material;
+  else throw new Error('PrismRT: createStoneLantern material must be a Material instance');
+
+  const group = new Group('stone_lantern');
+  const addLathe = (name, profile, segments, phiStart = 0) => {
+    const geo = createLathe({ profile, segments, phiStart });
+    geo.name = name;
+    group.add(new Mesh(geo, stoneMat, { name }));
+  };
+
+  // 基座
+  addLathe('lantern_base', [
+    [0, 0], [BW * 0.5, 0], [BW * 0.52, H * 0.03], [BW * 0.42, H * 0.09], [BW * 0.34, H * 0.12], [0, H * 0.12],
+  ], 4, Math.PI / 4);
+  // 竿
+  addLathe('lantern_pole', [
+    [0, H * 0.12], [BW * 0.11, H * 0.12], [BW * 0.095, H * 0.4], [BW * 0.13, H * 0.42], [0, H * 0.42],
+  ], 12);
+  // 中台
+  addLathe('lantern_middle', [
+    [0, H * 0.42], [BW * 0.26, H * 0.42], [BW * 0.29, H * 0.45], [BW * 0.24, H * 0.5], [0, H * 0.5],
+  ], 4, Math.PI / 4);
+
+  // 火袋：上下 lathe 環 + 四角柱，四面留空為窗
+  const fireParts = [
+    createLathe({ profile: [[0, H * 0.5], [BW * 0.27, H * 0.5], [BW * 0.27, H * 0.525], [0, H * 0.525]], segments: 4, phiStart: Math.PI / 4 }),
+    createLathe({ profile: [[0, H * 0.695], [BW * 0.27, H * 0.695], [BW * 0.27, H * 0.72], [0, H * 0.72]], segments: 4, phiStart: Math.PI / 4 }),
+  ];
+  const postH = H * 0.17;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      fireParts.push(_boxAt(BW * 0.075, postH, BW * 0.075, sx * BW * 0.21, H * 0.525, sz * BW * 0.21));
+    }
+  }
+  const fireGeo = mergeGeometries(fireParts);
+  fireGeo.name = 'lantern_firebox';
+  group.add(new Mesh(fireGeo, stoneMat, { name: 'lantern_firebox' }));
+
+  // 發光內芯：lightStrength > 0 才發光，否則 emissiveStrength = 0
+  const lightMat = _emissive(LC, LS, 'lantern_firebox_light');
+  const lightGeo = _moved(_box(BW * 0.34, H * 0.14, BW * 0.34), 0, H * 0.61, 0);
+  lightGeo.name = 'lantern_firebox_light';
+  group.add(new Mesh(lightGeo, lightMat, { name: 'lantern_firebox_light', castShadow: false }));
+
+  // 笠（傘蓋）
+  addLathe('lantern_roof', [
+    [0, H * 0.72], [BW * 0.34, H * 0.72], [BW * 0.5, H * 0.78], [BW * 0.46, H * 0.83],
+    [BW * 0.28, H * 0.88], [BW * 0.06, H * 0.9], [0, H * 0.9],
+  ], 4, Math.PI / 4);
+  // 寶珠
+  addLathe('lantern_finial', [
+    [0, H * 0.9], [BW * 0.08, H * 0.92], [BW * 0.1, H * 0.96], [BW * 0.06, H * 0.99], [0, H],
+  ], 12);
+  return group;
+}
+
+// ---------- createPaperLantern ----------
+
+/** 紙燈籠：略鼓筒形 lathe + 竹骨環，發光色 × strength。 */
+function createPaperLantern(options = {}) {
+  const p = _opts(options, 'createPaperLantern');
+  const { radius = 0.14, height = 0.36, color = 0xff5a3c, strength = 6, ribs = 12 } = p;
+  const R = _pos(radius, 'createPaperLantern radius');
+  const H = _pos(height, 'createPaperLantern height');
+  const C = _hexColor(color, 'createPaperLantern color');
+  const S = _nonNeg(strength, 'createPaperLantern strength');
+  const RIBS = _int(ribs, 'createPaperLantern ribs', 3, 64);
+
+  const profile = [
+    [0, -H / 2], [R * 0.55, -H / 2], [R * 0.8, -H * 0.42], [R, -H * 0.2],
+    [R * 1.05, 0], [R, H * 0.2], [R * 0.8, H * 0.42], [R * 0.55, H / 2], [0, H / 2],
+  ];
+  const parts = [createLathe({ profile, segments: 20 })];
+
+  // 竹骨環：位置沿筒形半徑取樣，閉合 sweep
+  const ringRadiusAt = (y) => {
+    const a = Math.abs(y) / (H / 2);
+    return R * (1.05 - 0.5 * Math.pow(a, 2));
+  };
+  const ringSegments = 16;
+  for (let i = 1; i <= RIBS; i++) {
+    const y = -H / 2 + (H * i) / (RIBS + 1);
+    const rr = ringRadiusAt(y) + 0.003;
+    const path = [];
+    for (let j = 0; j < ringSegments; j++) {
+      const theta = (2 * Math.PI * j) / ringSegments;
+      path.push(new Vec3(rr * Math.sin(theta), y, rr * Math.cos(theta)));
+    }
+    parts.push(createSweep({ path, radius: 0.005, radialSegments: 5, closed: true }));
+  }
+  const geo = mergeGeometries(parts);
+  geo.name = 'paper_lantern';
+  const mat = _emissive(C, S, 'paper_lantern');
+  return new Mesh(geo, mat, { name: 'paper_lantern', castShadow: false });
+}
+__exports["createPagoda"] = createPagoda;
+__exports["createTempleHall"] = createTempleHall;
+__exports["createToriiGate"] = createToriiGate;
+__exports["createRedBridge"] = createRedBridge;
+__exports["createStoneLantern"] = createStoneLantern;
+__exports["createPaperLantern"] = createPaperLantern;
+
+});
+
+// ---- builders/city_builder.js ----
+__def("builders/city_builder.js", function(__exports, __req) {
+// PrismRT 都市場景建構器：格構塔、樓宇、路燈（純 CPU；與 AGENTS.md §10 builders → city_builder.js 對應）
+
+const { Vec3, Mat4, clamp } = __req("core/math.js");
+const { Geometry, createBeveledBox, createCylinder, createSphere, createSweep, createLathe, transformGeometry, mergeGeometries } = __req("core/geometry.js");
+const { Material, hasMaterialPreset } = __req("core/material.js");
+const { Group, Mesh } = __req("core/scene.js");
+
+// ---------- 參數驗證與通用助手 ----------
+
+function _opts(value, label) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`PrismRT: ${label} expects an options object`);
+  return value;
+}
+
+function _num(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`PrismRT: ${label} must be a finite number`);
+  return value;
+}
+
+function _pos(value, label) {
+  const v = _num(value, label);
+  if (!(v > 0)) throw new Error(`PrismRT: ${label} must be > 0`);
+  return v;
+}
+
+function _nonNeg(value, label) {
+  const v = _num(value, label);
+  if (v < 0) throw new Error(`PrismRT: ${label} must be >= 0`);
+  return v;
+}
+
+function _int(value, label, min, max = null) {
+  if (!Number.isInteger(value) || value < min || (max !== null && value > max)) {
+    throw new Error(`PrismRT: ${label} must be an integer ${max === null ? `>= ${min}` : `in [${min}, ${max}]`}`);
+  }
+  return value;
+}
+
+function _bool(value, label) {
+  if (typeof value !== 'boolean') throw new Error(`PrismRT: ${label} must be a boolean`);
+  return value;
+}
+
+function _optMaterial(value, label) {
+  if (value === undefined || value === null) return null;
+  if (!(value instanceof Material)) throw new Error(`PrismRT: ${label} must be a Material instance`);
+  return value;
+}
+
+/** 驗證 materials 角色覆寫表；未知角色大聲失敗，null/undefined 值視為未提供 */
+function _materialOverrides(value, allowedKeys, label) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`PrismRT: ${label} must be an object mapping material roles to Material instances`);
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.includes(key)) throw new Error(`PrismRT: ${label} unknown material role "${key}" (allowed: ${allowedKeys.join(', ')})`);
+    const m = value[key];
+    if (m === null || m === undefined) continue;
+    if (!(m instanceof Material)) throw new Error(`PrismRT: ${label}.${key} must be a Material instance`);
+    out[key] = m;
+  }
+  return out;
+}
+
+/** 優先使用具名 preset；若該 preset 尚未註冊，退回等義的既有 preset 參數（兩者皆無則大聲失敗） */
+function _preset(name, overrides, fallbackName = null, fallbackOverrides = null) {
+  if (hasMaterialPreset(name)) return Material.fromPreset(name, overrides);
+  if (fallbackName && hasMaterialPreset(fallbackName)) return Material.fromPreset(fallbackName, { ...fallbackOverrides, ...overrides });
+  return Material.fromPreset(name, overrides);
+}
+
+/** 以平移矩陣轉換幾何（回傳新 Geometry） */
+function _moved(geo, x, y, z) {
+  return transformGeometry(geo, new Mat4().makeTranslation(x, y, z));
+}
+
+/** 垂直圓柱（中心位於 yCenter），可選端蓋 */
+function _cylinderAt(radiusTop, radiusBottom, height, x, yCenter, z, radialSegments = 16, capTop = true, capBottom = true) {
+  const geo = createCylinder({ radiusTop, radiusBottom, height, radialSegments, heightSegments: 1, capTop, capBottom });
+  return _moved(geo, x, yCenter, z);
+}
+
+/** 底面對齊 baseY 的倒角盒（bevel 自動夾在尺寸內） */
+function _boxAt(width, height, depth, x, baseY, z, bevel = 0.02, bevelSegments = 2) {
+  const r = Math.min(bevel, 0.4 * 0.5 * Math.min(width, height, depth));
+  const geo = createBeveledBox({ width, height, depth, radius: r, bevelSegments, segments: 1, pivot: 'bottom' });
+  return _moved(geo, x, baseY, z);
+}
+
+// ---------- createLatticeTower ----------
+
+const TOWER_BANDS = 8;
+const TOWER_CORNERS = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+
+/** 格構塔半寬輪廓：u∈[0,1] 由 baseHalf 凹曲收縮至 topHalf（skytree 較直、tokyo 較彎） */
+function _towerHalfWidth(u, baseHalf, topHalf, style) {
+  const exponent = style === 'skytree' ? 1.28 : 1.7;
+  return topHalf + (baseHalf - topHalf) * Math.pow(1 - u, exponent);
+}
+
+function _towerLegRadius(u, legRadius) {
+  return legRadius * (1 - 0.42 * u);
+}
+
+function _towerBraceRadius(u, braceRadius) {
+  return braceRadius * (1 - 0.3 * u);
+}
+
+function _towerRingRadius(u, braceRadius) {
+  return braceRadius * 1.15 * (1 - 0.2 * u);
+}
+
+/** 觀景台半徑：隨該高度塔寬縮放，且略突出格構角點 */
+function _towerDeckRadius(u, baseHalf, topHalf, style, deckRadius) {
+  const baseWidth = baseHalf * 2;
+  const wU = _towerHalfWidth(u, baseHalf, topHalf, style);
+  const widthRatio = (2 * wU) / baseWidth;
+  return wU * 0.85 + deckRadius * widthRatio;
+}
+
+/**
+ * 格構塔（東京鐵塔 / 晴空塔風格）：
+ * - 4 條漸縮主腿沿凹曲輪廓 sweep（紅白或鋼白分段），每段水平環樑 + 四面 X 斜撐
+ * - 內部核心筒（圓柱 + 檢修環）
+ * - deckFloors 指定之觀景台（tokyo：多層圓盤 + 玻璃窗帶 + 欄杆；skytree：扁球觀景艙 + 玻璃帶）
+ * - 頂部天線桅杆（多段漸縮 + 接環 + 平台/橫臂 + 尖端）
+ * 子物件：tower_band_<b>、tower_core、tower_deck_<i>（含 _body/_glass）、tower_antenna。
+ */
+function createLatticeTower(options = {}) {
+  const p = _opts(options, 'createLatticeTower');
+  const {
+    height = 36, baseWidth = 7.5, topWidth = 1.8, segments = 16, legRadius = 0.22, braceRadius = 0.055,
+    style = 'tokyo', deckFloors = [0.36, 0.62], deckRadius = 2.2, antennaHeight = 6, materials = null,
+  } = p;
+  const H = _pos(height, 'createLatticeTower height');
+  const baseW = _pos(baseWidth, 'createLatticeTower baseWidth');
+  const topW = _pos(topWidth, 'createLatticeTower topWidth');
+  if (!(topW <= baseW)) throw new Error(`PrismRT: createLatticeTower topWidth (${topW}) must be <= baseWidth (${baseW})`);
+  const segs = _int(segments, 'createLatticeTower segments', 2, 128);
+  const legR = _pos(legRadius, 'createLatticeTower legRadius');
+  const braceR = _pos(braceRadius, 'createLatticeTower braceRadius');
+  if (!(legR < baseW * 0.5)) throw new Error(`PrismRT: createLatticeTower legRadius (${legR}) must be < baseWidth / 2 (${baseW * 0.5})`);
+  if (style !== 'tokyo' && style !== 'skytree') throw new Error(`PrismRT: createLatticeTower style must be "tokyo" or "skytree" (got "${style}")`);
+  const dr = _pos(deckRadius, 'createLatticeTower deckRadius');
+  const antH = _nonNeg(antennaHeight, 'createLatticeTower antennaHeight');
+  if (!Array.isArray(deckFloors)) throw new Error('PrismRT: createLatticeTower deckFloors must be an array of height fractions in (0, 1)');
+  const deckFractions = [];
+  for (let i = 0; i < deckFloors.length; i++) {
+    const f = _num(deckFloors[i], `createLatticeTower deckFloors[${i}]`);
+    if (!(f > 0 && f < 1)) throw new Error(`PrismRT: createLatticeTower deckFloors[${i}] must be in (0, 1) (got ${f})`);
+    if (i > 0 && !(f > deckFractions[i - 1])) throw new Error('PrismRT: createLatticeTower deckFloors must be strictly increasing');
+    deckFractions.push(f);
+  }
+  const matsIn = _materialOverrides(materials, ['red', 'white', 'deck', 'steel', 'glassBand', 'antenna', 'core'], 'createLatticeTower materials');
+
+  const redMat = matsIn.red ?? _preset('vermilion', {}, 'carPaint', { name: 'vermilion', color: 0xc23b22, metallic: 0, roughness: 0.42, clearcoat: 0.25 });
+  const whiteMat = matsIn.white ?? _preset('plaster', {}, null);
+  const steelMat = matsIn.steel ?? Material.fromPreset('steel', { name: 'tower_steel', color: 0xc3c7cb, roughness: 0.34 });
+  const deckMat = matsIn.deck ?? Material.fromPreset('brushedMetal', { name: 'tower_deck', color: 0xd2d4d6, roughness: 0.42, metallic: 0.6 });
+  const glassMat = matsIn.glassBand ?? Material.fromPreset('glass', {
+    name: 'tower_glass_band', color: 0xbcd8e6, roughness: 0.1, transmission: 0.82, thickness: 0.02,
+    attenuationColor: 0x4a7f96, attenuationDistance: 1.6, doubleSided: false,
+  });
+  const antennaMat = matsIn.antenna ?? Material.fromPreset('steel', { name: 'tower_antenna', color: 0xdadcdf, roughness: 0.36 });
+  const coreMat = matsIn.core ?? Material.fromPreset('concrete', { name: 'tower_core', color: 0x8d8b86, roughness: 0.72 });
+
+  const bandMatFor = (b) => {
+    if (style === 'tokyo') return b % 2 === 0 ? redMat : whiteMat;
+    return b % 3 === 2 ? whiteMat : steelMat;
+  };
+
+  const baseHalf = baseW / 2;
+  const topHalf = topW / 2;
+  const hw = (u) => _towerHalfWidth(u, baseHalf, topHalf, style);
+  const group = new Group('lattice_tower');
+
+  // ----- 格構本體：依 8 個高度帶分桶，每帶合併為單一 Mesh（紅白/鋼白交替） -----
+  const bandGeos = [];
+  for (let b = 0; b < TOWER_BANDS; b++) bandGeos.push([]);
+
+  // 主腿：每帶 4 條漸縮 sweep（相鄰帶重疊一小段避免接縫）
+  const legSub = 4;
+  const uOverlap = 0.04 / TOWER_BANDS;
+  const bandThickY = H / TOWER_BANDS;
+  const curveExp = style === 'skytree' ? 1.28 : 1.7;
+  const baseSlope = ((baseHalf - topHalf) * curveExp) / H; // 基部輪廓斜率 |dx/dy|
+  const legStartY = Math.min(bandThickY * 0.5, legR * baseSlope * 1.05 + 0.01);
+  for (let b = 0; b < TOWER_BANDS; b++) {
+    const u0 = b / TOWER_BANDS;
+    const u1 = (b + 1) / TOWER_BANDS;
+    const lo = b === 0 ? legStartY / H : u0 - uOverlap;
+    const hi = b === TOWER_BANDS - 1 ? 1 : u1 + uOverlap;
+    for (let ci = 0; ci < 4; ci++) {
+      const cx = TOWER_CORNERS[ci][0], cz = TOWER_CORNERS[ci][1];
+      const path = [];
+      const radii = [];
+      for (let i = 0; i <= legSub; i++) {
+        const u = lo + (hi - lo) * (i / legSub);
+        const w = hw(u);
+        path.push(new Vec3(cx * w, u * H, cz * w));
+        radii.push(_towerLegRadius(u, legR));
+      }
+      bandGeos[b].push(createSweep({ path, radius: radii, radialSegments: 10, capStart: true, capEnd: true }));
+    }
+  }
+  // 基腳：4 個混凝土墩座（併入 band 0）
+  const footingW = Math.min(Math.max(legR * 5, 0.4), baseW * 0.4);
+  const footingH = Math.min(0.6, Math.max(0.15, H * 0.015));
+  for (let ci = 0; ci < 4; ci++) {
+    bandGeos[0].push(_boxAt(footingW, footingH, footingW, TOWER_CORNERS[ci][0] * baseHalf, 0, TOWER_CORNERS[ci][1] * baseHalf, Math.min(0.06, footingW * 0.12), 2));
+  }
+  // 每節點水平環樑：4 面各一（端點埋入主腿，免端蓋）；底部環抬高自身半徑使管底恰貼 y=0
+  for (let k = 0; k <= segs; k++) {
+    const u = k / segs;
+    const w = hw(u);
+    const rr = _towerRingRadius(u, braceR);
+    const y = k === 0 ? rr : u * H;
+    const b = Math.min(TOWER_BANDS - 1, Math.floor(u * TOWER_BANDS + 1e-9));
+    for (let ci = 0; ci < 4; ci++) {
+      const c0 = TOWER_CORNERS[ci], c1 = TOWER_CORNERS[(ci + 1) % 4];
+      const a = new Vec3(c0[0] * w, y, c0[1] * w);
+      const e = new Vec3(c1[0] * w, y, c1[1] * w);
+      bandGeos[b].push(createSweep({ path: [a, e], radius: rr, radialSegments: 6, capStart: false, capEnd: false }));
+    }
+  }
+  // 每節段四面 X 斜撐（依節段中點歸屬高度帶）
+  for (let k = 0; k < segs; k++) {
+    const r0 = _towerBraceRadius(k / segs, braceR);
+    const r1 = _towerBraceRadius((k + 1) / segs, braceR);
+    // 最底節段的下端點抬高 r0，避免斜撐管截面突出地面以下
+    const y0 = k === 0 ? r0 : (k / segs) * H;
+    const u0 = y0 / H;
+    const u1 = (k + 1) / segs;
+    const y1 = u1 * H;
+    const w0 = hw(u0), w1 = hw(u1);
+    const b = Math.min(TOWER_BANDS - 1, Math.floor((k + 0.5) * TOWER_BANDS / segs));
+    for (let ci = 0; ci < 4; ci++) {
+      const c0 = TOWER_CORNERS[ci], c1 = TOWER_CORNERS[(ci + 1) % 4];
+      const l0 = new Vec3(c0[0] * w0, y0, c0[1] * w0);
+      const l1 = new Vec3(c1[0] * w0, y0, c1[1] * w0);
+      const uA = new Vec3(c0[0] * w1, y1, c0[1] * w1);
+      const uB = new Vec3(c1[0] * w1, y1, c1[1] * w1);
+      bandGeos[b].push(createSweep({ path: [l0, uB], radius: [r0, r1], radialSegments: 6, capStart: false, capEnd: false }));
+      bandGeos[b].push(createSweep({ path: [l1, uA], radius: [r0, r1], radialSegments: 6, capStart: false, capEnd: false }));
+    }
+  }
+  for (let b = 0; b < TOWER_BANDS; b++) {
+    const geo = mergeGeometries(bandGeos[b]);
+    if (b === 0) {
+      // 保證塔基不低於 y=0（極矮胖比例時斜撐管截面可能微幅下探）
+      let clamped = false;
+      for (let i = 1; i < geo.positions.length; i += 3) {
+        if (geo.positions[i] < 0) { geo.positions[i] = 0; clamped = true; }
+      }
+      if (clamped) { geo.bounds = null; geo.computeBounds(); }
+    }
+    geo.name = `tower_band_${b}`;
+    group.add(new Mesh(geo, bandMatFor(b), { name: `tower_band_${b}` }));
+  }
+
+  // ----- 核心筒（漸縮圓柱 + 三道檢修環） -----
+  const coreR = Math.min(topHalf * 0.58, baseHalf * 0.2);
+  const coreH = H * 0.98;
+  const coreGeos = [_cylinderAt(coreR, coreR * 1.35, coreH, 0, coreH / 2, 0, 16, true, true)];
+  for (const frac of [0.25, 0.5, 0.75]) {
+    const y = frac * coreH;
+    const rHere = coreR * (1.35 - 0.35 * frac);
+    coreGeos.push(_cylinderAt(rHere * 1.24, rHere * 1.24, Math.min(0.18, H * 0.008), 0, y, 0, 16, true, true));
+  }
+  const coreGeo = mergeGeometries(coreGeos);
+  coreGeo.name = 'tower_core';
+  group.add(new Mesh(coreGeo, coreMat, { name: 'tower_core' }));
+
+  // ----- 觀景台 / 觀景艙 -----
+  const deckHeights = [];
+  const maxDiscH = clamp(H * 0.032, 0.4, 1.25);
+  const railH = clamp(H * 0.012, 0.28, 0.55);
+  const railT = Math.max(0.018, braceR * 0.55);
+  for (let i = 0; i < deckFractions.length; i++) {
+    const u = deckFractions[i];
+    const yD = u * H;
+    deckHeights.push(yD);
+    const R = _towerDeckRadius(u, baseHalf, topHalf, style, dr);
+    const deckGroup = new Group(`tower_deck_${i}`);
+
+    if (style === 'tokyo') {
+      const dh = Math.min(maxDiscH, yD * 0.8, (H - yD) * 0.8);
+      const bodyGeos = [
+        // 下方支撐頸 + 底盤
+        _cylinderAt(R * 0.8, R * 0.86, dh * 0.22, 0, yD - dh * 0.36, 0, 24, true, true),
+        _cylinderAt(R * 0.96, R * 0.96, dh * 0.08, 0, yD - dh * 0.29, 0, 24, true, true),
+        // 主樓層 + 上層退台 + 屋簷板 + 頂帽
+        _cylinderAt(R, R, dh * 0.5, 0, yD, 0, 24, true, true),
+        _cylinderAt(R * 0.62, R * 0.68, dh * 0.32, 0, yD + dh * 0.42, 0, 24, true, true),
+        _cylinderAt(R * 1.06, R * 1.08, dh * 0.12, 0, yD + dh * 0.65, 0, 24, true, true),
+        _cylinderAt(R * 0.32, R * 0.38, dh * 0.2, 0, yD + dh * 0.81, 0, 20, true, true),
+      ];
+      // 屋頂欄杆：兩道閉合環 + 16 立柱
+      const roofTop = yD + dh * 0.71;
+      const railR = R * 1.03;
+      const ringPts = (y) => {
+        const pts = [];
+        for (let k = 0; k < 24; k++) {
+          const a = (k / 24) * Math.PI * 2;
+          pts.push(new Vec3(railR * Math.cos(a), y, railR * Math.sin(a)));
+        }
+        return pts;
+      };
+      bodyGeos.push(createSweep({ path: ringPts(roofTop + railH * 0.55), radius: railT, radialSegments: 6, closed: true, capStart: false, capEnd: false }));
+      bodyGeos.push(createSweep({ path: ringPts(roofTop + railH), radius: railT, radialSegments: 6, closed: true, capStart: false, capEnd: false }));
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2;
+        bodyGeos.push(_cylinderAt(railT, railT, railH, railR * Math.cos(a), roofTop + railH / 2 - 0.01, railR * Math.sin(a), 5, true, false));
+      }
+      const bodyGeo = mergeGeometries(bodyGeos);
+      bodyGeo.name = `tower_deck_${i}_body`;
+      deckGroup.add(new Mesh(bodyGeo, deckMat, { name: `tower_deck_${i}_body` }));
+      // 玻璃窗帶（略突出主樓層外壁）
+      const glassGeo = _cylinderAt(R * 1.014, R * 1.014, dh * 0.28, 0, yD, 0, 24, true, true);
+      glassGeo.name = `tower_deck_${i}_glass`;
+      deckGroup.add(new Mesh(glassGeo, glassMat, { name: `tower_deck_${i}_glass`, castShadow: false }));
+    } else {
+      // skytree：扁球觀景艙 + 玻璃腰帶 + 頂帽 + 底部承接環
+      const podR = Math.min(R * 0.95, yD * 1.2);
+      const halfH = podR * 0.4;
+      const capH = Math.max(0.1, podR * 0.07);
+      const collarH = Math.max(0.25, podR * 0.32);
+      const sphere = createSphere({ radius: podR, widthSegments: 28, heightSegments: 14 });
+      const sphereGeo = transformGeometry(sphere, new Mat4().makeTranslation(0, yD, 0).multiply(new Mat4().makeScale(1, 0.4, 1)));
+      const bodyGeos = [
+        sphereGeo,
+        _cylinderAt(podR * 0.42, podR * 0.5, capH, 0, yD + halfH - capH * 0.5, 0, 20, true, true),
+        _cylinderAt(podR * 0.56, podR * 0.46, collarH, 0, yD - halfH - collarH * 0.5 + podR * 0.05, 0, 20, true, true),
+      ];
+      const bodyGeo = mergeGeometries(bodyGeos);
+      bodyGeo.name = `tower_deck_${i}_body`;
+      deckGroup.add(new Mesh(bodyGeo, deckMat, { name: `tower_deck_${i}_body` }));
+      const bandR = podR * 1.012;
+      const glassGeo = _cylinderAt(bandR, bandR, halfH * 0.74, 0, yD, 0, 28, true, true);
+      glassGeo.name = `tower_deck_${i}_glass`;
+      deckGroup.add(new Mesh(glassGeo, glassMat, { name: `tower_deck_${i}_glass`, castShadow: false }));
+    }
+    group.add(deckGroup);
+  }
+
+  // ----- 天線桅杆 -----
+  if (antH > 0) {
+    const eff = antH * (style === 'skytree' ? 1.65 : 1.0);
+    const yBase = H;
+    const yTop = H + eff;
+    const yA = yBase + eff * 0.34;
+    const yB = yBase + eff * 0.66;
+    const yC = yBase + eff * 0.88;
+    const mastR = Math.max(0.06, topW * 0.09);
+    const collarH = Math.max(0.05, Math.min(0.16, eff * 0.02));
+    const aGeos = [
+      _cylinderAt(mastR * 1.05, mastR * 1.55, yA - yBase, 0, (yBase + yA) / 2, 0, 12, true, true),
+      _cylinderAt(mastR * 1.35, mastR * 1.35, collarH, 0, yA, 0, 16, true, true),
+      _cylinderAt(mastR * 0.62, mastR * 1.0, yB - yA, 0, (yA + yB) / 2, 0, 12, true, true),
+      _cylinderAt(mastR * 0.86, mastR * 0.86, collarH * 0.85, 0, yB, 0, 16, true, true),
+      _cylinderAt(mastR * 0.3, mastR * 0.58, yC - yB, 0, (yB + yC) / 2, 0, 12, true, true),
+      _cylinderAt(mastR * 0.6, mastR * 0.6, collarH * 0.7, 0, yC, 0, 16, true, true),
+      // 尖端錐體（頂點恰在 yTop）
+      _cylinderAt(0, mastR * 0.28, yTop - yC, 0, (yC + yTop) / 2, 0, 10, false, true),
+    ];
+    const bar = (len, y, angle) => {
+      const c = Math.cos(angle), s = Math.sin(angle);
+      return createSweep({ path: [new Vec3(-len * c, y, -len * s), new Vec3(len * c, y, len * s)], radius: mastR * 0.14, radialSegments: 6, capStart: true, capEnd: true });
+    };
+    if (style === 'tokyo') {
+      aGeos.push(_cylinderAt(mastR * 2.1, mastR * 2.1, Math.max(0.07, eff * 0.012), 0, yB, 0, 16, true, true));
+      aGeos.push(bar(mastR * 2.6, yBase + eff * 0.46, 0), bar(mastR * 2.6, yBase + eff * 0.46, Math.PI / 2));
+      aGeos.push(bar(mastR * 2.0, yBase + eff * 0.57, 0), bar(mastR * 2.0, yBase + eff * 0.57, Math.PI / 2));
+      aGeos.push(bar(mastR * 1.4, yBase + eff * 0.76, 0), bar(mastR * 1.4, yBase + eff * 0.76, Math.PI / 2));
+    } else {
+      const platY = yBase + eff * 0.64;
+      aGeos.push(_cylinderAt(mastR * 3.0, mastR * 3.0, Math.max(0.07, eff * 0.012), 0, platY, 0, 20, true, true));
+      aGeos.push(_cylinderAt(mastR * 1.9, mastR * 1.9, Math.max(0.06, eff * 0.01), 0, yBase + eff * 0.8, 0, 20, true, true));
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2;
+        const len = mastR * 2.9;
+        aGeos.push(createSweep({ path: [new Vec3(0, platY, 0), new Vec3(len * Math.cos(a), platY, len * Math.sin(a))], radius: mastR * 0.12, radialSegments: 6, capStart: false, capEnd: false }));
+      }
+    }
+    const antennaGeo = mergeGeometries(aGeos);
+    antennaGeo.name = 'tower_antenna';
+    group.add(new Mesh(antennaGeo, antennaMat, { name: 'tower_antenna' }));
+  }
+
+  group.userData = { height: H, segments: segs, deckHeights };
+  return group;
+}
+
+// ---------- createBuildingBlock ----------
+
+const BUILDING_STYLES = ['office', 'apartment', 'shop'];
+const WINDOW_FACES = [
+  { nx: 0, nz: 1, rx: 1, rz: 0, lenKey: 'w' },
+  { nx: 0, nz: -1, rx: -1, rz: 0, lenKey: 'w' },
+  { nx: 1, nz: 0, rx: 0, rz: -1, lenKey: 'd' },
+  { nx: -1, nz: 0, rx: 0, rz: 1, lenKey: 'd' },
+];
+
+/** 追加一面朝外窗格四邊形（right × up = normal 確保纏繞正確） */
+function _pushWindowQuad(P, N, U, I, cx, cy, cz, rx, rz, nx, nz, halfW, halfH) {
+  const base = P.length / 3;
+  // corners: (u=-,v=-), (u=+,v=-), (u=+,v=+), (u=-,v=+)
+  const sx = halfW * rx, sz = halfW * rz;
+  P.push(cx - sx, cy - halfH, cz - sz);
+  P.push(cx + sx, cy - halfH, cz + sz);
+  P.push(cx + sx, cy + halfH, cz + sz);
+  P.push(cx - sx, cy + halfH, cz - sz);
+  for (let k = 0; k < 4; k++) N.push(nx, 0, nz);
+  U.push(0, 0, 1, 0, 1, 1, 0, 1);
+  I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+/**
+ * 樓宇街區塊：
+ * - building_body：倒角主體盒（pivot bottom，y∈[0,height]）
+ * - building_ledges：基座、每層線腳、頂部簷口（薄板外凸 ledge）
+ * - building_windows：四面逐層逐開間外貼窗格（合併單一幾何；預設深色玻璃）
+ * - building_roof_details：女兒牆（parapet）+ style 對應設備（rooftop=false 時省略）
+ */
+function createBuildingBlock(options = {}) {
+  const p = _opts(options, 'createBuildingBlock');
+  const {
+    width = 8, depth = 8, height = 22, floors = 8, floorHeight = null, style = 'office',
+    facadeMaterial = null, windowMaterial = null, ledge = 0.12, parapet = 0.5,
+    rooftop = true, windowMargin = 0.18, windowHeight = 0.55,
+  } = p;
+  const W = _pos(width, 'createBuildingBlock width');
+  const D = _pos(depth, 'createBuildingBlock depth');
+  const hIn = _pos(height, 'createBuildingBlock height');
+  const F = _int(floors, 'createBuildingBlock floors', 1, 200);
+  if (style !== 'office' && style !== 'apartment' && style !== 'shop') {
+    throw new Error(`PrismRT: createBuildingBlock style must be one of ${BUILDING_STYLES.join(', ')} (got "${style}")`);
+  }
+  // floorHeight 可選：提供時總高 = floors × floorHeight；未提供則均分 height
+  let floorH;
+  let H;
+  if (floorHeight === null || floorHeight === undefined) {
+    floorH = hIn / F;
+    H = hIn;
+  } else {
+    floorH = _pos(floorHeight, 'createBuildingBlock floorHeight');
+    H = floorH * F;
+  }
+  const l = _nonNeg(ledge, 'createBuildingBlock ledge');
+  if (!(l < Math.min(W, D) * 0.45)) throw new Error(`PrismRT: createBuildingBlock ledge (${l}) must be < 0.45 * min(width, depth) (${Math.min(W, D) * 0.45})`);
+  const par = _nonNeg(parapet, 'createBuildingBlock parapet');
+  const useRoof = _bool(rooftop, 'createBuildingBlock rooftop');
+  const wm = _num(windowMargin, 'createBuildingBlock windowMargin');
+  if (!(wm >= 0 && wm < 0.45)) throw new Error(`PrismRT: createBuildingBlock windowMargin (${wm}) must be in [0, 0.45)`);
+  const wh = _num(windowHeight, 'createBuildingBlock windowHeight');
+  if (!(wh > 0 && wh <= 0.95)) throw new Error(`PrismRT: createBuildingBlock windowHeight (${wh}) must be in (0, 0.95]`);
+  const facMatIn = _optMaterial(facadeMaterial, 'createBuildingBlock facadeMaterial');
+  const winMatIn = _optMaterial(windowMaterial, 'createBuildingBlock windowMaterial');
+
+  const facMat = facMatIn ?? (style === 'office'
+    ? Material.fromPreset('concrete', { name: 'building_facade', color: 0x9e9d98, roughness: 0.8 })
+    : style === 'apartment'
+      ? Material.fromPreset('plaster', { name: 'building_facade', color: 0xe4dfd4, roughness: 0.88 })
+      : _preset('brick', { name: 'building_facade' }, 'plaster', { name: 'building_facade', color: 0x8d5241, roughness: 0.86 }));
+  const winMat = winMatIn ?? Material.fromPreset('glass', {
+    name: 'building_window', color: 0x16202b, roughness: 0.07, metallic: 0.15,
+    transmission: 0, thickness: 0, clearcoat: 0.9, clearcoatRoughness: 0.05,
+    procedural: 'none', microBump: 0, scratches: 0, dirt: 0.04, doubleSided: false, castShadow: false,
+  });
+
+  const group = new Group('building');
+
+  // ----- 主體 -----
+  const bodyBevel = Math.min(0.035, 0.08 * Math.min(W, D, H));
+  const bodyGeo = createBeveledBox({ width: W, height: H, depth: D, radius: bodyBevel, bevelSegments: 2, segments: 1, pivot: 'bottom' });
+  bodyGeo.name = 'building_body';
+  group.add(new Mesh(bodyGeo, facMat, { name: 'building_body' }));
+
+  // ----- 層間線腳 / 基座 / 簷口 -----
+  if (l > 0) {
+    const lGeos = [];
+    const bandH = clamp(floorH * 0.045, 0.05, 0.16);
+    const addBand = (yCenter, hBand, grow) => {
+      const bw = W + 2 * grow;
+      const bd = D + 2 * grow;
+      const rb = Math.min(0.025, grow * 0.4);
+      const g = createBeveledBox({ width: bw, height: hBand, depth: bd, radius: rb, bevelSegments: 1, segments: 1, pivot: 'bottom' });
+      lGeos.push(_moved(g, 0, yCenter - hBand / 2, 0));
+    };
+    const plinthH = Math.min(bandH * 1.6, floorH * 0.1, H * 0.05);
+    addBand(plinthH / 2, plinthH, l * 1.35);
+    for (let f = 1; f < F; f++) addBand(f * floorH, bandH, l);
+    addBand(H - bandH / 2, bandH, l * 1.25);
+    const ledgeGeo = mergeGeometries(lGeos);
+    ledgeGeo.name = 'building_ledges';
+    group.add(new Mesh(ledgeGeo, facMat, { name: 'building_ledges' }));
+  }
+
+  // ----- 窗格（四面、逐層逐開間） -----
+  const P = [], N = [], U = [], I = [];
+  const winH = wh * floorH;
+  const winOffset = 0.02;
+  const targetBay = style === 'shop' ? 2.1 : style === 'apartment' ? 2.2 : 1.9;
+  for (const face of WINDOW_FACES) {
+    const len = face.lenKey === 'w' ? W : D;
+    const edgeMargin = Math.min(clamp(len * 0.055, 0.15, 0.8), len * 0.2);
+    const usable = Math.max(len - 2 * edgeMargin, len * 0.2);
+    const bayCount = Math.max(1, Math.round(usable / targetBay));
+    const bayW = usable / bayCount;
+    const winW = bayW * (1 - 2 * wm);
+    const nx = face.nx, nz = face.nz;
+    const offX = nx * (W / 2 + winOffset);
+    const offZ = nz * (D / 2 + winOffset);
+    for (let f = 0; f < F; f++) {
+      const yc = f * floorH + floorH * 0.5;
+      for (let b = 0; b < bayCount; b++) {
+        const u = -usable / 2 + (b + 0.5) * bayW;
+        _pushWindowQuad(P, N, U, I, offX + face.rx * u, yc, offZ + face.rz * u, face.rx, face.rz, nx, nz, winW / 2, winH / 2);
+      }
+    }
+  }
+  const winGeo = new Geometry({ positions: P, normals: N, uvs: U, indices: I, name: 'building_windows' });
+  winGeo.ensureAttributes();
+  winGeo.computeBounds();
+  group.add(new Mesh(winGeo, winMat, { name: 'building_windows', castShadow: false }));
+
+  // ----- 屋頂女兒牆與設備 -----
+  if (useRoof) {
+    const rGeos = [];
+    const wallT = Math.min(clamp(Math.min(W, D) * 0.03, 0.1, 0.25), Math.min(W, D) * 0.25);
+    if (par > 0) {
+      const wallBevel = Math.min(0.02, wallT * 0.2);
+      // 前後牆全寬、左右牆夾在兩者之間（角點不重疊）
+      rGeos.push(_boxAt(W, par, wallT, 0, H, D / 2 - wallT / 2, wallBevel, 1));
+      rGeos.push(_boxAt(W, par, wallT, 0, H, -(D / 2 - wallT / 2), wallBevel, 1));
+      rGeos.push(_boxAt(wallT, par, D - 2 * wallT, W / 2 - wallT / 2, H, 0, wallBevel, 1));
+      rGeos.push(_boxAt(wallT, par, D - 2 * wallT, -(W / 2 - wallT / 2), H, 0, wallBevel, 1));
+    }
+    const innerW = Math.max(W - 2 * wallT - 0.2, W * 0.3);
+    const innerD = Math.max(D - 2 * wallT - 0.2, D * 0.3);
+    if (style === 'office') {
+      const hvacH = clamp(H * 0.05, 0.5, 1.3);
+      rGeos.push(_boxAt(innerW * 0.34, hvacH, innerD * 0.28, -innerW * 0.2, H, innerD * 0.16, 0.025, 2));
+      rGeos.push(_boxAt(innerW * 0.26, hvacH * 0.8, innerD * 0.24, innerW * 0.22, H, -innerD * 0.18, 0.025, 2));
+      const ventR = Math.min(innerW * 0.08, 0.45);
+      const ventH = hvacH * 0.7;
+      rGeos.push(_cylinderAt(ventR, ventR, ventH, innerW * 0.28, H + ventH / 2, innerD * 0.24, 14, true, true));
+    } else if (style === 'apartment') {
+      const baseHt = Math.min(0.25, Math.max(0.05, H * 0.02));
+      const tankR = Math.min(innerW * 0.15, innerD * 0.15, 1.1);
+      const tankH = clamp(H * 0.11, 0.8, 2.2);
+      const tx = innerW * 0.18, tz = -innerD * 0.14;
+      rGeos.push(_boxAt(innerW * 0.36, baseHt, innerD * 0.36, tx, H, tz, 0.02, 1));
+      rGeos.push(_cylinderAt(tankR, tankR, tankH, tx, H + baseHt + tankH / 2, tz, 16, true, true));
+      const bulkH = clamp(H * 0.1, 0.7, 2.4);
+      rGeos.push(_boxAt(innerW * 0.3, bulkH, innerD * 0.3, -innerW * 0.22, H, innerD * 0.14, 0.025, 2));
+    } else {
+      const acH = clamp(H * 0.04, 0.4, 0.9);
+      rGeos.push(_boxAt(innerW * 0.26, acH, innerD * 0.22, -innerW * 0.25, H, -innerD * 0.16, 0.025, 2));
+      // 屋頂招牌板（立於前側女兒牆上）
+      const signW = innerW * 0.55;
+      const signH = clamp(H * 0.055, 0.6, 1.3);
+      const signD = Math.max(0.02, Math.min(wallT * 0.6, D * 0.25, 0.18));
+      const signZ = D / 2 - Math.max(wallT, signD) / 2;
+      rGeos.push(_boxAt(signW, signH, signD, 0, H + par, signZ, 0.02, 1));
+    }
+    const roofGeo = mergeGeometries(rGeos);
+    roofGeo.name = 'building_roof_details';
+    group.add(new Mesh(roofGeo, facMat, { name: 'building_roof_details' }));
+  }
+
+  group.userData = { width: W, depth: D, height: H, floors: F };
+  return group;
+}
+
+// ---------- createStreetLamp ----------
+
+/**
+ * 路燈：裝飾底座 + 漸細燈桿（單一 lathe）、弧形燈臂（sweep，可選雙臂鏡像 + 支撐撐桿）、
+ * 燈頭外殼（扁圓柱 + 下緣環）與下方發光透鏡（扁球）。headColor 預設為 sRGB hex 或線性 [r,g,b]。
+ * 子物件：lamp_pole、lamp_arm_<i>、lamp_head_<i>、lamp_head_lens_<i>；userData.arms 為燈頭發光面中心。
+ */
+function createStreetLamp(options = {}) {
+  const p = _opts(options, 'createStreetLamp');
+  const {
+    height = 6.2, armLength = 1.5, doubleArm = true, poleRadius = 0.07,
+    headColor = 0xfff2dc, headStrength = 40, materials = null,
+  } = p;
+  const H = _pos(height, 'createStreetLamp height');
+  const AL = _pos(armLength, 'createStreetLamp armLength');
+  const dbl = _bool(doubleArm, 'createStreetLamp doubleArm');
+  const pr = _pos(poleRadius, 'createStreetLamp poleRadius');
+  if (typeof headColor === 'number') {
+    if (!Number.isInteger(headColor) || headColor < 0 || headColor > 0xffffff) {
+      throw new Error('PrismRT: createStreetLamp headColor must be a hex integer 0x000000..0xffffff or a linear [r,g,b] array');
+    }
+  } else if (Array.isArray(headColor) || (ArrayBuffer.isView(headColor) && !(headColor instanceof DataView))) {
+    if (headColor.length < 3) throw new Error('PrismRT: createStreetLamp headColor array needs 3 components');
+    for (let i = 0; i < 3; i++) {
+      const c = headColor[i];
+      if (typeof c !== 'number' || !Number.isFinite(c) || c < 0) throw new Error('PrismRT: createStreetLamp headColor components must be finite numbers >= 0');
+    }
+  } else {
+    throw new Error('PrismRT: createStreetLamp headColor must be a hex integer or linear [r,g,b] array');
+  }
+  const hs = _nonNeg(headStrength, 'createStreetLamp headStrength');
+  const matsIn = _materialOverrides(materials, ['pole', 'arm', 'housing', 'lens'], 'createStreetLamp materials');
+
+  const poleMat = matsIn.pole ?? Material.fromPreset('steel', { name: 'lamp_pole', color: 0x33383e, roughness: 0.46, metallic: 0.85 });
+  const armMat = matsIn.arm ?? poleMat;
+  const housingMat = matsIn.housing ?? Material.fromPreset('steel', { name: 'lamp_housing', color: 0x24272b, roughness: 0.5, metallic: 0.8 });
+  const lensMat = matsIn.lens ?? Material.fromPreset('emissive', { name: 'lamp_lens', color: 0x000000, emissive: headColor, emissiveStrength: hs, roughness: 0.42, castShadow: false });
+
+  // 垂直佈局：燈桿頂 yTop → 弧形燈臂抬升 armRise 到臂端 → 燈頭外殼頂面恰在 y=height
+  const armRise = Math.min(clamp(H * 0.09, 0.3, 0.9), H * 0.35);
+  const headAllowance = Math.min(0.12, H * 0.06);
+  const yTop = H - armRise - headAllowance;
+  const baseH = Math.min(0.72, H * 0.12, yTop * 0.5);
+  const headRadius = clamp(AL * 0.13, 0.12, 0.42);
+  const housingH = clamp(headRadius * 0.7, 0.09, 0.24);
+
+  // 燈桿 + 裝飾底座：單一 lathe（底部平底 → 多層線腳 → 漸細桿身 → 平頂）
+  const poleProfile = [
+    [0, 0],
+    [pr * 3.1, 0],
+    [pr * 3.1, baseH * 0.14],
+    [pr * 2.8, baseH * 0.18],
+    [pr * 2.35, baseH * 0.26],
+    [pr * 2.1, baseH * 0.58],
+    [pr * 1.65, baseH * 0.68],
+    [pr * 1.42, baseH * 0.86],
+    [pr * 1.12, baseH],
+    [pr * 0.98, baseH + (yTop - baseH) * 0.04],
+    [pr * 0.66, yTop],
+    [0, yTop],
+  ];
+  const poleGeo = createLathe({ profile: poleProfile, segments: 16 });
+  poleGeo.name = 'lamp_pole';
+  const group = new Group('street_lamp');
+  group.add(new Mesh(poleGeo, poleMat, { name: 'lamp_pole' }));
+
+  const armSigns = dbl ? [1, -1] : [1];
+  const arms = [];
+  for (let i = 0; i < armSigns.length; i++) {
+    const sign = armSigns[i];
+    // 天鵝頸弧形燈臂：自桿頂垂直向上出發，平滑彎向外側、臂端水平
+    const armSamples = 8;
+    const armPts = [];
+    const armRadii = [];
+    for (let k = 0; k <= armSamples; k++) {
+      const s = k / armSamples;
+      const ang = s * Math.PI * 0.5;
+      armPts.push(new Vec3(sign * AL * (1 - Math.cos(ang)), yTop + armRise * Math.sin(ang), 0));
+      armRadii.push(pr * (0.8 - 0.4 * s));
+    }
+    // 支撐撐桿：由桿身斜上接到燈臂中段（二次貝茲取樣）
+    const sB = 0.68;
+    const angB = sB * Math.PI * 0.5;
+    const bx = sign * AL * (1 - Math.cos(angB));
+    const by = yTop + armRise * Math.sin(angB);
+    const S = new Vec3(0, yTop - armRise * 0.8, 0);
+    const C = new Vec3(sign * AL * 0.38, yTop - armRise * 0.05, 0);
+    const E = new Vec3(bx, by, 0);
+    const bracePts = [];
+    for (let k = 0; k <= 4; k++) {
+      const t = k / 4;
+      const w0 = (1 - t) * (1 - t), w1 = 2 * (1 - t) * t, w2 = t * t;
+      bracePts.push(new Vec3(w0 * S.x + w1 * C.x + w2 * E.x, w0 * S.y + w1 * C.y + w2 * E.y, 0));
+    }
+    const armGeo = mergeGeometries([
+      createSweep({ path: armPts, radius: armRadii, radialSegments: 8, capStart: true, capEnd: true }),
+      createSweep({ path: bracePts, radius: pr * 0.38, radialSegments: 6, capStart: true, capEnd: true }),
+    ]);
+    armGeo.name = `lamp_arm_${i}`;
+    group.add(new Mesh(armGeo, armMat, { name: `lamp_arm_${i}` }));
+
+    // 燈頭：外殼（扁圓柱 + 下緣環）與下方發光透鏡
+    const hx = sign * AL;
+    const housingGeo = mergeGeometries([
+      _cylinderAt(headRadius, headRadius * 1.08, housingH, hx, H - housingH / 2, 0, 16, true, true),
+      _cylinderAt(headRadius * 1.14, headRadius * 1.14, housingH * 0.24, hx, H - housingH * 0.86, 0, 16, true, true),
+    ]);
+    housingGeo.name = `lamp_head_${i}`;
+    group.add(new Mesh(housingGeo, housingMat, { name: `lamp_head_${i}` }));
+
+    const lensR = headRadius * 0.86;
+    const lensHalf = lensR * 0.55;
+    const lensSphere = createSphere({ radius: lensR, widthSegments: 16, heightSegments: 8 });
+    const lensGeo = transformGeometry(lensSphere, new Mat4().makeTranslation(hx, H - housingH + lensHalf * 0.2, 0).multiply(new Mat4().makeScale(1, 0.55, 1)));
+    lensGeo.name = `lamp_head_lens_${i}`;
+    group.add(new Mesh(lensGeo, lensMat, { name: `lamp_head_lens_${i}`, castShadow: false }));
+
+    arms.push(new Vec3(hx, H - housingH, 0));
+  }
+
+  group.userData = { height: H, arms };
+  return group;
+}
+__exports["createLatticeTower"] = createLatticeTower;
+__exports["createBuildingBlock"] = createBuildingBlock;
+__exports["createStreetLamp"] = createStreetLamp;
+
+});
+
+// ---- builders/landscape_builder.js ----
+__def("builders/landscape_builder.js", function(__exports, __req) {
+// PrismRT 自然地形生成器：成層火山山體（純 CPU；與 AGENTS.md §10 builders → landscape_builder.js 對應）
+
+const { PRNG, computeNormals } = __req("core/math.js");
+const { Geometry } = __req("core/geometry.js");
+
+// ---------- 參數驗證助手 ----------
+
+function _opts(value, label) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`PrismRT: ${label} expects an options object`);
+  return value;
+}
+
+function _num(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`PrismRT: ${label} must be a finite number`);
+  return value;
+}
+
+function _pos(value, label) {
+  const v = _num(value, label);
+  if (!(v > 0)) throw new Error(`PrismRT: ${label} must be > 0`);
+  return v;
+}
+
+function _int(value, label, min, max) {
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`PrismRT: ${label} must be an integer in [${min}, ${max}]`);
+  return value;
+}
+
+function _range(value, label, min, max) {
+  const v = _num(value, label);
+  if (v < min || v > max) throw new Error(`PrismRT: ${label} must be in [${min}, ${max}] (got ${v})`);
+  return v;
+}
+
+// 山脊角向諧波次數（低頻：2..9 道波；權重 1/k^1.5 正規化至 [-1,1]）
+const RIDGE_HARMONICS = [2, 3, 4, 5, 6, 7, 8, 9];
+
+/**
+ * 成層火山山體（富士山型）：
+ * 徑向網格 t∈[0,1]（r = t/rings），角度 a∈[0,2π)。高度：
+ *   h(t) = height * ((1-t)^1.7 + shoulder * sin(πt) * 0.25)
+ *          − (t < craterRadius 時) craterDepth * height * (1 − t/craterRadius)^1.5
+ *          + ridgeNoise * height * 4t(1−t) * Σ (1/k^1.5)·sin(k·a + phase_k) / Σ(1/k^1.5)
+ * 山頂（t=0）為單一頂點；最外環 t=1 貼 y=0 並以底部中心扇形封閉（封閉流形、法線朝外）。
+ * UV：u = a/2π、v = t。回傳 Geometry（name 'mountain'）。
+ */
+function createMountain(options = {}) {
+  const p = _opts(options, 'createMountain');
+  const {
+    radius = 60, height = 26, radialSegments = 96, rings = 48,
+    craterRadius = 0.07, craterDepth = 0.05, ridgeNoise = 0.06, seed = 1, shoulder = 0.32,
+  } = p;
+  const R = _pos(radius, 'createMountain radius');
+  const H = _pos(height, 'createMountain height');
+  const N = _int(radialSegments, 'createMountain radialSegments', 3, 1024);
+  const NR = _int(rings, 'createMountain rings', 2, 512);
+  const crR = _range(craterRadius, 'createMountain craterRadius', 0, 0.5);
+  const crD = _range(craterDepth, 'createMountain craterDepth', 0, 0.5);
+  const rn = _range(ridgeNoise, 'createMountain ridgeNoise', 0, 0.25);
+  if (!Number.isInteger(seed)) throw new Error('PrismRT: createMountain seed must be an integer');
+  const sh = _range(shoulder, 'createMountain shoulder', 0, 1);
+
+  // 決定性角向山脊諧波（PRNG(seed) 產生相位）
+  const rng = new PRNG(seed);
+  const harmonics = [];
+  let weightSum = 0;
+  for (let i = 0; i < RIDGE_HARMONICS.length; i++) {
+    const k = RIDGE_HARMONICS[i];
+    const w = 1 / Math.pow(k, 1.5);
+    harmonics.push({ k, phase: rng.range(0, Math.PI * 2), w });
+    weightSum += w;
+  }
+  for (let i = 0; i < harmonics.length; i++) harmonics[i].w /= weightSum;
+
+  const heightAt = (t, a) => {
+    let y = H * (Math.pow(1 - t, 1.7) + sh * Math.sin(Math.PI * t) * 0.25);
+    if (crR > 0 && t < crR) {
+      const q = 1 - t / crR;
+      y -= crD * H * Math.pow(q, 1.5);
+    }
+    if (rn > 0) {
+      let ridge = 0;
+      for (let i = 0; i < harmonics.length; i++) {
+        ridge += harmonics[i].w * Math.sin(harmonics[i].k * a + harmonics[i].phase);
+      }
+      y += rn * H * t * (1 - t) * 4 * ridge;
+    }
+    return y;
+  };
+
+  const vertexCount = 2 + N * NR;
+  const positions = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const ringStart = (r) => 1 + (r - 1) * N;
+
+  // 山頂（t=0）：單一頂點（外法線朝上）
+  positions[0] = 0;
+  positions[1] = Math.max(0, heightAt(0, 0));
+  positions[2] = 0;
+  uvs[0] = 0.5;
+  uvs[1] = 0;
+
+  // 同心環 r=1..NR（每環 N 個頂點，角度 0..2π 不重複接縫）
+  for (let r = 1; r <= NR; r++) {
+    const t = r / NR;
+    const ringR = R * t;
+    const isBase = r === NR;
+    for (let j = 0; j < N; j++) {
+      const a = (j / N) * Math.PI * 2;
+      const idx = ringStart(r) + j;
+      const y = isBase ? 0 : Math.max(0, heightAt(t, a));
+      positions[idx * 3] = ringR * Math.cos(a);
+      positions[idx * 3 + 1] = y;
+      positions[idx * 3 + 2] = ringR * Math.sin(a);
+      uvs[idx * 2] = j / N;
+      uvs[idx * 2 + 1] = t;
+    }
+  }
+  // 底部中心：封閉底面
+  const bottomCenter = 1 + N * NR;
+  positions[bottomCenter * 3] = 0;
+  positions[bottomCenter * 3 + 1] = 0;
+  positions[bottomCenter * 3 + 2] = 0;
+  uvs[bottomCenter * 2] = 0.5;
+  uvs[bottomCenter * 2 + 1] = 1;
+
+  // 索引：山頂扇形 N + 側面環帶 (NR-1)·N·2 + 底扇形 N = 2·N·NR 三角形
+  const indices = new Uint32Array(2 * N * NR * 3);
+  let ii = 0;
+  const firstRing = ringStart(1);
+  for (let j = 0; j < N; j++) {
+    const j1 = (j + 1) % N;
+    indices[ii++] = 0;
+    indices[ii++] = firstRing + j1;
+    indices[ii++] = firstRing + j;
+  }
+  for (let r = 1; r < NR; r++) {
+    const ra = ringStart(r);
+    const rb = ringStart(r + 1);
+    for (let j = 0; j < N; j++) {
+      const j1 = (j + 1) % N;
+      const a = ra + j, b = ra + j1, c = rb + j1, d = rb + j;
+      indices[ii++] = a;
+      indices[ii++] = b;
+      indices[ii++] = c;
+      indices[ii++] = a;
+      indices[ii++] = c;
+      indices[ii++] = d;
+    }
+  }
+  const baseRing = ringStart(NR);
+  for (let j = 0; j < N; j++) {
+    const j1 = (j + 1) % N;
+    indices[ii++] = bottomCenter;
+    indices[ii++] = baseRing + j;
+    indices[ii++] = baseRing + j1;
+  }
+
+  const geo = new Geometry({ positions, uvs, indices, name: 'mountain' });
+  geo.normals = computeNormals(geo.positions, geo.indices);
+  // 底環與底面共用頂點（保持封閉流形）；面積加權的 computeNormals 會讓大面積底面把山腳法線
+  // 拉向正下方。此處將底環法線改為「略微上傾的徑向外側倒角法線」，使最低側面環帶與底面扇形
+  // 的纏繞方向都與頂點法線一致。
+  const baseTilt = 0.12;
+  const baseNorm = Math.hypot(1, baseTilt);
+  for (let j = 0; j < N; j++) {
+    const a = (j / N) * Math.PI * 2;
+    const idx = baseRing + j;
+    geo.normals[idx * 3] = Math.cos(a) / baseNorm;
+    geo.normals[idx * 3 + 1] = baseTilt / baseNorm;
+    geo.normals[idx * 3 + 2] = Math.sin(a) / baseNorm;
+  }
+  geo.ensureAttributes(); // 保留法線；由法線/UV 補算切線與曲率
+  geo.computeBounds();
+  return geo;
+}
+__exports["createMountain"] = createMountain;
 
 });
 
@@ -14032,9 +16466,12 @@ const __r13 = __req("builders/arch_builder.js"); for (const __k in __r13) { if (
 const __r14 = __req("builders/hard_surface_builder.js"); for (const __k in __r14) { if (__k !== 'default') __exports[__k] = __r14[__k]; }
 const __r15 = __req("builders/botany_builder.js"); for (const __k in __r15) { if (__k !== 'default') __exports[__k] = __r15[__k]; }
 const __r16 = __req("builders/env_builder.js"); for (const __k in __r16) { if (__k !== 'default') __exports[__k] = __r16[__k]; }
-const __r17 = __req("importers/obj_loader.js"); for (const __k in __r17) { if (__k !== 'default') __exports[__k] = __r17[__k]; }
-const __r18 = __req("importers/glb_loader.js"); for (const __k in __r18) { if (__k !== 'default') __exports[__k] = __r18[__k]; }
-const __r19 = __req("exporters/glb_exporter.js"); for (const __k in __r19) { if (__k !== 'default') __exports[__k] = __r19[__k]; }
+const __r17 = __req("builders/east_asian_builder.js"); for (const __k in __r17) { if (__k !== 'default') __exports[__k] = __r17[__k]; }
+const __r18 = __req("builders/city_builder.js"); for (const __k in __r18) { if (__k !== 'default') __exports[__k] = __r18[__k]; }
+const __r19 = __req("builders/landscape_builder.js"); for (const __k in __r19) { if (__k !== 'default') __exports[__k] = __r19[__k]; }
+const __r20 = __req("importers/obj_loader.js"); for (const __k in __r20) { if (__k !== 'default') __exports[__k] = __r20[__k]; }
+const __r21 = __req("importers/glb_loader.js"); for (const __k in __r21) { if (__k !== 'default') __exports[__k] = __r21[__k]; }
+const __r22 = __req("exporters/glb_exporter.js"); for (const __k in __r22) { if (__k !== 'default') __exports[__k] = __r22[__k]; }
 
 const { PrismRT } = __req("renderer/renderer.js");
 const { registerMaterialPreset, registerProceduralTexture } = __req("core/material.js");
@@ -14143,6 +16580,7 @@ export const computeNormals = __entry["computeNormals"];
 export const computeTangents = __entry["computeTangents"];
 export const createBeveledBox = __entry["createBeveledBox"];
 export const createBeveledExtrude = __entry["createBeveledExtrude"];
+export const createBuildingBlock = __entry["createBuildingBlock"];
 export const createCylinder = __entry["createCylinder"];
 export const createGPUBuffer = __entry["createGPUBuffer"];
 export const createGeometry = __entry["createGeometry"];
@@ -14151,19 +16589,29 @@ export const createGrassPatch = __entry["createGrassPatch"];
 export const createGround = __entry["createGround"];
 export const createHoledWall = __entry["createHoledWall"];
 export const createLathe = __entry["createLathe"];
+export const createLatticeTower = __entry["createLatticeTower"];
 export const createLeafCluster = __entry["createLeafCluster"];
 export const createLeafGeometry = __entry["createLeafGeometry"];
 export const createMetalPanel = __entry["createMetalPanel"];
+export const createMountain = __entry["createMountain"];
+export const createPagoda = __entry["createPagoda"];
+export const createPaperLantern = __entry["createPaperLantern"];
 export const createPavilion = __entry["createPavilion"];
 export const createPlane = __entry["createPlane"];
+export const createRedBridge = __entry["createRedBridge"];
 export const createReflectingPool = __entry["createReflectingPool"];
+export const createSakuraTree = __entry["createSakuraTree"];
 export const createScrewArray = __entry["createScrewArray"];
 export const createScrewGeometry = __entry["createScrewGeometry"];
 export const createSphere = __entry["createSphere"];
 export const createStaircase = __entry["createStaircase"];
+export const createStoneLantern = __entry["createStoneLantern"];
 export const createStonePath = __entry["createStonePath"];
+export const createStreetLamp = __entry["createStreetLamp"];
 export const createSweep = __entry["createSweep"];
+export const createTempleHall = __entry["createTempleHall"];
 export const createTerrain = __entry["createTerrain"];
+export const createToriiGate = __entry["createToriiGate"];
 export const createTree = __entry["createTree"];
 export const createTube = __entry["createTube"];
 export const createWallPanel = __entry["createWallPanel"];

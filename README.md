@@ -64,7 +64,7 @@ node scripts/bundle.mjs
 
 ## 單一 HTML 獨立模式（Standalone）
 
-不需伺服器、不需外部 JS / CSS / WGSL 請求：整個 PrismRT 引擎（全部模組 + 8 份 WGSL）與場景程式內聯成**一個 HTML 檔**，可雙擊以 `file://` 開啟或單檔分享。`src/` 本身仍維持零 UI；WebGPU 不可用或初始化失敗時的繁體中文提示只存在於產生的 HTML 外殼。
+不需伺服器、不需外部 JS / CSS / WGSL 請求：整個 PrismRT 引擎（全部模組 + 12 份 WGSL）與場景程式內聯成**一個 HTML 檔**，可雙擊以 `file://` 開啟或單檔分享。`src/` 本身仍維持零 UI；WebGPU 不可用或初始化失敗時的繁體中文提示只存在於產生的 HTML 外殼。
 
 ```powershell
 # 一次產生 dist/prismrt.js、空白範本與 examples 全部單檔 HTML
@@ -81,7 +81,7 @@ node scripts/bundle.mjs --html examples/showcase_macro.html --out dist/showcase_
 
 | 檔案 | 說明 |
 |---|---|
-| `dist/prismrt.js` | 單檔 ESM 函式庫（多頁專案 `import` 用；130 個具名匯出；約 530 KB） |
+| `dist/prismrt.js` | 單檔 ESM 函式庫（多頁專案 `import` 用；156 個具名匯出、約 851 KB） |
 | `dist/prismrt-standalone-template.html` | 空白可複製範本：已內聯完整引擎，只改 `// === 在這裡撰寫你的 3D 場景 ===` 區塊即可開新專案 |
 | `dist/minimal.standalone.html` | `examples/minimal.html` 的單檔版 |
 | `dist/showcase_macro.standalone.html` | `examples/showcase_macro.html` 的單檔版（5 視角、快捷鍵完整保留） |
@@ -165,7 +165,7 @@ Copy-Item dist/prismrt-standalone-template.html my_scene.html
 - `renderer.addPassHook(stage, fn)`：`beforePathtrace / afterPathtrace / beforeDenoise / afterDenoise / beforeBlit / afterBlit / beforeShadow / beforeHybrid / afterHybrid`
 - CPU 射線拾取 `Raycaster`（BVH 快取、`setFromCamera`、Mesh/InstancedMesh/SkinnedMesh/Group 遞迴、世界法線/UV/`instanceId`）與 `Frustum`（Gribb–Hartmann 六平面剔除）
 - Hybrid 視錐體剔除（`frustumCulling` 預設開啟，逐 draw 世界 AABB；`stats.culled`／`drawCalls` 反映實際繪製）
-- TypeScript 型別宣告 `types/prismrt.d.ts`（涵蓋全部 145 個具名匯出；`package.json` `types` / `exports` 已設定）
+- TypeScript 型別宣告 `types/prismrt.d.ts`（涵蓋全部 156 個具名匯出；`package.json` `types` / `exports` 已設定）
 
 ```js
 import { PrismRT, registerProceduralTexture } from './src/index.js';
@@ -202,9 +202,9 @@ registerProceduralTexture('honeycomb', {
 - Hybrid：點光無陰影（方向光 + 最多 4 盞 spot 有 PCF 陰影）；玻璃以 Fresnel 反射 + 加權 alpha 混合近似（無真實折射/吸收路徑）；SSAO 為螢幕空間近似（僅 opaque 深度）；環境光為多點天空取樣近似（無 HDRI/預濾波 cubemap）；不套用介質霧；無物理景深、無全域照明
 - `thickness > 0` 薄片玻璃視為單一介面：封閉薄殼僅吸收一次並跳過同實例背面
 - 介質霧僅 PT：均勻水平 slab、無體積陰影貼圖（以 `traceShadow` 解析穿透率近似）、散射 NEE 僅解析燈光（發光體靠路徑命中）
-- glTF：僅未壓縮靜態網格（TRIANGLES）、PNG/JPEG/WebP 內嵌貼圖、`OPAQUE` 與 `BLEND`（對應 `opacity`）；`MASK` 降級並記錄 warning；不支援 Draco / KTX2 / meshopt / 動畫 / 蒙皮 / morph target / 非 TRIANGLES 圖元（記錄 warning 並跳過）
+- glTF：靜態網格（TRIANGLES）、PNG/JPEG/WebP 與未壓縮 RGBA8 KTX2 內嵌貼圖、`OPAQUE` 與 `BLEND`（對應 `opacity`）；`MASK` 降級並記錄 warning；動畫、蒙皮（CPU LBS）、morph target、`KHR_materials_*` 與 `KHR_lights_punctual` 已支援；不支援 Draco / meshopt / block-compressed 或 Basis/UASTC KTX2（需 `decodeKtx2` hook）、非 TRIANGLES 圖元、相機、`KHR_texture_transform`（記 warning 或跳過）
 - OBJ：僅基礎 MTL（顏色與純量），貼圖與未知指令記入 `warnings`
-- 天空為解析單散射近似（非大氣路徑追蹤），無雲層；霧僅支援均勻 slab，無高度變化密度或紋理噪聲
+- 天空為解析單散射近似（非大氣路徑追蹤）；程序化雲層／星空為 `skyRadiance` 內的解析疊加近似（非體積光線行進），雲不投射陰影、不遮蔽太陽盤面；flare 為螢幕空間星芒近似（非物理鏡頭模型）；霧僅支援均勻 slab，無高度變化密度或紋理噪聲
 - 方向光為理想平行光（`sourceRadius` 保留給柔化，目前僅天空太陽盤面使用角度參數）
 
 ## 專案結構
@@ -216,10 +216,10 @@ scripts/bundle.mjs       零依賴打包：ESM、單檔 HTML 模板、examples s
 scripts/build.mjs        相容入口（委派 bundle.mjs --lib-only）
 src/index.js             唯一公開入口
 src/core/                math, scene, geometry, material, texture_atlas, bvh, gpu_buffer, procedural_noise, controls
-src/builders/            arch_builder, hard_surface_builder, botany_builder, env_builder
+src/builders/            arch_builder, hard_surface_builder, botany_builder, env_builder, east_asian_builder, city_builder, landscape_builder
 src/importers/           obj_loader, glb_loader
 src/renderer/            renderer, path_tracer, realtime_hybrid, shader_loader
-src/shaders/             common, procedural, bsdf, bvh, pathtrace, denoise_atrous, blit, hybrid (.wgsl)
+src/shaders/             common, procedural, bsdf, bvh, pathtrace, denoise_atrous, blit, hybrid, bloom, hybrid_ao, hybrid_composite, flare (.wgsl)
 examples/                minimal.html, showcase_macro.html, interior_skylight.html
 tests/                   verify_core.mjs, verify_gpu.html, webgpu_probe.html
 dist/prismrt.js                      單檔 ESM 產物（node scripts/bundle.mjs / build.mjs 生成）

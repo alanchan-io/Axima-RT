@@ -1,10 +1,99 @@
 // PrismRT bsdf.wgsl — Surface 建構（Atlas + 程序化 + 舊化 + 法線貼圖 + 微凹凸）與 Uber BSDF
-// 依賴全域：materials / atlasAlbedo / atlasNormal / atlasOrm / noiseTex / noiseSampler / params（由 entry 宣告）
+// 依賴全域：materials / atlasAlbedo / atlasNormal / atlasOrm / noiseTex / noiseSampler / camera / params（由 entry 宣告）
 
 // ---------------- 物理天空（Rayleigh + Mie 解析近似） ----------------
 
 fn skyEnabled() -> bool {
   return (params.flags.x & 2u) != 0u;
+}
+
+// ---------------- M11 天空雲層與星空 ----------------
+
+fn skyHash33(p: vec3f) -> vec3f {
+  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+  q = q + vec3f(dot(q, q.yxz + vec3f(33.33)));
+  return fract((q.xxy + q.yxx) * q.zyx);
+}
+
+// 星空：以方向球面格點產生星點位置與亮度；僅太陽低於地平線時可見
+fn skyStarsRadiance(dir: vec3f, sunDir: vec3f) -> vec3f {
+  let intensity = max(params.skyStars.x, 0.0);
+  let density = max(params.skyStars.y, 0.0);
+  let twinkleAmt = clamp(params.skyStars.z, 0.0, 1.0);
+  let nightF = 1.0 - smoothstep(-0.15, 0.05, sunDir.y);
+  let horizonF = smoothstep(0.0, 0.12, dir.y);
+  let fade = nightF * horizonF;
+  if (fade <= 0.0 || intensity <= 0.0) {
+    return vec3f(0.0);
+  }
+  let scale = max(density, 1e-3) * 160.0;
+  let p = dir * scale;
+  let cell = floor(p);
+  let f = p - cell;
+  let h = skyHash33(cell);
+  let present = smoothstep(0.56, 0.76, h.y);
+  let starPos = vec3f(0.15) + 0.7 * h.yzx;
+  let dist = length(f - starPos);
+  let radius = 0.09 + 0.11 * h.z;
+  let core = 1.0 - smoothstep(0.0, radius, dist);
+  let twinkle = 1.0 + twinkleAmt * sin(camera.time * (1.2 + 2.4 * h.x) + h.y * TWO_PI);
+  let mag = 0.3 + 0.7 * h.z * h.z;
+  let brightness = present * core * mag * twinkle;
+  let tint = mix(vec3f(0.70, 0.82, 1.0), vec3f(1.0, 0.92, 0.80), h.x);
+  let stars = tint * max(intensity * brightness * fade, 0.0);
+  if (!(stars.r >= 0.0 && stars.g >= 0.0 && stars.b >= 0.0 && stars.r <= 1e20 && stars.g <= 1e20 && stars.b <= 1e20)) {
+    return vec3f(0.0);
+  }
+  return stars;
+}
+
+// 4-octave FBM（取 3D 噪聲體積 R 通道低頻 FBM），回傳 [0,1]
+fn skyCloudFbm(uv: vec2f, zOff: f32) -> f32 {
+  var sum = 0.0;
+  var amp = 0.5;
+  var p = vec3f(uv, zOff);
+  for (var i = 0; i < 4; i++) {
+    sum = sum + amp * textureSampleLevel(noiseTex, noiseSampler, p, 0.0).r;
+    p = p * 2.03 + vec3f(13.7, 7.1, 5.3);
+    amp = amp * 0.5;
+  }
+  return clamp(sum * (1.0 / 0.9375), 0.0, 1.0);
+}
+
+// 回傳 (cloudRGB, alpha)；coverage = skyClouds.x、density = .y、scale = .z、speed = .w
+fn skyCloudsLayer(dir: vec3f, sunDir: vec3f) -> vec4f {
+  let cov = clamp(params.skyClouds.x, 0.0, 1.0);
+  let density = clamp(params.skyClouds.y, 0.0, 2.0);
+  let scale = max(params.skyClouds.z, 1e-3);
+  let horizonF = smoothstep(0.02, 0.18, dir.y) * smoothstep(0.0, 0.06, cov);
+  if (horizonF <= 0.0 || density <= 0.0) {
+    return vec4f(0.0);
+  }
+  let drift = camera.time * params.skyClouds.w;
+  let denom = max(dir.y + 0.12, 0.06);
+  let uv = dir.xz / denom * scale + vec2f(drift, 0.0);
+  // 原始 FBM 分佈集中於 0.45 附近；線性擴張使 coverage 對應實際雲量
+  let d = clamp(0.5 + (skyCloudFbm(uv, 0.0) - 0.45) * 1.9, 0.0, 1.0);
+  let dSun = clamp(0.5 + (skyCloudFbm(uv + sunDir.xz * 0.06, 0.0) - 0.45) * 1.9, 0.0, 1.0);
+  let mask = smoothstep(1.0 - cov - 0.15, 1.0 - cov + 0.25, d);
+  let alpha = clamp(mask * horizonF * density, 0.0, 1.0);
+
+  let elev = sunDir.y;
+  let dayF = smoothstep(-0.08, 0.25, elev);
+  let sunsetF = smoothstep(-0.18, 0.0, elev) * (1.0 - smoothstep(0.02, 0.35, abs(elev)));
+  let sunCol = vec3f(1.0, 0.52, 0.26) * (sunsetF * 2.2) + vec3f(1.0, 0.97, 0.92) * (dayF * 1.4);
+  let nightCol = vec3f(0.03, 0.04, 0.06) * max(params.skyParams.w, 0.0);
+  let shade = clamp(0.5 + (d - dSun) * 2.5 + max(dot(dir, sunDir), 0.0) * 0.25, 0.0, 1.0);
+  let cloudLit = sunCol * shade + nightCol;
+  let cloudDark = sunCol * 0.25 * shade + nightCol;
+  let cloudCol = max(mix(cloudDark, cloudLit, clamp(dayF + 0.15, 0.0, 1.0)), vec3f(0.0));
+  if (!(cloudCol.r >= 0.0 && cloudCol.g >= 0.0 && cloudCol.b >= 0.0 && cloudCol.r <= 1e20 && cloudCol.g <= 1e20 && cloudCol.b <= 1e20)) {
+    return vec4f(vec3f(0.0), 0.0);
+  }
+  if (!(alpha >= 0.0 && alpha <= 1.0)) {
+    return vec4f(vec3f(0.0), 0.0);
+  }
+  return vec4f(cloudCol, alpha);
 }
 
 fn skyRadiance(dirIn: vec3f) -> vec3f {
@@ -52,6 +141,15 @@ fn skyRadiance(dirIn: vec3f) -> vec3f {
   let below = smoothstep(0.0, horizonBlend, -dir.y);
   let groundRadiance = ground * intensity * (0.35 + 0.65 * max(sunDir.y, 0.0));
   sky = mix(sky, groundRadiance, below);
+  sky = max(sky, vec3f(0.0));
+  // M11：星空與雲層（參數為 0 時直接跳過，結果與原天空一致）
+  if (params.skyStars.x > 0.0 && params.skyStars.y > 0.0) {
+    sky = sky + skyStarsRadiance(dir, sunDir);
+  }
+  if (params.skyClouds.x > 0.0 && params.skyClouds.y > 0.0) {
+    let cloud = skyCloudsLayer(dir, sunDir);
+    sky = mix(sky, cloud.rgb, cloud.a);
+  }
   return max(sky, vec3f(0.0));
 }
 

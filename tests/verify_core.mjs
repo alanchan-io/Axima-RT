@@ -23,6 +23,9 @@ import * as ARCH from '../src/builders/arch_builder.js';
 import * as HS from '../src/builders/hard_surface_builder.js';
 import * as BOT from '../src/builders/botany_builder.js';
 import * as ENV from '../src/builders/env_builder.js';
+import * as EAST from '../src/builders/east_asian_builder.js';
+import * as CITY from '../src/builders/city_builder.js';
+import * as LAND from '../src/builders/landscape_builder.js';
 import * as OBJ from '../src/importers/obj_loader.js';
 import * as GLB from '../src/importers/glb_loader.js';
 import * as ANIM from '../src/core/animation.js';
@@ -1291,7 +1294,8 @@ test('builders: botany（8 三角葉片、5000 葉樹木、seed 色彩分類、d
   assert(buildMs < 2500, `tree build too slow: ${buildMs}ms`);
   // 參數變體
   const t0leaf = BOT.createTree({ leafCount: 0 });
-  assert(t0leaf.userData.leafMesh.count === 0, 'leafCount 0');
+  assert(t0leaf.userData.leafMesh === null && t0leaf.userData.petioleMesh === null
+    && t0leaf.getObjectByName('tree_bark') != null, 'leafCount 0 bare branch mode');
   const tSmall = BOT.createTree({ leafCount: 120, yellowLeafRatio: 0.1, innerLeafRatio: 0.2 });
   let sy = 0;
   for (const sd of tSmall.userData.leafMesh.instanceSeeds) if (classifyLeafSeed(sd) === 'yellow') sy++;
@@ -3763,6 +3767,89 @@ test('M10: types 與 package.json（d.ts 涵蓋全部具名匯出、無 import�
   for (const m of ['set(', 'setFromCamera', 'intersectObject', 'intersectObjects']) {
     assert(rcBlock.includes(m), `d.ts Raycaster.${m}`);
   }
+});
+
+// ============ M11: east_asian / city / landscape / sakura / material / flare / clouds ============
+
+test('M11: east_asian builders（六函數、曲線屋頂、userData、參數校驗）', () => {
+  const pagoda = EAST.createPagoda();
+  assert(pagoda.name === 'pagoda' && pagoda.userData.tiers === 5, 'pagoda basics');
+  assert(pagoda.getObjectByName('pagoda_base') && pagoda.getObjectByName('pagoda_spire'), 'pagoda named children');
+  assert(pagoda.userData.spireTop > pagoda.userData.topY, 'spireTop above topY');
+  let tris = 0;
+  pagoda.traverse((o) => { if (o.geometry && o.geometry.indices) tris += o.geometry.indices.length / 3; });
+  assert(tris > 8000, `pagoda triangle budget ${tris}`);
+  const hall = EAST.createTempleHall();
+  assert(hall.name === 'temple_hall' && hall.userData.roofTop > 0, 'temple hall');
+  const torii = EAST.createToriiGate();
+  assert(torii.name === 'torii' && torii.children.length >= 4, 'torii');
+  const bridge = EAST.createRedBridge();
+  assert(bridge.name === 'red_bridge' && bridge.children.length >= 3, 'red bridge');
+  const lantern = EAST.createStoneLantern({ lightStrength: 3 });
+  assert(lantern.name === 'stone_lantern', 'stone lantern');
+  const paper = EAST.createPaperLantern();
+  assert(paper.name === 'paper_lantern' && paper instanceof S.Mesh, 'paper lantern');
+  assertThrows(() => EAST.createPagoda({ tiers: 0 }), /PrismRT/);
+  assertThrows(() => EAST.createRedBridge({ span: -1 }), /PrismRT/);
+});
+
+test('M11: city / landscape builders（格構塔、樓宇、路燈、山體）', () => {
+  const tower = CITY.createLatticeTower();
+  assert(tower.name === 'lattice_tower' && tower.userData.segments === 16, 'lattice tower');
+  const building = CITY.createBuildingBlock();
+  assert(building.name === 'building' && building.userData.floors === 8, 'building block');
+  const lamp = CITY.createStreetLamp();
+  assert(lamp.name === 'street_lamp' && Array.isArray(lamp.userData.arms), 'street lamp');
+  const mountain = LAND.createMountain();
+  assert(mountain.name === 'mountain' && mountain.positions.length > 1000, 'mountain geometry');
+  assertThrows(() => CITY.createBuildingBlock({ floors: -1 }), /PrismRT/);
+  assertThrows(() => LAND.createMountain({ height: 0 }), /PrismRT/);
+});
+
+test('M11: botany createSakuraTree（花瓣實例、枯枝模式、參數校驗）', () => {
+  const sakura = BOT.createSakuraTree({ blossomCount: 200 });
+  assert(sakura.name === 'sakura_tree' && sakura.userData.blossomCount === 200, 'sakura basics');
+  assert(sakura.userData.leafMesh && sakura.userData.leafMesh.count >= 160, 'sakura blossom instances >= 80%');
+  assert(sakura.userData.barkMesh && sakura.userData.petioleMesh, 'sakura bark/petiole');
+  const bare = BOT.createSakuraTree({ blossomCount: 0 });
+  assert(bare.userData.leafMesh === null, 'sakura bare branch mode');
+  assertThrows(() => BOT.createSakuraTree({ blossomCount: -1 }), /PrismRT/);
+});
+
+test('M11: material 新 preset 與程序化 ID（brick=14 / roofTile=15）', () => {
+  for (const name of ['brick', 'roofTile', 'sakura', 'vermilion', 'gold', 'frostedGlass']) {
+    assert(MAT.Material.fromPreset(name) instanceof MAT.Material, `preset ${name}`);
+  }
+  const proc = readFileSync(join(ROOT, 'src/shaders/procedural.wgsl'), 'utf8');
+  assert(proc.includes('case 14u') && proc.includes('case 15u'), 'procedural cases 14/15');
+  assert(/fn\s+brickFace\b/.test(proc) && /fn\s+roofTileCell\b/.test(proc), 'procedural brick/roofTile fns');
+});
+
+test('M11: flare 與天空雲星（WGSL 拼接、binding、選項校驗）', async () => {
+  const files = readdirSync(join(ROOT, 'src/shaders')).filter((f) => f.endsWith('.wgsl'));
+  globalThis.__PRISM_INLINE_SHADERS__ = {};
+  for (const f of files) globalThis.__PRISM_INLINE_SHADERS__[f] = readFileSync(join(ROOT, 'src/shaders', f), 'utf8');
+  const { loadShader, SHADER_ENTRIES } = await import('../src/renderer/shader_loader.js');
+  assert(SHADER_ENTRIES.includes('flare'), 'SHADER_ENTRIES includes flare');
+  const flare = await loadShader('flare');
+  assert(flare.includes('struct FlareParams') && flare.includes('fn main'), 'flare WGSL assembled');
+  const blit = await loadShader('blit');
+  assert(blit.includes('var flareTex') && blit.includes('flareStrength'), 'blit flare binding/composite');
+  const rsrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  assert(rsrc.includes('FLARE_DEFAULTS') && rsrc.includes('normalizeFlare'), 'renderer flare options');
+  assert(GB.BLIT_PARAM_OFFSETS.reserved0 === 32, 'BlitParams.reserved0 offset');
+  const hybrid = await loadShader('hybrid');
+  assert(hybrid.includes('skyClouds') && hybrid.includes('skyStars'), 'sky clouds/stars in bsdf');
+});
+
+test('M11: types 覆蓋新 builders 與 flare', () => {
+  const dts = readFileSync(join(ROOT, 'types/prismrt.d.ts'), 'utf8');
+  for (const name of ['createPagoda', 'createTempleHall', 'createToriiGate', 'createRedBridge',
+    'createStoneLantern', 'createPaperLantern', 'createLatticeTower', 'createBuildingBlock',
+    'createStreetLamp', 'createMountain', 'createSakuraTree']) {
+    assert(new RegExp(`export function ${name}\\b`).test(dts), `d.ts ${name}`);
+  }
+  assert(/flare\??\s*:/.test(dts), 'd.ts flare option');
 });
 
 // ============ 主執行器 ============

@@ -137,12 +137,12 @@ function assertNoValidation(renderer, label) {
 
 // ============ T1：WGSL 編譯 ============
 
-await runTest('WGSL：pathtrace / hybrid / denoise / blit / bloom / ssao / composite 全數編譯無錯誤', async () => {
+await runTest('WGSL：pathtrace / hybrid / denoise / blit / bloom / flare / ssao / composite 全數編譯無錯誤', async () => {
   const adapter = await navigator.gpu.requestAdapter();
   assert(adapter, 'no WebGPU adapter');
   const device = await adapter.requestDevice();
   try {
-    for (const entry of ['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'ssao', 'composite']) {
+    for (const entry of ['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'flare', 'ssao', 'composite']) {
       const code = await loadShader(entry);
       device.pushErrorScope('validation');
       const module = device.createShaderModule({ code, label: entry });
@@ -698,6 +698,44 @@ await runTest('Bloom：亮部擷取 + 高斯模糊（bloomA 非零且擴散）�
   }
   assert(mx > 1.0, `bloom should capture bright emissive (max ${fmt(mx)})`);
   assert(outside > 20, `bloom should spread via Gaussian blur (outside bright core: ${outside})`);
+});
+
+// ============ T11b：Flare 星芒眩光 ============
+
+await runTest('Flare：亮源星芒（flareA 半解析度且非零、數值有限）、可停用', async () => {
+  const run = async (flareOpt) => {
+    const scene = new Scene();
+    const panel = makeMesh(createPlane({ width: 0.1, depth: 0.1 }),
+      new Material({ baseColor: [0, 0, 0], emissiveColor: 0xffffff, emissiveStrength: 16.0, roughness: 1.0, metallic: 0 }),
+      [0, 0, 0], [Math.PI / 2, 0, 0]);
+    scene.add(panel);
+    const cam = makeCamera([0, 0, 2.0], [0, 0, 0], 40);
+    scene.add(cam);
+    const canvas = makeCanvas();
+    const r = new PrismRT({ canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 1, emissiveSampling: false, bloom: false, flare: flareOpt });
+    await r.init();
+    r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, 'T11b');
+    const dims = [r.blitter.flareA.width, r.blitter.flareA.height];
+    const data = await readBack(r.device, r.blitter.flareA.texture, 'rgba16float', dims[0], dims[1]);
+    checkFinite(data, 'flareA');
+    r.dispose();
+    canvas.remove();
+    return { data, dims };
+  };
+  const off = await run(false);
+  assert(off.dims[0] === 1 && off.dims[1] === 1, `flare disabled → placeholder 1x1, got ${off.dims}`);
+  const on = await run(undefined);
+  assert(on.dims[0] === W / 2 && on.dims[1] === H / 2, `flare dims ${on.dims}`);
+  let mx = 0, nz = 0;
+  for (let i = 0; i < on.data.length; i += 4) {
+    const v = on.data[i];
+    if (v > mx) mx = v;
+    if (v > 1e-4) nz++;
+  }
+  assert(mx > 0.1, `flare should capture bright emissive (max ${fmt(mx)})`);
+  assert(nz > 4, `flare should spread into starburst (${nz} non-zero texels)`);
 });
 
 // ============ T12a：介質霧吸收（PT：Beer-Lambert 透射率與參數驗證） ============

@@ -19,6 +19,8 @@ export const PROCEDURAL_IDS = Object.freeze({
   glassMicro: 11,
   ceramic: 12,
   jade: 13,
+  brick: 14,
+  roofTile: 15,
 });
 
 const customProcedurals = new Map(); // name -> { id, wgsl }
@@ -371,6 +373,14 @@ P('wood', {
 P('oak', { preset: 'wood', name: 'oak', color: 0x9b7748 });
 P('walnut', { preset: 'wood', name: 'walnut', color: 0x5e4127, roughness: 0.55 });
 
+P('teak', { preset: 'wood', name: 'teak', color: 0xa67a4e, roughness: 0.56 });
+P('pine', { preset: 'wood', name: 'pine', color: 0xd2a878, roughness: 0.66 });
+P('birch', { preset: 'wood', name: 'birch', color: 0xd8c9a8, roughness: 0.58 });
+P('bamboo', { preset: 'wood', name: 'bamboo', color: 0xb9a55a, roughness: 0.48, clearcoat: 0.25, proceduralScale: 8.0 });
+P('darkWood', { preset: 'wood', name: 'darkWood', color: 0x2e2118, roughness: 0.58 });
+P('lacqueredWood', { preset: 'wood', name: 'lacqueredWood', color: 0x6e1410, roughness: 0.28, clearcoat: 0.85, clearcoatRoughness: 0.08, dirt: 0.05, roughnessVariation: 0.04 });
+P('vermilion', { preset: 'wood', name: 'vermilion', color: 0xd23a1e, roughness: 0.32, clearcoat: 0.75, clearcoatRoughness: 0.08, proceduralScale: 2.4, edgeWear: 0.3 });
+
 P('brushedMetal', {
   name: 'brushedMetal', color: 0xcfd2d6, metallic: 1, roughness: 0.32,
   anisotropy: 0.78, procedural: 'brushedMetal', proceduralScale: 6.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
@@ -381,6 +391,19 @@ P('steel', { preset: 'brushedMetal', name: 'steel', color: 0xb9bcc0, roughness: 
 P('aluminum', { preset: 'brushedMetal', name: 'aluminum', color: 0xd6d8db, roughness: 0.27, anisotropy: 0.62 });
 P('brass', { preset: 'brushedMetal', name: 'brass', color: 0xd4a84a, roughness: 0.28, anisotropy: 0.55 });
 P('copper', { preset: 'brushedMetal', name: 'copper', color: 0xd07a56, roughness: 0.3, anisotropy: 0.5 });
+P('bronze', { preset: 'brushedMetal', name: 'bronze', color: 0x9a6a3a, roughness: 0.38, anisotropy: 0.55 });
+P('gold', { preset: 'brushedMetal', name: 'gold', color: 0xffd27a, roughness: 0.22, anisotropy: 0.6 });
+P('silver', { preset: 'brushedMetal', name: 'silver', color: 0xe8e8ea, roughness: 0.16, anisotropy: 0.45 });
+P('chrome', {
+  preset: 'brushedMetal', name: 'chrome', color: 0xf2f3f5, roughness: 0.06, anisotropy: 0,
+  microBump: 0.00008, edgeWear: 0.1, scratches: 0.06, dirt: 0.03, roughnessVariation: 0.02,
+});
+P('iron', { preset: 'brushedMetal', name: 'iron', color: 0x5a5c60, roughness: 0.62, anisotropy: 0.4, dirt: 0.25, scratches: 0.3 });
+P('titanium', { preset: 'brushedMetal', name: 'titanium', color: 0xa9adb2, roughness: 0.34, anisotropy: 0.5 });
+P('rust', {
+  preset: 'stone', name: 'rust', color: 0x8a4a2a, metallic: 0.25, roughness: 0.88,
+  proceduralScale: 5.0, microBump: 0.004, cavity: 0.3, edgeWear: 0.15, dirt: 0.35,
+});
 
 P('fabric', {
   name: 'fabric', color: 0x8f8478, roughness: 0.9, metallic: 0,
@@ -391,6 +414,19 @@ P('fabric', {
 
 P('linen', { preset: 'fabric', name: 'linen', color: 0xd8cfbf, sheen: 0.65 });
 P('velvet', { preset: 'fabric', name: 'velvet', color: 0x4a2230, sheen: 1.0, sheenRoughness: 0.35, roughness: 0.95 });
+P('suede', { preset: 'fabric', name: 'suede', color: 0x8a6a4a, roughness: 0.92, sheen: 0.9, sheenRoughness: 0.7, proceduralScale: 22.0, microBump: 0.001 });
+P('silk', {
+  preset: 'fabric', name: 'silk', color: 0xd8c8c8, roughness: 0.32, sheen: 1.0, sheenRoughness: 0.25,
+  anisotropy: 0.5, proceduralScale: 40.0, microBump: 0.0004, dirt: 0.03, roughnessVariation: 0.04,
+});
+P('leather', {
+  preset: 'fabric', name: 'leather', color: 0x5a3722, roughness: 0.55, sheen: 0.35,
+  proceduralScale: 14.0, microBump: 0.0012, cavity: 0.2, dirt: 0.1, roughnessVariation: 0.08,
+});
+P('cardboard', {
+  preset: 'fabric', name: 'cardboard', color: 0xb08a5a, roughness: 0.92, sheen: 0.25,
+  proceduralScale: 18.0, microBump: 0.0008, dirt: 0.08,
+});
 
 P('stone', {
   name: 'stone', color: 0x8b8a86, roughness: 0.85, metallic: 0,
@@ -400,6 +436,30 @@ P('stone', {
 
 P('slate', { preset: 'stone', name: 'slate', color: 0x55595e, roughness: 0.62, proceduralScale: 3.0, cavity: 0.25, dirt: 0.12 });
 P('marble', { preset: 'stone', name: 'marble', color: 0xe6e3dd, roughness: 0.22, clearcoat: 0.35, clearcoatRoughness: 0.08, proceduralScale: 1.8, cavity: 0.05, edgeWear: 0.02, dirt: 0.03 });
+
+P('granite', {
+  preset: 'stone', name: 'granite', color: 0x8f8f92, roughness: 0.55,
+  proceduralScale: 4.5, cavity: 0.15, edgeWear: 0.06, dirt: 0.08, roughnessVariation: 0.06,
+});
+P('limestone', { preset: 'stone', name: 'limestone', color: 0xcfc7b4, roughness: 0.82, proceduralScale: 1.8 });
+P('sandstone', { preset: 'stone', name: 'sandstone', color: 0xc2a473, roughness: 0.86, proceduralScale: 2.6 });
+P('brick', {
+  preset: 'stone', name: 'brick', color: 0x9a4632, roughness: 0.88,
+  procedural: 'brick', proceduralScale: 2.0, microBump: 0.004, cavity: 0.2, edgeWear: 0.15, dirt: 0.15, roughnessVariation: 0.08,
+});
+P('terracotta', {
+  preset: 'stone', name: 'terracotta', color: 0xb85c3a, roughness: 0.85,
+  procedural: 'stone', proceduralScale: 4.0, cavity: 0.2, edgeWear: 0.25, edgeWearWidth: 0.008, dirt: 0.18,
+});
+P('roofTile', {
+  preset: 'stone', name: 'roofTile', color: 0x3a3f47, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.12,
+  procedural: 'roofTile', proceduralScale: 3.0, microBump: 0.003, cavity: 0.2, dirt: 0.15,
+});
+P('gravel', { preset: 'stone', name: 'gravel', color: 0x9a958c, roughness: 0.95, proceduralScale: 12.0, microBump: 0.006 });
+P('cork', {
+  preset: 'stone', name: 'cork', color: 0xb48a5c, roughness: 0.9,
+  proceduralScale: 14.0, microBump: 0.003, cavity: 0.25, edgeWear: 0.05, dirt: 0.08,
+});
 
 P('asphalt', {
   name: 'asphalt', color: 0x3a3a3c, roughness: 0.88, metallic: 0,
@@ -411,6 +471,11 @@ P('soil', {
   name: 'soil', color: 0x5a4634, roughness: 0.95, metallic: 0,
   procedural: 'soil', proceduralScale: 4.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
   microBump: 0.01, cavity: 0.3, dirt: 0.25, roughnessVariation: 0.08, sheen: 0.1, sheenColor: 0x9a8a70,
+});
+
+P('sand', {
+  preset: 'soil', name: 'sand', color: 0xd2bd94, roughness: 0.95,
+  proceduralScale: 10.0, microBump: 0.004, cavity: 0.12, dirt: 0.08, sheen: 0.15,
 });
 
 P('moss', {
@@ -426,12 +491,39 @@ P('plaster', {
   microBump: 0.0012, cavity: 0.12, dirt: 0.06, roughnessVariation: 0.05,
 });
 
+P('stucco', {
+  preset: 'plaster', name: 'stucco', color: 0xe4dfd2, roughness: 0.9,
+  proceduralScale: 3.2, microBump: 0.002, cavity: 0.16, dirt: 0.08,
+});
+P('drywall', {
+  preset: 'plaster', name: 'drywall', color: 0xe8e8e4, roughness: 0.9,
+  proceduralScale: 2.0, microBump: 0.0004, cavity: 0.05, dirt: 0.04, roughnessVariation: 0.03,
+});
+
 P('glass', {
   name: 'glass', color: 0xffffff, roughness: 0.015, metallic: 0, ior: 1.5, transmission: 1.0, thickness: 0.006,
   attenuationColor: 0xdff2ee, attenuationDistance: 0.6, dispersion: 0.0,
   procedural: 'glassMicro', proceduralScale: 3.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
   microBump: 0.00006, scratches: 0.12, dirt: 0.06, doubleSided: true, castShadow: false,
 });
+
+P('frostedGlass', {
+  preset: 'glass', name: 'frostedGlass', color: 0xffffff, roughness: 0.42, ior: 1.5, transmission: 1.0, thickness: 0.006,
+  procedural: 'glassMicro', proceduralScale: 8.0, microBump: 0.0004, scratches: 0.06, dirt: 0.08,
+  doubleSided: true, castShadow: false,
+});
+P('acrylic', {
+  preset: 'glass', name: 'acrylic', color: 0xffffff, roughness: 0.06, ior: 1.49, transmission: 0.92, thickness: 0.008,
+  procedural: 'glassMicro', proceduralScale: 6.0, microBump: 0.00005, scratches: 0.15, dirt: 0.04,
+  doubleSided: true, castShadow: false,
+});
+P('ice', {
+  preset: 'glass', name: 'ice', color: 0xf4fbff, roughness: 0.08, ior: 1.31, transmission: 0.9, thickness: 0.05,
+  attenuationColor: 0xa8d8e8, attenuationDistance: 0.4,
+  procedural: 'glassMicro', proceduralScale: 10.0, microBump: 0.00035, scratches: 0.2, dirt: 0.08,
+  doubleSided: true, castShadow: false,
+});
+P('mirror', { name: 'mirror', color: 0xf8f8f8, metallic: 1, roughness: 0.01, anisotropy: 0, microBump: 0 });
 
 P('water', {
   name: 'water', color: 0xffffff, roughness: 0.01, metallic: 0, ior: 1.333, transmission: 1.0, thickness: 0,
@@ -445,6 +537,13 @@ P('leaf', {
   sheen: 0.18, sheenRoughness: 0.6, sheenColor: 0xcfe89a,
   procedural: 'leaf', proceduralScale: 10.0, proceduralDetail: 1.0, proceduralStrength: 1.0,
   microBump: 0.0005, doubleSided: true,
+});
+
+P('sakura', {
+  name: 'sakura', color: 0xf6b8cc, roughness: 0.55, metallic: 0, ior: 1.42,
+  sheen: 0.4, sheenRoughness: 0.55, sheenColor: 0xffe0ea,
+  translucency: 0.7, translucencyColor: 0xffc8d8, subsurface: 0.35, subsurfaceColor: 0xffb0c4,
+  procedural: 'none', doubleSided: true, castShadow: false,
 });
 
 P('jade', {
@@ -461,5 +560,27 @@ P('ceramic', {
 });
 
 P('rubber', { name: 'rubber', color: 0x1b1b1d, roughness: 0.92, metallic: 0, sheen: 0.12, sheenColor: 0x333333 });
+P('plastic', { name: 'plastic', color: 0xd8d8d8, roughness: 0.42, metallic: 0, clearcoat: 0.15, clearcoatRoughness: 0.2 });
+P('glossyPlastic', { name: 'glossyPlastic', color: 0xd0d0d0, roughness: 0.12, metallic: 0, clearcoat: 0.6, clearcoatRoughness: 0.04 });
+P('paper', {
+  name: 'paper', color: 0xf0ead8, roughness: 0.9, metallic: 0,
+  translucency: 0.15, translucencyColor: 0xfff6e4, sheen: 0.1, sheenRoughness: 0.7,
+});
+P('wax', {
+  name: 'wax', color: 0xf0e2c0, roughness: 0.42, metallic: 0,
+  subsurface: 0.8, subsurfaceColor: 0xffedc8, translucency: 0.3, translucencyColor: 0xffe4b0,
+  clearcoat: 0.1, clearcoatRoughness: 0.2,
+});
+P('foam', {
+  name: 'foam', color: 0xf2f0ec, roughness: 0.96, metallic: 0, ior: 1.05,
+  sheen: 0.3, sheenRoughness: 0.8, procedural: 'plaster', proceduralScale: 22.0,
+  microBump: 0.004, cavity: 0.1, dirt: 0.04,
+});
+P('snow', {
+  name: 'snow', color: 0xf4f7fb, roughness: 0.78, metallic: 0, ior: 1.31,
+  sheen: 0.5, sheenRoughness: 0.6, sheenColor: 0xffffff,
+  subsurface: 0.55, subsurfaceColor: 0xe8f2ff, translucency: 0.15, translucencyColor: 0xdfeeff,
+  procedural: 'plaster', proceduralScale: 5.0, microBump: 0.002,
+});
 P('carPaint', { name: 'carPaint', color: 0x8a1420, metallic: 0.65, roughness: 0.34, clearcoat: 1.0, clearcoatRoughness: 0.03, microBump: 0.0002 });
 P('emissive', { name: 'emissive', color: 0x000000, emissive: 0xffffff, emissiveStrength: 10, roughness: 0.6, castShadow: false });

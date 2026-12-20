@@ -4,6 +4,7 @@
 @group(0) @binding(0) var<uniform> bp: BlitParams;
 @group(0) @binding(1) var srcTex: texture_2d<f32>;
 @group(0) @binding(2) var bloomTex: texture_2d<f32>;
+@group(0) @binding(3) var flareTex: texture_2d<f32>;
 
 struct BlitVSOut {
   @builtin(position) pos: vec4f,
@@ -43,6 +44,10 @@ fn fsMain(in: BlitVSOut) -> @location(0) vec4f {
   let bloomStrength = max(bp.output.z, 0.0);
   if (bloomStrength > 0.0) {
     color = color + max(bilinearLoad(bloomTex, in.uv), vec3f(0.0)) * bloomStrength;
+  }
+  let flareStrength = max(bp.reserved0.x, 0.0);
+  if (flareStrength > 0.0) {
+    color = color + bilinearLoad(flareTex, in.uv) * flareStrength;
   }
   color = max(color, vec3f(0.0)) * max(bp.output.x, 0.0);
   color = applyTonemap(color, u32(bp.output.y));

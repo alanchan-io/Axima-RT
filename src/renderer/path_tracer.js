@@ -16,6 +16,7 @@ export class BlitPass {
     this.paramsBuffer = null;
     this._bindGroups = new Map(); // key -> GPUBindGroup
     this._paramsScratch = new ArrayBuffer(64);
+    this._paramsF32 = new Float32Array(this._paramsScratch); // 重用，避免每幀新建視圖
     this.bloomModule = null;
     this.bloomPipeline = null;
     this.bloomLayout = null;
@@ -25,14 +26,22 @@ export class BlitPass {
     this._bloomBlurGroups = [];
     this._bloomExtractGroups = new Map();
     this._bloomScratch = new Float32Array(16);
+    this.flareModule = null;
+    this.flarePipeline = null;
+    this.flareLayout = null;
+    this.flareBuffers = [];
+    this.flareA = null;
+    this._flareGroups = new Map();
+    this._flareScratch = new Float32Array(16);
   }
 
   async init() {
     const r = this.r;
     const device = r.device;
-    const [code, bloomCode] = await Promise.all([loadShader('blit'), loadShader('bloom')]);
+    const [code, bloomCode, flareCode] = await Promise.all([loadShader('blit'), loadShader('bloom'), loadShader('flare')]);
     this.module = await r._createModule('blit', code);
     this.bloomModule = await r._createModule('bloom', bloomCode);
+    this.flareModule = await r._createModule('flare', flareCode);
 
     const makeLayout = (sampleType) => device.createBindGroupLayout({
       label: `PrismRT:blitLayout:${sampleType}`,
@@ -40,6 +49,7 @@ export class BlitPass {
         { binding: 0, visibility: fragVisibility(), buffer: { type: 'uniform' } },
         { binding: 1, visibility: fragVisibility(), texture: { sampleType, viewDimension: '2d' } },
         { binding: 2, visibility: fragVisibility(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        { binding: 3, visibility: fragVisibility(), texture: { sampleType, viewDimension: '2d' } },
       ],
     });
     this.layouts.unfilterable = makeLayout('unfilterable-float');
@@ -73,21 +83,46 @@ export class BlitPass {
     for (let i = 0; i < 7; i++) {
       this.bloomBuffers.push(device.createBuffer({ label: `PrismRT:bloomParams${i}`, size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
     }
+
+    this.flareLayout = device.createBindGroupLayout({
+      label: 'PrismRT:flareLayout',
+      entries: [
+        { binding: 0, visibility: computeVisibility(), buffer: { type: 'uniform' } },
+        { binding: 1, visibility: computeVisibility(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        { binding: 2, visibility: computeVisibility(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+      ],
+    });
+    this.flarePipeline = device.createComputePipeline({
+      label: 'PrismRT:flarePipeline',
+      layout: device.createPipelineLayout({ label: 'PrismRT:flarePipelineLayout', bindGroupLayouts: [this.flareLayout] }),
+      compute: { module: this.flareModule, entryPoint: 'main' },
+    });
+    this.flareBuffers.push(device.createBuffer({ label: 'PrismRT:flareParams', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
+
+    // 半解析度 flare 目標（encode 時依來源尺寸重建）
+    const flareTex = device.createTexture({
+      label: 'PrismRT:flareA',
+      size: [1, 1, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+    });
+    this.flareA = { texture: flareTex, view: flareTex.createView(), width: 1, height: 1 };
   }
 
   clearCache() {
     this._bindGroups.clear();
     this._bloomExtractGroups.clear();
+    this._flareGroups.clear();
   }
 
-  _getBindGroup(view, variant, bloomView = view) {
+  _getBindGroup(view, variant, bloomView = view, flareView = view) {
     let m = this._bindGroups.get(view);
     if (!m) {
       m = {};
       this._bindGroups.set(view, m);
     }
     const entry = m[variant];
-    if (entry && entry.bloomView === bloomView) return entry.bg;
+    if (entry && entry.bloomView === bloomView && entry.flareView === flareView) return entry.bg;
     const bg = this.r.device.createBindGroup({
       label: `PrismRT:blitBindGroup:${variant}`,
       layout: this.layouts[variant],
@@ -95,19 +130,23 @@ export class BlitPass {
         { binding: 0, resource: { buffer: this.paramsBuffer } },
         { binding: 1, resource: view },
         { binding: 2, resource: bloomView },
+        { binding: 3, resource: flareView },
       ],
     });
-    m[variant] = { bg, bloomView };
+    m[variant] = { bg, bloomView, flareView };
     return bg;
   }
 
   _destroyBloomTextures() {
     if (this.bloomA) this.bloomA.texture.destroy();
     if (this.bloomB) this.bloomB.texture.destroy();
+    if (this.flareA) this.flareA.texture.destroy();
     this.bloomA = null;
     this.bloomB = null;
+    this.flareA = null;
     this._bloomBlurGroups = [];
     this._bloomExtractGroups.clear();
+    this._flareGroups.clear();
     this._bindGroups.clear();
   }
 
@@ -128,6 +167,7 @@ export class BlitPass {
     };
     this.bloomA = make('PrismRT:bloomA');
     this.bloomB = make('PrismRT:bloomB');
+    this.flareA = make('PrismRT:flareA');
     const mk = (label, srcView, dstView, bufferIndex) => device.createBindGroup({
       label,
       layout: this.bloomLayout,
@@ -162,10 +202,14 @@ export class BlitPass {
     const r = this.r;
     const bloomOpt = r.options ? r.options.bloom : null;
     const bloomOn = !!bloomOpt && bloomOpt.enabled !== false && bloomOpt.strength > 0 && srcWidth > 0 && srcHeight > 0;
+    const flareOpt = r.options ? r.options.flare : null;
+    const flareOn = !!flareOpt && flareOpt.enabled !== false && flareOpt.strength > 0 && srcWidth > 0 && srcHeight > 0;
     let bloomView = srcView;
     let bloomStrength = 0;
-    if (bloomOn) {
+    if (bloomOn || flareOn) {
       this._ensureBloomTextures(srcWidth, srcHeight);
+    }
+    if (bloomOn) {
       const bw = this.bloomA.width, bh = this.bloomA.height;
       this._writeBloomParams(0, srcWidth, srcHeight, bw, bh, 0, bloomOpt.threshold, 1);
       let bg = this._bloomExtractGroups.get(srcView);
@@ -200,20 +244,57 @@ export class BlitPass {
       bloomView = this.bloomA.view;
       bloomStrength = bloomOpt.strength;
     }
+
+    // flare：於 bloom 後、blit 前編碼半解析度星芒 compute
+    let flareView = srcView;
+    let flareStrength = 0;
+    const flareW = flareOn ? this.flareA.width : 0;
+    const flareH = flareOn ? this.flareA.height : 0;
+    if (flareOn) {
+      const f = this._flareScratch;
+      f[0] = srcWidth; f[1] = srcHeight; f[2] = flareW; f[3] = flareH;
+      f[4] = flareOpt.threshold; f[5] = flareOpt.length; f[6] = flareOpt.sharpness; f[7] = flareOpt.halo;
+      f[8] = flareOpt.rotation; f[9] = flareOpt.arms; f[10] = 0; f[11] = 0;
+      f[12] = flareOpt.tint[0]; f[13] = flareOpt.tint[1]; f[14] = flareOpt.tint[2]; f[15] = 0;
+      r.device.queue.writeBuffer(this.flareBuffers[0], 0, this._flareScratch);
+      let fg = this._flareGroups.get(srcView);
+      if (!fg) {
+        fg = r.device.createBindGroup({
+          label: 'PrismRT:flare',
+          layout: this.flareLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.flareBuffers[0] } },
+            { binding: 1, resource: srcView },
+            { binding: 2, resource: this.flareA.view },
+          ],
+        });
+        this._flareGroups.set(srcView, fg);
+      }
+      const fp = encoder.beginComputePass({ label: 'PrismRT:flare' });
+      fp.setPipeline(this.flarePipeline);
+      fp.setBindGroup(0, fg);
+      fp.dispatchWorkgroups(Math.ceil(flareW / 8), Math.ceil(flareH / 8), 1);
+      fp.end();
+      flareView = this.flareA.view;
+      flareStrength = flareOpt.strength;
+    }
+
     const canvasTex = r.context.getCurrentTexture();
     const target = dstView ?? canvasTex.createView();
     const dstW = canvasTex.width;
     const dstH = canvasTex.height;
-    const f32 = new Float32Array(this._paramsScratch);
+    const f32 = this._paramsF32;
     f32[0] = srcWidth; f32[1] = srcHeight; f32[2] = dstW; f32[3] = dstH;
     f32[4] = exposure; f32[5] = tonemapMode; f32[6] = bloomStrength; f32[7] = 0;
+    f32[8] = flareStrength; f32[9] = flareW; f32[10] = flareH; f32[11] = 0;
+    for (let i = 12; i < 16; i++) f32[i] = 0;
     r.device.queue.writeBuffer(this.paramsBuffer, 0, this._paramsScratch);
     const pass = encoder.beginRenderPass({
       label: 'PrismRT:blit',
       colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
     });
     pass.setPipeline(this.pipelines[variant]);
-    pass.setBindGroup(0, this._getBindGroup(srcView, variant, bloomView));
+    pass.setBindGroup(0, this._getBindGroup(srcView, variant, bloomView, flareView));
     pass.draw(3, 1, 0, 0);
     pass.end();
   }
@@ -223,6 +304,8 @@ export class BlitPass {
     this.paramsBuffer = null;
     for (const b of this.bloomBuffers) b.destroy();
     this.bloomBuffers = [];
+    for (const b of this.flareBuffers) b.destroy();
+    this.flareBuffers = [];
     this._destroyBloomTextures();
   }
 }

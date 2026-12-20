@@ -235,6 +235,128 @@ fn procJade(p: vec3f, s: f32, detail: f32) -> ProcSample {
   return ProcSample(mul, height, rough, 1.0);
 }
 
+// 14 錯縫磚牆：0.5 × 0.19 交錯磚塊、砂漿縫、逐磚色差與高度抖動
+fn procHash12(v: vec2f) -> f32 {
+  var p = fract(vec3f(v.x, v.y, v.x) * 0.1031);
+  p = p + vec3f(dot(p, p.yzx + vec3f(33.33)));
+  return fract((p.x + p.y) * p.z);
+}
+
+fn brickFace(uv: vec2f) -> ProcSample {
+  let bw: f32 = 0.5;
+  let bh: f32 = 0.19;
+  let ny = uv.y / bh;
+  let row = floor(ny);
+  let odd = row - 2.0 * floor(row * 0.5);
+  let nx = uv.x / bw + odd * 0.5;
+  let col = floor(nx);
+  let fx = nx - col;
+  let fy = ny - row;
+  let edge = min(min(fx, 1.0 - fx) * bw, min(fy, 1.0 - fy) * bh);
+  let mortar = 1.0 - smoothstep(0.004, 0.012, edge);
+  let bevel = 1.0 - smoothstep(0.010, 0.032, edge);
+  let h1 = procHash12(vec2f(col + 5.0, row + 11.0));
+  let h2 = procHash12(vec2f(col + 41.0, row - 17.0));
+  let h3 = procHash12(vec2f(col - 29.0, row + 61.0));
+  // 逐磚色調（暖紅棕為主，略帶冷暖差）
+  let tone = 0.86 + 0.26 * h1;
+  let brickMul = vec3f(
+    tone * (0.98 + 0.06 * h2),
+    tone * (0.94 + 0.08 * h2),
+    tone * (0.92 + 0.10 * h3)
+  );
+  let mortarMul = vec3f(0.52, 0.53, 0.55) * (0.82 + 0.3 * h2);
+  let mul = mix(brickMul, mortarMul, mortar);
+  // 磚面微幅高度抖動 + 邊緣倒角；砂漿為凹陷低點
+  let jitter = (h3 - 0.5) * 0.3 + (h2 - 0.5) * 0.12;
+  let faceH = 0.55 + jitter - bevel * 0.35;
+  let height = mix(faceH, -0.8, mortar);
+  let rough = mix((h1 - 0.5) * 0.12, 0.2, mortar);
+  let ao = clamp(mix(1.0, 0.55, mortar) * (1.0 - bevel * 0.25), 0.0, 1.0);
+  return ProcSample(mul, height, rough, ao);
+}
+
+fn procBrick(p: vec3f, n: vec3f, s: f32, detail: f32) -> ProcSample {
+  let q = p * s;
+  let dt = clamp(detail, 0.0, 2.0);
+  let an = abs(n);
+  // 硬式 triplanar 投影：結構化磚紋只取主軸平面，避免混合造成鬼影
+  var cell: ProcSample;
+  if (an.z >= an.x && an.z >= an.y) {
+    cell = brickFace(q.xy);
+  } else if (an.x >= an.y) {
+    cell = brickFace(q.zy);
+  } else {
+    cell = brickFace(q.xz);
+  }
+  let low = texNoise(q * 0.8 + vec3f(2.3, 5.1, 1.7)).r;
+  let grain = texNoise(q * 10.0).b;
+  let grainMul = (0.92 + 0.14 * low) * (0.95 + 0.08 * grain * dt);
+  let mul = cell.albedoMul * grainMul;
+  let height = cell.height + (grain - 0.5) * 0.18 * dt;
+  let rough = cell.roughnessAdd + (low - 0.5) * 0.08;
+  let ao = clamp(cell.ao, 0.0, 1.0);
+  return ProcSample(mul, height, rough, ao);
+}
+
+// 15 和瓦屋頂：沿坡面延伸的圓弧瓦壟 × 0.3 寬、0.42 長的疊瓦階梯
+fn roofTileCell(uv: vec2f) -> ProcSample {
+  let tw: f32 = 0.3;
+  let tl: f32 = 0.42;
+  let nx = uv.x / tw;
+  let ny = uv.y / tl;
+  let col = floor(nx);
+  let row = floor(ny);
+  let ux = nx - col;
+  let vy = ny - row;
+  // 圓弧瓦壟（谷 0、脊 1）與疊瓦階梯（v 順坡遞增，接縫處落階）
+  let hump = 0.5 - 0.5 * cos(TWO_PI * ux);
+  let ridge = pow(max(hump, 0.0), 0.85);
+  let valley = 1.0 - smoothstep(0.0, 0.5, hump);
+  let stepShadow = 1.0 - smoothstep(0.0, 0.26, vy);
+  let lip = smoothstep(0.84, 1.0, vy);
+  let h1 = procHash12(vec2f(col + 13.0, row + 29.0));
+  let h2 = procHash12(vec2f(col - 31.0, row + 7.0));
+  let jitter = (h1 - 0.5) * 0.14;
+  let height = ridge * 1.1 + vy * 0.6 + lip * 0.22 + jitter - stepShadow * 0.5;
+  let shade = (0.78 + 0.24 * ridge) * (1.0 - 0.42 * stepShadow) * (0.94 + 0.12 * h2);
+  let tint = mix(vec3f(0.9, 0.94, 1.0), vec3f(1.0), ridge);
+  let mul = tint * shade;
+  let rough = 0.05 + valley * 0.16 + stepShadow * 0.24 + lip * 0.06 + (h2 - 0.5) * 0.06;
+  let ao = clamp((0.6 + 0.4 * ridge) * (1.0 - 0.42 * stepShadow) * (1.0 - 0.18 * lip), 0.0, 1.0);
+  return ProcSample(mul, height, rough, ao);
+}
+
+fn procRoofTile(p: vec3f, n: vec3f, s: f32, detail: f32) -> ProcSample {
+  let q = p * s;
+  let dt = clamp(detail, 0.0, 2.0);
+  let an = abs(n);
+  // 屋頂主導時投影至 XZ，其餘依法線主軸投影至立面，避免多面疊加鬼影
+  var cell: ProcSample;
+  if (an.y >= 0.45 || (an.y >= an.x && an.y >= an.z)) {
+    // 以法線水平分量為下坡方向（法線翻面時取反），瓦壟沿落水線延伸
+    let h = select(-n.xz, n.xz, n.y >= 0.0);
+    let hl = length(h);
+    let dir = select(vec2f(0.0, 1.0), h / max(hl, 1e-6), hl > 1e-4);
+    let side = vec2f(-dir.y, dir.x);
+    cell = roofTileCell(vec2f(dot(q.xz, side), dot(q.xz, dir)));
+  } else if (an.z >= an.x) {
+    // XY 面（法線 Z）：u 沿 X、v 沿 -Y（順坡向下）
+    cell = roofTileCell(vec2f(q.x, -q.y));
+  } else {
+    // ZY 面（法線 X）：u 沿 Z、v 沿 -Y
+    cell = roofTileCell(vec2f(q.z, -q.y));
+  }
+  let grime = texNoise(q * 1.3 + vec3f(7.0, 3.0, 5.0)).g;
+  let fine = texNoise(q * 11.0).b;
+  let dust = (0.92 + 0.14 * grime) * (0.96 + 0.08 * fine * dt);
+  let mul = cell.albedoMul * dust;
+  let height = cell.height + (fine - 0.5) * 0.15 * dt;
+  let rough = cell.roughnessAdd + (grime - 0.5) * 0.06;
+  let ao = clamp(cell.ao, 0.0, 1.0);
+  return ProcSample(mul, height, rough, ao);
+}
+
 // ---------------- 自訂程序化註冊注入區 ----------------
 // __PRISM_CUSTOM_FUNCTIONS__
 
@@ -269,6 +391,8 @@ fn evalProcedural(id: u32, p: vec3f, n: vec3f, curv: f32, seed: u32, scale: f32,
     case 11u: { return applyStrength(procGlassMicro(p, s, d), strength); }
     case 12u: { return applyStrength(procCeramic(p, s, d), strength); }
     case 13u: { return applyStrength(procJade(p, s, d), strength); }
+    case 14u: { return applyStrength(procBrick(p, n, s, d), strength); }
+    case 15u: { return applyStrength(procRoofTile(p, n, s, d), strength); }
     default: { return ProcSample(vec3f(1.0), 0.0, 0.0, 1.0); }
   }
 }

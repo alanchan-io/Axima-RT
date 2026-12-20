@@ -2,7 +2,7 @@
 
 import { getCustomProceduralEntries, getProceduralVersion } from '../core/material.js';
 
-export const SHADER_ENTRIES = Object.freeze(['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'ssao', 'composite']);
+export const SHADER_ENTRIES = Object.freeze(['pathtrace', 'hybrid', 'denoise', 'blit', 'bloom', 'flare', 'ssao', 'composite']);
 
 const ENTRY_FILES = {
   pathtrace: ['common.wgsl', 'procedural.wgsl', 'bsdf.wgsl', 'bvh.wgsl', 'pathtrace.wgsl'],
@@ -10,13 +10,15 @@ const ENTRY_FILES = {
   denoise: ['common.wgsl', 'denoise_atrous.wgsl'],
   blit: ['common.wgsl', 'blit.wgsl'],
   bloom: ['common.wgsl', 'bloom.wgsl'],
+  flare: ['common.wgsl', 'flare.wgsl'],
   ssao: ['common.wgsl', 'hybrid_ao.wgsl'],
   composite: ['common.wgsl', 'hybrid_composite.wgsl'],
 };
 const KNOWN_SHADERS = new Set(Object.values(ENTRY_FILES).flat());
 
 const rawCache = new Map(); // filename -> Promise<string>
-const assembledCache = new Map(); // `${entry}:${proceduralVersion}` -> Promise<string>
+// key：含程序化片段的 entry 為 `${entry}:${version}`，其餘固定為 `${entry}`（不含程序化程式碼）
+const assembledCache = new Map();
 
 export function clearShaderCache() {
   assembledCache.clear();
@@ -68,11 +70,10 @@ function injectCustomProcedurals(proceduralSrc) {
 /** 載入並組裝指定 entry 的完整 WGSL 字串 */
 export async function loadShader(entry) {
   if (!ENTRY_FILES[entry]) throw new Error(`PrismRT: unknown shader entry "${entry}"`);
-  const version = getProceduralVersion();
-  const key = `${entry}:${version}`;
+  const files = ENTRY_FILES[entry];
+  const key = files.includes('procedural.wgsl') ? `${entry}:${getProceduralVersion()}` : entry;
   if (assembledCache.has(key)) return assembledCache.get(key);
   const promise = (async () => {
-    const files = ENTRY_FILES[entry];
     const parts = [];
     for (const file of files) {
       let src = await loadRaw(file);
