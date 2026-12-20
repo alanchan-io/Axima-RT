@@ -1,0 +1,332 @@
+# PrismRT API 參考
+
+唯一公開入口為 `src/index.js`（打包後為 `dist/prismrt.js`），全部採具名匯出（無 default export）。合約細節（GPU byte layout、binding、規則）以 [AGENTS.md](AGENTS.md) 為準。
+
+```js
+import {
+  PrismRT, Scene, Camera, Light, Mesh, InstancedMesh, Group, Object3D, attachToSocket,
+  Material, TextureAtlas, Geometry, BVH, TLAS, OrbitControls,
+  Vec2, Vec3, Vec4, Quat, Mat4, AABB, Ray, PRNG,
+  createBeveledBox, createLathe, createSweep, createTube, createBeveledExtrude, createHoledWall,
+  createCylinder, createSphere, createTerrain, createPlane,
+  mergeGeometries, transformGeometry, scatterOnHeightField, filterByMinSpacing, snapToHeight, evaluateHeightFieldNormal,
+  registerMaterialPreset, registerProceduralTexture, registerGeometryGenerator, createGeometry,
+  generateNoiseVolume,
+  // builders / importers
+  createPavilion, createStaircase, createWindowFrame, createWallPanel,
+  createScrewGeometry, createScrewArray, createMetalPanel, createGlassware,
+  createLeafGeometry, createTree, createLeafCluster,
+  createGround, createReflectingPool, createStonePath, createGrassPatch,
+  parseOBJ, loadOBJ, parseMTL, parseGLB, loadGLB,
+} from './src/index.js';
+```
+
+`PrismRT` 靜態屬性：`PrismRT.registerMaterialPreset`、`PrismRT.registerProceduralTexture`、`PrismRT.registerGeometryGenerator`。
+
+錯誤處理：所有參數錯誤皆 `throw new Error('PrismRT: ...')`；不靜默忽略。
+
+---
+
+## 1. Math（`src/core/math.js`）
+
+常數：`EPSILON, PI, TWO_PI, DEG2RAD, RAD2DEG`。
+函式：`clamp(x,min,max)`、`lerp(a,b,t)`、`smoothstep(e0,e1,x)`、`degToRad(d)`、`radToDeg(r)`、`srgbToLinear(c)`、`linearToSrgb(c)`、`colorFromHex(hex) -> [r,g,b]`（hex 視為 sRGB，回傳線性）。
+幾何工具：`computeNormals(positions, indices) -> Float32Array(3V)`、`computeTangents(positions, normals, uvs, indices) -> Float32Array(4V)`（xyz 切線 + w 手性 ±1）、`computeCurvature(positions, normals, indices) -> Float32Array(V)`（+凸 −凹，[-1,1]）。
+
+- `Vec2(x=0,y=0)`：set/copy/clone/add/sub/scale/dot/length/normalize/distanceTo/toArray。
+- `Vec3(x=0,y=0,z=0)`：set/copy/clone/add/addVectors/addScaledVector/sub/subVectors/mul/scale/negate/dot/cross/crossVectors/lengthSq/length/normalize/setLength/lerp/distanceTo/distanceToSquared/transformQuat/applyMat4/angleTo/equals/fromArray/toArray。
+- `Vec4(x,y,z,w)`：set/copy/clone/dot/toArray。
+- `Quat(x,y,z,w=1)`：set/copy/clone/identity/setFromAxisAngle(axis, angleRad)/setFromEuler(x,y,z,order='XYZ')/setFromRotationMatrix(m)/multiply/premultiply/multiplyQuaternions/conjugate/invert/normalize/slerp(qb,t)/rotateVec3(v)/transformVec3/equals/toArray。
+- `Mat4`：column-major `elements: Float32Array(16)`。`identity/set(...rowMajor16)/copy/clone/multiply/premultiply/multiplyMatrices/makeTranslation/makeRotationX|Y|Z/makeRotationAxis/makeScale/compose(pos,quat,scale)/decompose(pos,quat,scale)/invert/transpose/determinant/perspective(fovYRad, aspect, near, far)（WebGPU z∈[0,1]）/orthographic/lookAt(eye,target,up)（回傳 view 矩陣）/transformPoint/transformDirection/getTranslation/equalsApprox`。
+- `AABB(min?, max?)`：set/copy/clone/makeEmpty/isEmpty/expandByPoint/expandByAABB/grow(amount)/getCenter/getSize/surfaceArea/containsPoint/intersectsAABB/intersectRay/transform(mat4)。
+- `Ray(origin?, direction?)`。
+- `PRNG(seed)`（mulberry32）：`next()` [0,1)、`range(a,b)`、`int(n)`、`unitVec3()`。
+
+座標系：右手系、Y 向上、相機看向 −Z；單位公尺；`Camera.fov`、`Light.angle` 為度，三角函式與 `anisotropyRotation` 為弧度。
+
+---
+
+## 2. GPU 常數與工具（`src/core/gpu_buffer.js`）
+
+- Stride／大小常數：`VERTEX_STRIDE(64)`、`BVH_NODE_STRIDE(32)`、`INSTANCE_STRIDE(128)`、`MATERIAL_STRIDE(320)`、`LIGHT_STRIDE(64)`、`EMISSIVE_TRI_STRIDE(64)`、`CAMERA_UBO_SIZE(128)`、`FRAME_PARAMS_UBO_SIZE(256)`、`SHADOW_UBO_SIZE(64)`、`DENOISE_PARAMS_UBO_SIZE(64)`、`BLIT_PARAMS_UBO_SIZE(64)`、`MAX_LIGHTS(64)`、`MAX_EMISSIVE_TRIS(8192)`、`NOISE_VOLUME_SIZE(64)`。
+- Offset 表：`VERTEX_OFFSETS、BVH_NODE_OFFSETS、INSTANCE_OFFSETS、MATERIAL_OFFSETS、LIGHT_OFFSETS、EMISSIVE_TRI_OFFSETS、CAMERA_OFFSETS、FRAME_PARAM_OFFSETS、SHADOW_UBO_OFFSETS、DENOISE_PARAM_OFFSETS、BLIT_PARAM_OFFSETS`。
+- 位元旗標：`TEX_FLAG`（ALBEDO/NORMAL/ORM/EMISSIVE 及 *_TILE）、`MATERIAL_FLAG`（DOUBLE_SIDED）、`INSTANCE_FLAG`（WIND、WATER、EMISSIVE_LISTED）、`FRAME_FLAG`（WIND、SKY、EMISSIVE_NEE、WATER）。
+- `alignTo(n, alignment)`、`assertAlignment(offset, alignment, label)`、`nextPowerOfTwo(n)`。
+- `BufferWriter(initialBytes)`：`align(n)`、`f32(...values)`、`u32(...values)`、`vec3(x,y,z)`、`vec4(...)`、`mat4(elements)`、`bytes(uint8)`、`byteLength`、`finish() -> ArrayBuffer`。
+- `createGPUBuffer(device, { label, size, usage, data? })`、`writeGPUBuffer(device, buffer, data, offset?)`、`GPUBufferRegistry`（`create/replace/get/has/destroy/destroyAll`）。
+- 材質打包：`packMaterialBuffer(materials) -> ArrayBuffer`、`writeMaterialToViews(material, f32View, u32View, byteOffset, index?)`。
+
+---
+
+## 3. Scene（`src/core/scene.js`）
+
+- `Object3D`：`position: Vec3`、`quaternion: Quat`、`scale: Vec3`、`visible`、`name`、`parent`、`children`、`userData`、`matrix`、`matrixWorld`。`add(...objects)`、`remove(o)`、`clear()`、`getObjectByName(name)`、`traverse(fn)`、`traverseVisible(fn)`、`updateMatrix()`、`updateMatrixWorld(force?)`、`getWorldPosition(target?)`、`localToWorld(v)`、`worldToLocal(v)`、`lookAt(target, up?)`（+Z 朝向目標）、`addSocket(name, position?, quaternion?) -> Object3D`、`getSocket(name)`。**沒有 Euler `.rotation`**，請用 `quaternion.setFromEuler(x,y,z,'XYZ')`。
+- `Group`：空容器。
+- `Mesh(geometry, material, { name, castShadow=true, wind=false, water=false })`。
+- `InstancedMesh(geometry, material, count | transforms[], { name, castShadow=true, wind=false, water=false })`：`count`、`instanceMatrix: Float32Array(count*16)`、`instanceSeeds: Uint32Array|null`。`setMatrixAt(i, Mat4 | {position, quaternion, scale})`、`getMatrixAt(i, target?)`、`setTransformAt(i, position, quaternion, scale)`、`setSeeds(seeds)`（逐實例 seed，覆寫 `(material.seed + i + 1)`）、`computeBounds() -> AABB`。
+- `Light(type='point', { color=0xffffff, intensity=1, position?, target?, range=0, angle=30, penumbra=0.3, sourceRadius=0, name? })`：`type` ∈ `'directional' | 'point' | 'spot'`。`angle`（spot 半角，度）、`penumbra` 0..1、`range` ≤ 0 無限。`setDirection(dir)`、`lookAt(target)`、`getDirection(target?)`（回傳光行進方向，−Z）。`color` 為 sRGB hex（轉線性），`intensity` 乘上。
+- `Camera({ fov=45, near=0.05, far=1000, aspect=1, aperture=0, focusDistance=0, autoFocus=true, position?, target?, name? })`：`lookAt(target, up?)`、`getWorldDirection(target?)`、`getViewMatrix(out?)`、`getProjectionMatrix(aspectOverride?, out?)`。`aperture > 0` 啟用薄透鏡景深（焦點距離 `focusDistance`；`autoFocus` 時由 OrbitControls 設為軌道半徑）。
+- `Scene extends Object3D`：`computeBounds() -> AABB`。
+- `attachToSocket(socketOwner, socketName, child, { preserveWorld=false })`：找不到 socket 或名稱重複皆 throw。
+- `lerpCameraPose(a, b, t, out?)`、`LIGHT_TYPES`。
+
+---
+
+## 4. Geometry（`src/core/geometry.js`）
+
+`class Geometry({ positions, normals?, uvs?, tangents?, curvature?, indices, name? })`：`vertexCount`、`triangleCount`、`computeBounds()`（快取）、`computeTangents()`、`ensureAttributes()`（補齊 normals/uvs/tangents/curvature）、`clone()`。生成器回傳的 Geometry 已含全部屬性。
+
+生成器（全部回傳 `Geometry`，單位公尺；參數非法 throw）：
+
+| 函式 | 參數（預設） | 說明 |
+|---|---|---|
+| `createBeveledBox` | `{ width=1, height=1, depth=1, radius=0.05, bevelSegments=3, segments=1, pivot='center'\|'bottom' }` | 每面內縮 + 圓角投影；`radius` 夾在最小半邊長；`radius=0` 退化為方盒 |
+| `createLathe` | `{ profile:[[r,y],...], segments=48, phiStart=0, phiLength=2π }` | 繞 Y 軸旋轉；剖面由底中心向外再向上（2D 法線 `(dy,−dr)` 朝外） |
+| `createSweep` | `{ path:[Vec3\|[x,y,z]...], radius=0.02 \| number[], radialSegments=12, closed=false, capStart=true, capEnd=true }` | 平行移動框架；封閉路徑首尾扭轉均勻補償；半徑可逐點陣列 |
+| `createTube` | `{ path, radius, radialSegments=12, closed=false }` | = `createSweep` 無端蓋 |
+| `createBeveledExtrude` | `{ shape:[[x,y]...], holes?:[[[x,y]...]], depth=0.02, bevelSize=0.004, bevelSegments=2 }` | 沿 +Z（z∈[0,depth]）；ear clipping + 孔洞橋接；`depth > 2*bevelSize`；自交/重疊孔/越界 throw |
+| `createHoledWall` | `{ width, height, thickness, holes:[{x,y,radius}\|{x,y,width,height}\|{x,y,shape}], bevel=0.006, bevelSegments=2 }` | XY 平面、z 置中；圓孔以 32 邊形近似 |
+| `createCylinder` | `{ radiusTop=1, radiusBottom=1, height=2, radialSegments=32, heightSegments=1, capTop=true, capBottom=true }` | 圓錐/圓柱，可為 0 半徑作尖錐 |
+| `createSphere` | `{ radius=0.5, widthSegments=32, heightSegments=16 }` | 精確極點、無退化三角 |
+| `createTerrain` | `{ width=10, depth=10, widthSegments=64, depthSegments=64, heightFunction:(x,z)=>y }` | XZ 平面；UV (u,v) |
+| `createPlane` | `{ width=1, depth=1, widthSegments=1, depthSegments=1 }` | XZ 平面、法線 +Y |
+| `createTerrain` 等 | 見上 | |
+
+工具：
+- `mergeGeometries(geometries) -> Geometry`（空陣列 throw）
+- `transformGeometry(geometry, mat4) -> Geometry`（法線 inverse-transpose、切線正交化並依 det 調整手性、det<0 翻轉纏繞）
+- `evaluateHeightFieldNormal(heightFn, x, z, eps=0.01) -> Vec3`
+- `scatterOnHeightField(heightFn, { bounds:{minX,maxX,minZ,maxZ}, count, seed=1, minSpacing=0, minNormalY? }) -> { position:Vec3, normal:Vec3 }[]`（決定性；無法在 `count*40` 次嘗試內放滿 → throw）
+- `filterByMinSpacing(points, minSpacing, getXZ?)`
+- `snapToHeight(points, heightFn, offset=0)`
+- 登錄表：`registerGeometryGenerator(name, fn)`、`getGeometryGenerator(name)`、`createGeometry(name, params)`、`listGeometryGenerators()`；內建名稱：`beveledBox, lathe, sweep, beveledExtrude, holedWall, cylinder, sphere, terrain, plane, tube`。
+
+---
+
+## 5. Material（`src/core/material.js`）
+
+```js
+new Material({
+  name, color, baseColor,            // color: sRGB hex 別名 → baseColor（線性）
+  emissive, emissiveColor, emissiveStrength,
+  attenuationColor, attenuationDistance,   // Beer-Lambert；distance ≤ 0 無吸收
+  sheenColor, sheenRoughness, sheen,
+  subsurfaceColor, subsurface, translucencyColor, translucency,
+  metallic, roughness, ior, normalScale, opacity,
+  clearcoat, clearcoatRoughness, transmission,
+  anisotropy, anisotropyRotation, thickness, dispersion,
+  microBump, procedural, proceduralScale, proceduralDetail, proceduralStrength,
+  cavity, edgeWear, edgeWearWidth, bottomWet, wetHeight, scratches, dirt, roughnessVariation,
+  doubleSided, waterSurface, castShadow, seed,
+  uvScale: [1,1], uvOffset: [0,0],
+  maps: { albedo?: { rect:[u0,v0,u1,v1], tile? }, normal?, orm?, emissive? },
+});
+```
+
+- 顏色：`color`/`emissiveColor` 為 sRGB hex 別名；`baseColor`/`emissive`/`attenuationColor`/`sheenColor`/`subsurfaceColor`/`translucencyColor` 接受線性 `[r,g,b]` 或 hex 數值（視為 sRGB → 線性）。未知參數 throw。
+- 欄位型別：`baseColor/emissive/attenuationColor/sheenColor/subsurfaceColor/translucencyColor: Vec3`、`uvScale/uvOffset: Vec2`，其餘數值。
+- `Material.fromPreset(name, overrides?)`、`Material.fromParams(m)`、`material.clone()`。
+- 內建 preset：`default, concrete, wood, oak, walnut, brushedMetal, steel, aluminum, brass, copper, fabric, linen, velvet, stone, slate, marble, asphalt, soil, moss, plaster, glass, water, leaf, jade, ceramic, rubber, carPaint, emissive`。
+- 登錄 API：`registerMaterialPreset(name, paramsOrFactory)`（factory `(overrides) => params`）、`getMaterialPreset(name)`、`hasMaterialPreset(name)`、`listMaterialPresets()`。
+- 程序化：`PROCEDURAL_IDS`（`none:0, concrete:1, wood:2, brushedMetal:3, fabric:4, stone:5, asphalt:6, soil:7, moss:8, plaster:9, leaf:10, glassMicro:11, ceramic:12, jade:13`）；`registerProceduralTexture(name, { wgsl })`（name 需為 WGSL 識別碼、wgsl 必須定義 `fn prismProc_<name>(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample`；ID 自 64 起；同名重註冊覆寫並遞增 `getProceduralVersion()`）；`getProceduralId(name)`、`getCustomProceduralEntries()`、`getProceduralVersion()`、`listProceduralTextures()`。
+- `ProcSample { albedoMul: vec3f, height: f32, roughnessAdd: f32, ao: f32 }`；`evalProcedural(id, p, n, curv, seed, scale, detail, strength)`。
+- `Material.fromPreset('glass')` 預設 `thickness=0.006, transmission=1, doubleSided=true, castShadow=false`；`water` preset 具 `waterSurface=true`、`ior=1.333`、`thickness=0`。
+
+---
+
+## 6. TextureAtlas（`src/core/texture_atlas.js`）
+
+```js
+const atlas = new TextureAtlas({ maxSize: 4096, padding: 2, name: 'albedo' });
+atlas.add('wood', { width, height, data: Uint8Array /* RGBA8, w*h*4 */ }); // 回傳 this；重複 key / 長度不符 throw
+atlas.build();                         // Shelf packing（高度降序、左到右、換列）；溢出 throw 'PrismRT: TextureAtlas overflow ...'
+atlas.getRect('wood');                 // { x, y, w, h }（像素；build 前 throw）
+atlas.uvRect('wood');                  // [u0, v0, u1, v1] 正規化，v 向下
+atlas.pixels;                          // { width, height, data: Uint8ClampedArray }（build 前 null）
+atlas.has('wood'); atlas.tileCount; atlas.isBuilt;
+```
+
+`maxSize` 必須為 2 的冪且 ≥ 16；每張 tile 四周 padding ≥ 2 texel；未 build 取 rect throw。Atlas 不生成 mipmap。
+
+---
+
+## 7. BVH / TLAS（`src/core/bvh.js`）
+
+- `new BVH({ maxLeafSize=4, bins=12 })`：`build(positions: Float32Array, indices: Uint32Array)`（SAH 12 bins；葉節點 ≤ maxLeafSize；非法丟 throw）。屬性：`nodes: { u32: Uint32Array, f32: Float32Array, count }`（每節點 8 個 32-bit word，格式同 AGENTS §4.2）、`nodeCount`、`triOrder: Uint32Array`（重排後原始三角形索引）、`bounds: AABB`。`intersect(ray, tMin, tMax) -> { t, tri, u, v } | null`（雙面 Möller–Trumbore；`tri` 為原始三角形索引）。
+- `new TLAS({ maxLeafSize=1 })`：`build(boxes: { min:[x,y,z], max:[x,y,z] }[])`；`nodes`、`nodeCount`、`bounds`。葉節點 `leftFirst` 直接對應輸入 instance 索引（`maxLeafSize=1` 時每葉一個）。
+
+---
+
+## 8. Procedural Noise（`src/core/procedural_noise.js`）
+
+`generateNoiseVolume(size=64, seed=1337) -> Uint8Array(size³×4)`：索引 `(z*size + y)*size + x`；R=低頻 FBM、G=中頻 FBM、B=高頻細節、A=Worley F1；全部週期平鋪。`size` 必須為 2 的冪（≥ 4）。
+
+---
+
+## 9. OrbitControls（`src/core/controls.js`）
+
+```js
+const controls = new OrbitControls(camera, canvas, {
+  target: new Vec3(0, 0.5, 0),
+  minDistance: 0.01, maxDistance: 500,
+  enableDamping: true, dampingFactor: 0.08,
+  rotateSpeed: 1, panSpeed: 1, zoomSpeed: 1, keySpeed: 1,
+  autoNear: true, keyTarget: window, onMacroChange: ({ radius, near, macro }) => {},
+});
+renderer.onUpdate = (dt) => controls.update(dt);
+```
+
+- 操作：左鍵拖曳旋轉、右鍵/中鍵或 Shift+左鍵平移、滾輪縮放（向上拉近）、雙指 pinch 縮放與平移；鍵盤 `W/A/S/D` 或方向鍵水平移動、`R` 重置視角；`handleKey(code, pressed)` 可程式化輸入。
+- `update(dt)`：阻尼收斂，回傳是否有變動；`reset(immediate=false)`；`dispose()` 完整移除 canvas 與 keyTarget 監聽器；`enabled`。
+- 自適應近裁剪：`camera.near = clamp(radius * 0.05, 0.0005, baseNear)`（`baseNear` 為建構時 `camera.near`）；`radius < 0.05` 時 `onMacroChange({ radius, near, macro: true })`。移動/縮放/平移速度隨半徑縮放（半徑 1 m 為基準）。
+- 僅在傳入的 canvas 註冊 pointer/wheel/contextmenu，於 `keyTarget`（預設 `window`，傳 `null` 關閉）註冊 keydown/keyup/blur。
+
+---
+
+## 10. Builders（`src/builders/*`）
+
+全部為純 CPU 生成器，回傳 `Mesh` / `InstancedMesh` / `Group`；非法參數 throw。
+
+### arch_builder.js
+
+- `createPavilion({ width=3.2, depth=2.6, height=2.4, slabThickness=0.14, roofThickness=0.16, columnSize=0.18, beamSize=0.14, columnMargin=0.2, overhang=0.4, bevel=0.012, bevelSegments=3, floorMaterial?, columnMaterial?, beamMaterial?, roofMaterial?, floorSegments=1 } = {}) -> Group`
+  木構亭：混凝土地台（頂面 y=0）、4 柱、木樑、外伸屋頂、木地板條；子物件 `pavilion_slab / pavilion_column_0..3 / pavilion_beam_* / pavilion_roof / pavilion_floor_*`；group 上有 sockets（`roof_center`、柱頂）。
+- `createStaircase({ steps=5, width=1.0, rise=0.16, run=0.28, thickness=0.08, bevel=0.008, bevelSegments=2, material? } = {}) -> Mesh`
+  懸浮踏步合併幾何；第 i 階頂面 `y=(i+1)*rise`、前緣 `z=i*run`。
+- `createWindowFrame({ width=1.0, height=1.2, frameWidth=0.05, frameDepth=0.08, bevel=0.004, bevelSegments=2, mullions=0, frameMaterial?, glassMaterial?, withGlass=true } = {}) -> Group`
+  `window_frame`：`window_frame_bars`（鋁框 + 豎向 mullions）與 `window_frame_glass`（薄玻璃）。
+- `createWallPanel({ width=2.0, height=2.4, thickness=0.2, holes=[], bevel=0.006, bevelSegments=2, material? } = {}) -> Mesh`
+  包裝 `createHoledWall`；圓孔兩面 sockets `hole_<i>_front` / `hole_<i>_back`。
+
+### hard_surface_builder.js
+
+- `createScrewGeometry({ headRadius=0.012, headHeight=0.006, segments=20, bevel=0.0015 } = {}) -> Geometry`
+  Lathe 螺絲頭（倒角圓頂 + 中心凹槽），底面 y=0、朝 +Y。
+- `createScrewArray({ rows=4, cols=6, spacing=0.12, headRadius=0.012, headHeight=0.006, segments=20, bevel=0.0015, jitterRotation=0.25, seed=1, material?, baseThickness=0.02, baseBevel=0.004, baseMaterial?, withBase=true } = {}) -> Group`
+  `screw_array`：可選底板 `screw_array_base`（頂面 y=0）+ `InstancedMesh('screw_array_screws')`。
+- `createMetalPanel({ width=1.0, height=0.7, thickness=0.03, bevel=0.004, bevelSegments=3, rows=3, cols=4, margin=0.06, withScrews=true, material?, screwMaterial? } = {}) -> Group`
+  XY 平面金屬板 + `metal_panel_screws`（螺絲軸沿 +Z）。
+- `createGlassware({ type='tumbler'|'bottle'|'vase', height=0.16, radius=0.04, wall=0.004, segments=48, material? } = {}) -> Mesh`
+  封閉內外壁 Lathe 吸收玻璃器皿（`thickness = wall*2`；tumbler 淡青、bottle 深綠、vase 琥珀）。
+
+### botany_builder.js
+
+- `createLeafGeometry({ length=0.11, width=0.055, fold=0.22, droop=0.18 } = {}) -> Geometry`
+  恰好 8 個三角形：主脈沿 +Y、葉基在原點、法線 +Z；V 形折疊 + 縱向垂墜；UV u 沿寬、v 沿長。
+- `createTree({ seed=1337, height=2.8, trunkRadius=0.09, levels=4, branchesPerLevel=3, branchLengthDecay=0.72, branchRadiusDecay=0.62, branchAngle=0.55, leafCount=5000, leafLength=0.11, leafWidth=0.055, leafFold=0.22, leafDroop=0.18, petioleLength=0.03, petioleRadius=0.0018, leafMaterial?, barkMaterial?, petioleMaterial?, petioleTaper=0.6, sunDir=[0.35,0.85,0.4], innerLeafRatio=0.45, yellowLeafRatio=0.04, wind=true, radialSegments=8, crownSpread=0.85 } = {}) -> Group`
+  遞迴分枝樹：`tree_bark`（合併 sweep 樹幹/枝條）、`tree_leaves`（`InstancedMesh`，預設 5000 葉，`wind` 旗標）、`tree_petioles`（葉柄連桿，錨定枝條與葉基）；`group.userData = { leafCount, leafMesh, barkMesh, petioleMesh }`。逐葉 seed 經 `setSeeds` 指派：向陽外葉亮綠、內層暗橄欖（`innerLeafRatio`）、約 4% 黃色老葉（`yellowLeafRatio`），分類定義見 `procedural.wgsl` 的 `procLeaf`。
+- `createLeafCluster({ count=64, radius=0.25, seed=99, leafMaterial?, leafLength=0.11, leafWidth=0.055, wind=true } = {}) -> Group`
+  `leaf_cluster`：球狀葉叢（`leaf_cluster_leaves` + `leaf_cluster_petioles`）。
+
+### env_builder.js
+
+- `createGround({ width=16, depth=16, thickness=0.12, bevel=0.01, bevelSegments=2, material?, y=0 } = {}) -> Mesh`
+  地面板，頂面在 `y`。
+- `createReflectingPool({ width=3.0, depth=2.2, rimWidth=0.14, rimHeight=0.08, basinDepth=0.1, waterDrop=0.025, bevel=0.01, bevelSegments=3, rimMaterial?, basinMaterial?, waterMaterial? } = {}) -> Group`
+  `reflecting_pool`：`pool_rim`、`pool_basin`、`pool_water`（`water: true`、`waterSurface` 材質；水面 y = `rimHeight − waterDrop`）。
+- `createStonePath({ path=[[-2,0],[0,0.2],[2,0]], slabWidth=0.62, slabLength=0.46, thickness=0.04, gap=0.07, jitter=0.03, rotJitter=0.1, bevel=0.01, bevelSegments=2, seed=7, heightFn?, material? } = {}) -> Group`
+  `stone_path`：沿折線的 `InstancedMesh('stone_path_slabs')`，支援 `heightFn` 貼地。
+- `createGrassPatch({ bounds={ minX:-3, maxX:3, minZ:-3, maxZ:3 }, count=2000, seed=11, bladeHeight=0.14, bladeWidth=0.012, heightFn?, material?, minSpacing=0.0, wind=true } = {}) -> InstancedMesh`
+  `grass_patch`：3 片葉 × 2 三角（6 三角）草叢，`scatterOnHeightField` 散佈，`wind` 旗標。
+
+---
+
+## 11. Importers（`src/importers/*`）
+
+### obj_loader.js
+- `parseMTL(text) -> { materials: Map<string, Material>, warnings: string[] }`
+- `parseOBJ(text, { mtlText?, flipV = true } = {}) -> { root: Group, materials: Material[], warnings: string[] }`
+- `loadOBJ(url, opts = {}) -> Promise<Group>`：`opts.mtlText` / `opts.mtlUrl` / `opts.flipV`；`group.userData.warnings`、`group.userData.materials`。
+- 支援 `v / vt / vn / f`（含負索引與多邊形 fan 三角化）、`o / g / usemtl / mtllib`、行接續 `\`；MTL 支援 `Kd / Ks / Ns / d / Pr / Pm / Ke / Ni / illum`；貼圖與未知指令進 `warnings`。無 `vn` 自動 `computeNormals`。
+
+### glb_loader.js
+- `parseGLB(arrayBuffer, { decodeImage?, atlasMaxSize = 4096 } = {}) -> Promise<{ root, atlases: { albedo, normal, orm } | null, materials, warnings }>`
+- `loadGLB(url, opts = {}) -> Promise<Group>`：`root.userData.prismAtlases`、`root.userData.warnings`、`root.userData.materials`。
+- `decodeImage(bytes: Uint8Array, mimeType: string) -> Promise<{ width, height, data: Uint8Array RGBA }>`；預設解碼器只在函式內使用 `createImageBitmap` + `OffscreenCanvas`（兩者皆以 `typeof` 防護）；Node 無解碼器時記 warning 並跳過貼圖。
+- 支援 TRIANGLES 靜態網格、TRS/matrix 節點階層、多 primitive、`pbrMetallicRoughness`（baseColor / metallicRoughness / normal / occlusion / emissive、`KHR_materials_emissive_strength`）；三張圖集 albedo（baseColor+emissive）、normal、orm（R=AO、G=roughness、B=metallic）；`maps.*.rect` 來自 `atlas.uvRect`，`tile` 依 sampler wrap（REPEAT=10497）。`MASK/BLEND` 降級 OPAQUE、Draco/KTX2/meshopt/動畫/蒙皮/morph/非 TRIANGLES → warning（Draco 等不支援 primitive 直接跳過）。
+
+---
+
+## 12. Renderer（`src/renderer/*`）
+
+### 建構選項
+
+```js
+const renderer = new PrismRT({
+  canvas, scene, camera,
+  mode: 'pathtrace' | 'hybrid',          // 預設 'pathtrace'
+  exposure: 1.0, tonemap: 'agx' | 'neutral',
+  maxBounces: 5,                          // 1..16
+  clampIndirect: 8.0, clampRadiance: 24.0, rrStartBounce: 3, rrFactor: 0.9,
+  denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 } | false,
+  sky: { rayleigh: 1.0, mie: 0.05, mieG: 0.8, intensity: 0.6, groundColor: 0x8a877e, horizonBlend: 0.16, sunAngularRadius: 0.53 } | false,
+  wind: { enabled: false, strength: 0.03, speed: 1.6, turbulence: 2.0 },
+  water: { enabled: true, scale: 6.0, strength: 0.35 },
+  resolutionScale: 1.0,                   // (0,1] 內部解析度比例（blit 手動雙線性放大）
+  maxPixelRatio: 2, autoResize: true,
+  shadowMapSize: 2048,                    // 64..8192
+  msaa: 4,                                // hybrid：1 | 2 | 4
+  emissiveSampling: true,                 // 發光三角形 NEE/MIS 清單
+  atlasMaxSize: 4096, onStats?, onLost?,
+});
+```
+
+### 方法與屬性
+
+- `await init()`：取得 adapter/device、設定 canvas、產生噪聲體積、建立預設 1×1 atlas（或以 `setAtlases` 提供）、上傳場景、初始化 PT/Hybrid/Blit 管線。WGSL 編譯錯誤會以 `line:pos` 格式化 throw。
+- `start()` / `stop()`：`requestAnimationFrame` 迴圈（`dt` 上限 0.1 s）；每幀依序 `onUpdate(dt, time)`（若設定）→ `renderFrame(dt)`。`animateTime = true` 時 `time` 自動遞增；否則可自行設定 `renderer.time`。
+- `renderFrame(dt=1/60)`：上傳待更新場景 → 自動 resize → 偵測燈光/相機變更（相機/曝光/燈光變更自動重置 PT 累積；燈光或場景變更重畫陰影）→ 編碼 pass → submit；非同步檢查 validation error 寫入 `lastValidationError`。
+- `setMode(mode)`、`setScene(scene)`、`setCamera(camera)`、`setAtlases({ albedo, normal, orm })`（可為 `TextureAtlas` 或 `null`）、`markDirty()`（重建場景緩衝/BVH/Atlas 綁定）、`resetAccumulation()`、`resize(w, h)`、`dispose()`。
+- `addPassHook(stage, fn)` / `removePassHook(stage, fn)`：`stage ∈ beforePathtrace, afterPathtrace, beforeDenoise, afterDenoise, beforeBlit, afterBlit, beforeShadow, beforeHybrid, afterHybrid`；`fn({ device, encoder, renderer, frame })` 可編碼自有 GPU 命令（於每幀建立的 encoder 中）。非法 stage throw。
+- 狀態：`initialized`、`lost`、`lastError`、`lastValidationError`、`time`、`animateTime`、`onUpdate`、`onStats`、`autoResize`、`stats`：
+  `{ mode, frame, samples, width, height, canvasWidth, canvasHeight, triangles, instances, drawCalls, materials, lights, emissiveTris, blasNodes, tlasNodes, frameTimeMs, fps }`。
+- `device.lost`：停止迴圈、`renderer.lost = true`、呼叫 `onLost(info)`（未提供時 `console.error`）；之後 `renderFrame` 直接 throw。
+- 燈光數量變更需呼叫 `markDirty()`（直接增刪燈光後未重建會 throw 提示）。
+- PT 每幀 `frame.denoiseMix = blendSamples > 0 ? clamp(sampleIdx / blendSamples, 0, 1) : 0`：`blendSamples = 0`（預設）永遠套用降噪；設為正整數時，樣本數達 `blendSamples` 後平滑淡回未降噪的原始累積（供收斂後檢視無偏結果）。
+
+### 管線摘要
+- `PathTracerPass`：`pathtrace` compute（8×8×1）+ ping-pong `accumA/B`（依 `sampleIndex` 奇偶交替讀寫）+ `denoiseA/B` + `gbufNormalDepth/gbufAlbedo`；À-Trous 迭代 `iterations` 次（步長 `1<<k`）。
+- `HybridPass`：陰影貼圖（`depth32float`，獨立 shadow bind group 避免同一 pass 讀寫）+ 主 pass（`rgba16float`，可選 MSAA resolve；天空全螢幕背景 → 不透明 → 透明依距離由遠到近）。
+- `BlitPass`：共用 `blit.wgsl`（AgX / Khronos Neutral、曝光、手動 sRGB 編碼、手動雙線性縮放）；PT 來源 `rgba32float`（unfilterable 佈局）、Hybrid 來源 `rgba16float`（float 佈局）。
+
+---
+
+## 13. Shader 組裝與自訂程序化契約
+
+- 拼接順序：`common.wgsl → procedural.wgsl（注入自訂片段）→ bsdf.wgsl →（PT 才加）bvh.wgsl → pathtrace.wgsl / hybrid.wgsl`；`denoise_atrous.wgsl`、`blit.wgsl` 僅拼接 `common.wgsl + entry`。
+- 自訂程序化片段（`registerProceduralTexture`）可引用：`noiseTex`、`noiseSampler`、`params`、`common.wgsl` 與 `procedural.wgsl` 內既有函式／型別；可定義輔助函式，但必須包含 `fn prismProc_<name>(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample`。
+- 座標：`p` 為世界空間位置、`n` 為世界空間著色法線、`curv` 為曲率、`seed` 為實例 seed（`instMeta.w`）。回傳 `ProcSample(albedoMul, height, roughnessAdd, ao)`；`height` 會用於微凹凸法線差分。
+- 打包版：`dist/prismrt.js` 以 `JSON.stringify()` 逐項跳脫內聯全部 `.wgsl` 成 `INLINED_SHADERS` 對照表，並注入 `globalThis.__PRISM_INLINE_SHADERS__`；`shader_loader.js` 優先讀取內聯字串，僅在開發模式（未打包、無內聯表；`// <prism-dev-fetch>` 標記區塊）才以 `fetch(new URL('../shaders/<name>', import.meta.url))` 讀取。
+
+---
+
+## 14. 單一 HTML 獨立模式（Standalone）
+
+將 PrismRT 與全部 WGSL、場景程式壓成**零外部請求**的單一 HTML（可雙擊 `file://` 開啟或單檔分享）：
+
+```powershell
+# 一次產生 dist/prismrt.js、空白範本與全部 examples 單檔 HTML
+node scripts/bundle.mjs
+
+# 僅產生 dist/prismrt.js（單檔 ESM；node scripts/build.mjs 為相容委派入口）
+node scripts/bundle.mjs --lib-only
+
+# 將任一引入 src/index.js 或 dist/prismrt.js 的頁面壓成單檔 HTML
+node scripts/bundle.mjs --html examples/minimal.html --out dist/minimal.standalone.html
+```
+
+- 產物：`dist/prismrt-standalone-template.html`（空白範本，複製後只改 `// === 在這裡撰寫你的 3D 場景 ===` 區塊）、`dist/minimal.standalone.html`、`dist/showcase_macro.standalone.html`、`dist/interior_skylight.standalone.html`。
+- 打包器（`scripts/bundle.mjs`，純 Node 內建模組）：自 `src/index.js` 追蹤靜態 `import`／re-export，以拓撲排序（循環匯入 throw）配置模組；factory 註冊表隔離作用域；`INLINED_SHADERS` 以 `JSON.stringify()` 內聯 WGSL（不使用範本字串硬塞）。
+- 單檔 HTML 結構：引擎 IIFE 掛 `globalThis.__PrismRT_Bundle`（全部公開匯出）→ classic `<script>` 的 async IIFE 執行場景（`const { ... } = globalThis.__PrismRT_Bundle;`），避開 `import.meta.url`、頂層 `await`、模組 CORS 在 `file://` 的限制。
+- 安全與防錯：內聯前把 `</script`（不分大小寫）跳脫為 `<\/script`；生成物不含外部 `<script src>`、`<link href>`、`fetch(`、ES `import`／`export`、`import.meta`、`type="module"`；`loadOBJ`／`loadGLB` 在單檔模式只允許 `data:` URI（外部 URL 大聲拒絕）；WebGPU 不可用或初始化失敗時，外殼以繁體中文提示改用支援 WebGPU 的最新版 Chrome / Edge / Firefox / Safari，或改以 `http://localhost` 開啟（`src/` 本身維持零 UI）。輸出會自我掃描並以 `vm.Script` 檢查每段 `<script>` 語法，違規即 throw。
+- 通用打包限制：module script 僅支援從 `src/index.js` 或 `dist/prismrt.js` 具名匯入（含 `as` 別名）；本地 `<link rel="stylesheet">` 自動內聯為 `<style>`；外部 URL 樣式表、外部 `<script src>`、`fetch(`、非 PrismRT 匯入、不存在的匯出、`import.meta` 皆大聲 throw。
+
+---
+
+## 15. 建置與測試
+
+- `node tests/verify_core.mjs`：CPU 契約測試（含 `src/` 零 UI 掃描、單檔 HTML 掃描與 `vm.Script` 語法驗證、`--html` 通用打包與大聲失敗）。
+- `node scripts/bundle.mjs`：產出 `dist/prismrt.js`、`dist/prismrt-standalone-template.html` 與 `dist/*.standalone.html`（見 §14）。
+- `node scripts/build.mjs`：相容入口（委派 `scripts/bundle.mjs --lib-only`），輸出 `dist/prismrt.js`（單檔 ESM；factory 註冊表隔離模組作用域，入口具名匯出攤平為 `export const`），並自動 `import` 驗證。
+- `node tests/verify_gpu.html`（瀏覽器）：GPU 數值回讀測試。
+- `scripts/serve.mjs`：127.0.0.1:8765 靜態伺服器（`.js/.mjs/.wgsl/.glb/.obj/.mtl/.html/.css/.json/.png/.jpg/.webp`）。

@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>PrismRT GPU 契約測試</title>
+<style>
+  body { font-family: ui-monospace, Consolas, monospace; background: #111; color: #ddd; margin: 16px; }
+  h1 { font-size: 16px; }
+  #log { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
+  .pass { color: #6f6; } .fail { color: #f66; } .info { color: #9cf; }
+  #canvases { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #canvases canvas { border: 1px solid #333; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<h1>PrismRT GPU 契約測試（verify_gpu）</h1>
+<div id="log"></div>
+<div id="canvases"></div>
+<script type="module">
+import {
+  PrismRT, Scene, Camera, Light, Mesh, Material,
+  createPlane, createBeveledBox, createSphere,
+} from '../src/index.js';
+import { loadShader } from '../src/renderer/shader_loader.js';
+
+const W = 64, H = 48;
+const logEl = document.getElementById('log');
+const canvasHost = document.getElementById('canvases');
+const results = [];
+window.__gpuTestResult = { done: false, passed: 0, failed: 0, tests: results };
+
+function log(html) { logEl.innerHTML += html + '\n'; }
+function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
+function assertClose(a, b, eps, msg = '') { if (!(Math.abs(a - b) <= eps)) throw new Error(`${msg} expected ${b} ± ${eps}, got ${a}`); }
+function fmt(x) { return Number.isFinite(x) ? x.toFixed(4) : String(x); }
+
+async function runTest(name, fn) {
+  const t0 = performance.now();
+  try {
+    await fn();
+    const ms = (performance.now() - t0).toFixed(0);
+    results.push({ name, ok: true, ms: Number(ms) });
+    log(`<span class="pass">PASS</span>  ${name} (${ms} ms)`);
+  } catch (err) {
+    const ms = (performance.now() - t0).toFixed(0);
+    results.push({ name, ok: false, ms: Number(ms), error: err.message });
+    log(`<span class="fail">FAIL</span>  ${name} (${ms} ms)\n      ${err.message}`);
+    console.error(err);
+  }
+}
+
+function makeCanvas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  canvasHost.appendChild(canvas);
+  return canvas;
+}
+
+function makeCamera(pos, target, fov = 40) {
+  const cam = new Camera({ fov, near: 0.01, far: 500 });
+  cam.position.set(pos[0], pos[1], pos[2]);
+  cam.lookAt(target);
+  return cam;
+}
+
+function makeMesh(geometry, material, position, rotation) {
+  const m = new Mesh(geometry, material);
+  if (position) m.position.set(position[0], position[1], position[2]);
+  if (rotation) m.quaternion.setFromEuler(rotation[0], rotation[1], rotation[2], 'XYZ');
+  return m;
+}
+
+function readPixel(data, x, y, channels = 4) {
+  const i = (y * W + x) * channels;
+  return channels === 4 ? [data[i], data[i + 1], data[i + 2], data[i + 3]] : [data[i], data[i + 1], data[i + 2]];
+}
+
+function regionMean(data, x0, y0, x1, y1, channels = 4) {
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = (y * W + x) * channels;
+    r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
+  }
+  return [r / n, g / n, b / n];
+}
+
+function lum(c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+
+async function readBack(device, texture, format) {
+  const bytesPerTexel = format === 'rgba32float' ? 16 : 8;
+  const bpr = W * bytesPerTexel; // 64*8=512, 64*16=1024 → 皆為 256 倍數
+  const buffer = device.createBuffer({ label: 'PrismRT:readback', size: bpr * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: bpr, rowsPerImage: H }, [W, H, 1]);
+  device.queue.submit([enc.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const range = buffer.getMappedRange();
+  let out;
+  if (format === 'rgba32float') {
+    out = new Float32Array(range.slice(0));
+  } else {
+    const u16 = new Uint16Array(range.slice(0));
+    out = new Float32Array(u16.length);
+    for (let i = 0; i < u16.length; i++) out[i] = halfToFloat(u16[i]);
+  }
+  buffer.unmap();
+  buffer.destroy();
+  return out;
+}
+
+function halfToFloat(h) {
+  const s = (h & 0x8000) >> 15, e = (h & 0x7c00) >> 10, f = h & 0x03ff;
+  if (e === 0) return (s ? -1 : 1) * Math.pow(2, -14) * (f / 1024);
+  if (e === 31) return f ? NaN : (s ? -Infinity : Infinity);
+  return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + f / 1024);
+}
+
+function checkFinite(data, label) {
+  for (let i = 0; i < data.length; i++) {
+    if (!Number.isFinite(data[i])) throw new Error(`${label}: non-finite value at index ${i} (${data[i]})`);
+  }
+}
+
+async function settle(device) {
+  await device.queue.onSubmittedWorkDone();
+  await new Promise((r) => setTimeout(r, 0));
+}
+
+function assertNoValidation(renderer, label) {
+  if (renderer.lastValidationError) throw new Error(`${label}: WebGPU validation error: ${renderer.lastValidationError.slice(0, 400)}`);
+  if (renderer.lastError) throw new Error(`${label}: renderer error: ${String(renderer.lastError).slice(0, 400)}`);
+}
+
+// ============ T1：WGSL 編譯 ============
+
+await runTest('WGSL：pathtrace / hybrid / denoise / blit 全數編譯無錯誤', async () => {
+  const adapter = await navigator.gpu.requestAdapter();
+  assert(adapter, 'no WebGPU adapter');
+  const device = await adapter.requestDevice();
+  try {
+    for (const entry of ['pathtrace', 'hybrid', 'denoise', 'blit']) {
+      const code = await loadShader(entry);
+      device.pushErrorScope('validation');
+      const module = device.createShaderModule({ code, label: entry });
+      const info = await module.getCompilationInfo();
+      const err = await device.popErrorScope();
+      const errors = info.messages.filter((m) => m.type === 'error');
+      assert(errors.length === 0, `${entry}: ${errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ').slice(0, 400)}`);
+      assert(!err, `${entry}: validation: ${err && err.message}`);
+    }
+  } finally {
+    device.destroy();
+  }
+});
+
+// ============ T2：PT 漫反射解析亮度（NEE 絕對量 + G-Buffer + 天空關閉） ============
+
+await runTest('PT：Lambert 平面解析亮度、G-Buffer、無天空時背景為黑', async () => {
+  const scene = new Scene();
+  const plane = makeMesh(createPlane({ width: 2, depth: 2 }),
+    new Material({ baseColor: [0.5, 0.5, 0.5], roughness: 1.0, metallic: 0.0 }), [0, 0, 0]);
+  scene.add(plane);
+  const light = new Light('directional', { color: 0xffffff, intensity: Math.PI });
+  light.position.set(0, 5, 0);
+  light.lookAt([0, 0, 0]);
+  scene.add(light);
+  const cam = makeCamera([0, 1.3, 0.9], [0, 0, 0], 55);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({ canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 4, emissiveSampling: false });
+  await r.init();
+  // 第二材質（albedo 0.25）作為比例對照
+  for (let i = 0; i < 40; i++) r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T2');
+  const N = r._sampleIndex;
+  assert(N === 40, `expected 40 samples, got ${N}`);
+  const last = (N - 1) % 2 === 0 ? 'accumA' : 'accumB';
+  const accum = await readBack(r.device, r.pathTracer.textures[last].texture, 'rgba32float');
+  const gbuf = await readBack(r.device, r.pathTracer.textures.gbufNormalDepth.texture, 'rgba32float');
+  const galb = await readBack(r.device, r.pathTracer.textures.gbufAlbedo.texture, 'rgba32float');
+  checkFinite(accum, 'accum'); checkFinite(gbuf, 'gbuf'); checkFinite(galb, 'gbufAlbedo');
+
+  let hitN = 0, skyN = 0, sumL = 0, sumAlb = 0, skyLit = 0, ups = 0;
+  for (let i = 0; i < W * H; i++) {
+    const depth = gbuf[i * 4 + 3];
+    if (depth < 1e5) {
+      hitN++;
+      sumL += lum([accum[i * 4], accum[i * 4 + 1], accum[i * 4 + 2]]);
+      sumAlb += galb[i * 4];
+      if (gbuf[i * 4 + 1] > 0.9) ups++;
+    } else {
+      skyN++;
+      // 亞像素抖動下，平面輪廓邊緣像素可能部分樣本命中平面，屬正常抗鋸齒行為
+      if (lum([accum[i * 4], accum[i * 4 + 1], accum[i * 4 + 2]]) > 1e-4) skyLit++;
+    }
+  }
+  assert(hitN > W * H * 0.5, `plane should cover >50% of view (hit ${hitN}/${W * H})`);
+  assert(ups === hitN, `gbuf normal should be +Y on plane (ups ${ups}/${hitN})`);
+  assertClose(sumAlb / hitN, 0.5, 1e-3, 'gbufAlbedo R');
+  assert(skyN > 0, 'some background pixels expected');
+  assert(skyLit < skyN * 0.1, `sky-off background interior must be black (${skyLit}/${skyN} sky pixels lit; edge AA only)`);
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) {
+    const i = (y * W + x) * 4;
+    assert(galb[i] === 0 || lum([accum[i], accum[i + 1], accum[i + 2]]) < 1e-5, 'top-left background corner should be black');
+  }
+  const meanL = sumL / hitN;
+  // 解析值 albedo/π × E = 0.5；加上少量鏡面 NEE 與多次漫反射，容差 ±12%
+  assert(meanL > 0.5 * 0.88 && meanL < 0.5 * 1.16, `Lambert plane radiance expected ≈0.5, got ${fmt(meanL)}`);
+
+  // 累積收斂：樣本間差異隨 N 下降
+  const prevTexture = r.pathTracer.textures[last === 'accumA' ? 'accumB' : 'accumA'].texture;
+  const prev = await readBack(r.device, prevTexture, 'rgba32float');
+  let diff = 0;
+  for (let i = 0; i < W * H; i++) diff += Math.abs(accum[i * 4] - prev[i * 4]);
+  diff /= W * H;
+  assert(diff < 0.08, `converged frame delta too large: ${fmt(diff)}`);
+  assert(meanL > 1e-3, 'non-black');
+
+  r.dispose();
+  canvas.remove();
+});
+
+await runTest('PT：albedo 比例（0.5 → 0.25 亮度減半）與收斂變異數下降', async () => {
+  const scene = new Scene();
+  const plane = makeMesh(createPlane({ width: 2, depth: 2 }),
+    new Material({ baseColor: [0.25, 0.25, 0.25], roughness: 1.0, metallic: 0.0 }), [0, 0, 0]);
+  scene.add(plane);
+  const light = new Light('directional', { color: 0xffffff, intensity: Math.PI });
+  light.position.set(0, 5, 0); light.lookAt([0, 0, 0]);
+  scene.add(light);
+  const cam = makeCamera([0, 1.3, 0.9], [0, 0, 0], 55);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({ canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 3, emissiveSampling: false });
+  await r.init();
+  const frames = {};
+  const meanAbsDiff = (a, b) => {
+    let d = 0;
+    for (let i = 0; i < W * H; i++) d += Math.abs(a[i * 4] - b[i * 4]);
+    return d / (W * H);
+  };
+  for (let i = 0; i < 40; i++) {
+    r.renderFrame(1 / 60);
+    if (i >= 3 && i <= 6 || i >= 37) {
+      await settle(r.device);
+      const key = i % 2 === 0 ? 'accumA' : 'accumB'; // sampleIdx i 寫入的目標
+      const a = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+      checkFinite(a, `accum@${i}`);
+      frames[i] = a;
+    }
+  }
+  await settle(r.device);
+  assertNoValidation(r, 'T2b');
+  const dEarly = (meanAbsDiff(frames[3], frames[4]) + meanAbsDiff(frames[4], frames[5]) + meanAbsDiff(frames[5], frames[6])) / 3;
+  const dLate = (meanAbsDiff(frames[37], frames[38]) + meanAbsDiff(frames[38], frames[39])) / 2;
+  const finalAccum = frames[39];
+  const gbuf = await readBack(r.device, r.pathTracer.textures.gbufNormalDepth.texture, 'rgba32float');
+  let m = 0, n = 0;
+  for (let p = 0; p < W * H; p++) if (gbuf[p * 4 + 3] < 1e5) { m += finalAccum[p * 4]; n++; }
+  m /= n;
+  assert(m > 0.25 * 0.85 && m < 0.25 * 1.22, `albedo 0.25 plane radiance expected ≈0.25, got ${fmt(m)}`);
+  assert(dEarly > 1e-5, `expected some Monte Carlo noise early (dEarly=${dEarly})`);
+  assert(dLate < dEarly * 0.6, `frame-to-frame delta should shrink: early ${fmt(dEarly)} → late ${fmt(dLate)}`);
+  r.dispose();
+  canvas.remove();
+});
+
+// ============ T3：玻璃吸收（Beer-Lambert）與薄片透射 ============
+
+await runTest('PT：吸收玻璃薄片（Beer-Lambert 通道染色）與背景自發光', async () => {
+  const scene = new Scene();
+  const backdrop = makeMesh(createPlane({ width: 6, depth: 6 }),
+    new Material({ baseColor: [0, 0, 0], emissiveColor: 0xffffff, emissiveStrength: 1.0, roughness: 1.0, metallic: 0, castShadow: false }),
+    [0, 0, -1], [Math.PI / 2, 0, 0]);
+  scene.add(backdrop);
+  const slab = makeMesh(createBeveledBox({ width: 1.6, height: 1.6, depth: 0.12, radius: 0.01, bevelSegments: 2 }),
+    new Material({
+      baseColor: [1, 1, 1], transmission: 1.0, roughness: 0.0, ior: 1.5, thickness: 0.12,
+      attenuationColor: [0.1, 0.5, 0.9], attenuationDistance: 0.12, metallic: 0, doubleSided: true, castShadow: false,
+    }), [0, 0, 0]);
+  scene.add(slab);
+  const cam = makeCamera([0, 0, 2.5], [0, 0, 0], 40);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({ canvas, scene, camera: cam, sky: false, denoise: false, maxBounces: 5, emissiveSampling: false });
+  await r.init();
+  for (let i = 0; i < 24; i++) r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T3');
+  const key = (r._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+  const a = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+  checkFinite(a, 'glass accum');
+  const refC = regionMean(a, 0, 0, 4, 4); // 玻璃外（直接看自發光背景）
+  const refC2 = regionMean(a, W - 4, H - 4, W, H);
+  const ctr = regionMean(a, W / 2 - 6, H / 2 - 6, W / 2 + 6, H / 2 + 6);
+  assertClose(refC[0], 1.0, 0.03, '背景（左上）');
+  assertClose(refC2[0], 1.0, 0.03, '背景（右下）');
+  // 相機中心射線近乎垂直入射（θi≈2°，cosθt≈1）：T = (1−F)² × c^(thickness/attenuationDistance)
+  const cosT = 1.0;
+  const fresnel = 0.92;
+  const expR = fresnel * Math.pow(0.1, 1 / cosT);
+  const expG = fresnel * Math.pow(0.5, 1 / cosT);
+  const expB = fresnel * Math.pow(0.9, 1 / cosT);
+  assert(ctr[0] < 0.2 && ctr[0] > 0.03, `玻璃後 R 應強烈吸收：got ${fmt(ctr[0])} (exp≈${fmt(expR)})`);
+  assert(ctr[0] < ctr[1] && ctr[1] < ctr[2], `通道順序應 R<G<B：${ctr.map(fmt).join(',')}`);
+  assertClose(ctr[0], expR, 0.035, 'R 透射率');
+  assertClose(ctr[1], expG, 0.06, 'G 透射率');
+  assertClose(ctr[2], expB, 0.06, 'B 透射率');
+  r.dispose();
+  canvas.remove();
+});
+
+// ============ T4：À-Trous 降噪（保邊 + 降噪） ============
+
+await runTest('PT + À-Trous：降噪降低雜訊且不抹除紅藍材質邊界', async () => {
+  const scene = new Scene();
+  const matRed = new Material({ baseColor: [0.6, 0.04, 0.04], roughness: 0.6, metallic: 0 });
+  const matBlue = new Material({ baseColor: [0.04, 0.04, 0.6], roughness: 0.6, metallic: 0 });
+  const boxL = makeMesh(createBeveledBox({ width: 1.0, height: 2.0, depth: 0.2, radius: 0.002, bevelSegments: 1 }), matRed, [-0.5, 0, 0]);
+  const boxR = makeMesh(createBeveledBox({ width: 1.0, height: 2.0, depth: 0.2, radius: 0.002, bevelSegments: 1 }), matBlue, [0.5, 0, 0]);
+  scene.add(boxL); scene.add(boxR);
+  const light = new Light('point', { color: 0xffffff, intensity: 8.0, position: [0.4, 0.5, 1.6] });
+  scene.add(light);
+  const cam = makeCamera([0, 0, 2.0], [0, 0, 0], 45);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({
+    canvas, scene, camera: cam, sky: { intensity: 1.0 }, maxBounces: 4, emissiveSampling: false,
+    denoise: { enabled: true, iterations: 3, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 100000 },
+  });
+  await r.init();
+  r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T4');
+  assert(r._sampleIndex === 1, 'one sample rendered');
+  const raw = await readBack(r.device, r.pathTracer.textures.accumA.texture, 'rgba32float');
+  const dn = await readBack(r.device, r.pathTracer.textures.denoiseA.texture, 'rgba32float');
+  checkFinite(raw, 'raw'); checkFinite(dn, 'denoised');
+
+  const row = H >> 1;
+  // 邊界兩側像素
+  const rawL = readPixel(raw, 31, row), rawR = readPixel(raw, 32, row);
+  const dnL = readPixel(dn, 31, row), dnR = readPixel(dn, 32, row);
+  assert(rawL[0] > rawL[2] * 1.5, `raw 左側應偏紅 (${rawL.slice(0, 3).map(fmt)})`);
+  assert(rawR[2] > rawR[0] * 1.5, `raw 右側應偏藍 (${rawR.slice(0, 3).map(fmt)})`);
+  assert(dnL[0] > dnL[2] * 1.6, `降噪後左側邊界應保持紅 (${dnL.slice(0, 3).map(fmt)})`);
+  assert(dnR[2] > dnR[0] * 1.6, `降噪後右側邊界應保持藍 (${dnR.slice(0, 3).map(fmt)})`);
+  // 邊界對比：降噪後鄰近邊界像素的色調比例與 raw 接近（不因跨邊界平均而變紫）
+  const rawRatioL = rawL[0] / Math.max(rawL[2], 1e-6), dnRatioL = dnL[0] / Math.max(dnL[2], 1e-6);
+  assert(dnRatioL > rawRatioL * 0.6, `左側紅藍比被抹平：raw ${fmt(rawRatioL)} → dn ${fmt(dnRatioL)}`);
+  const rawRatioR = rawR[2] / Math.max(rawR[0], 1e-6), dnRatioR = dnR[2] / Math.max(dnR[0], 1e-6);
+  assert(dnRatioR > rawRatioR * 0.6, `右側藍紅比被抹平：raw ${fmt(rawRatioR)} → dn ${fmt(dnRatioR)}`);
+
+  // 高頻變異（左半內部區域相鄰像素差）應下降
+  const hf = (img) => {
+    let s = 0, n = 0;
+    for (let y = 8; y < H - 8; y++) for (let x = 6; x < 26; x++) {
+      const a = readPixel(img, x, y), b = readPixel(img, x + 1, y);
+      s += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]); n++;
+    }
+    return s / n;
+  };
+  const hfRaw = hf(raw), hfDn = hf(dn);
+  assert(hfRaw > 1e-4, `raw 應含雜訊，HF=${hfRaw}`);
+  assert(hfDn < hfRaw, `降噪應降低高頻變異：raw ${fmt(hfRaw)} → dn ${fmt(hfDn)}`);
+
+  // 亮度守恆（左右內部平均）
+  const rMean = regionMean(raw, 8, 12, 26, 36), dMean = regionMean(dn, 8, 12, 26, 36);
+  assertClose(lum(dMean), lum(rMean), Math.max(0.25 * lum(rMean), 0.02), '降噪保持平均亮度');
+  r.dispose();
+  canvas.remove();
+});
+
+// ============ T5：Hybrid 光柵（陰影 + MSAA resolve + HDR 回讀） ============
+
+await runTest('Hybrid：HDR 回讀、方向光陰影、MSAA resolve、模式切換', async () => {
+  const scene = new Scene();
+  const floor = makeMesh(createPlane({ width: 10, depth: 10 }),
+    new Material({ baseColor: [0.55, 0.55, 0.55], roughness: 0.9, metallic: 0 }), [0, 0, 0]);
+  scene.add(floor);
+  const cube = makeMesh(createBeveledBox({ width: 0.8, height: 0.8, depth: 0.8, radius: 0.04, bevelSegments: 2, pivot: 'bottom' }),
+    new Material({ baseColor: [0.7, 0.2, 0.1], roughness: 0.6, metallic: 0 }), [0, 0, 0]);
+  scene.add(cube);
+  const sun = new Light('directional', { color: 0xffffff, intensity: 3.0 });
+  sun.position.set(-2.5, 5, -2.0); sun.lookAt([0, 0, 0]);
+  scene.add(sun);
+  const cam = makeCamera([0.6, 2.4, 3.0], [0, 0.25, 0], 42);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({ canvas, scene, camera: cam, mode: 'hybrid', sky: false, msaa: 4, shadowMapSize: 512, onLost: () => {} });
+  await r.init();
+  let hookCount = 0;
+  const hook = () => { hookCount++; };
+  r.addPassHook('beforeBlit', hook);
+  try { r.addPassHook('notAStage', hook); throw new Error('invalid stage should throw'); } catch (e) { assert(/PrismRT/.test(e.message), 'hook stage error'); }
+  r.renderFrame(1 / 60);
+  r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T5');
+  assert(hookCount === 2, `beforeBlit hook calls ${hookCount}`);
+  r.removePassHook('beforeBlit', hook);
+  r.renderFrame(1 / 60);
+  assert(hookCount === 2, 'hook removed');
+  assert(r.stats.mode === 'hybrid' && r.stats.drawCalls >= 2, 'hybrid stats');
+
+  const hdr = await readBack(r.device, r.hybrid.hdrTexture, 'rgba16float');
+  checkFinite(hdr, 'hybrid hdr');
+  let lit = 0, dark = 0, maxL = 0;
+  const lums = [];
+  for (let i = 0; i < W * H; i++) {
+    const l = lum([hdr[i * 4], hdr[i * 4 + 1], hdr[i * 4 + 2]]);
+    lums.push(l);
+    if (l > 0.05) lit++;
+    if (l < 0.01) dark++;
+    if (l > maxL) maxL = l;
+  }
+  lums.sort((a, b) => a - b);
+  assert(lit > W * H * 0.1, `lit pixels ${lit}/${W * H}`);
+  assert(dark > W * H * 0.02, `shadow/background dark pixels ${dark}/${W * H} (shadow expected since sky off)`);
+  assert(maxL > 0.15, `max luminance too low ${fmt(maxL)}`);
+  // 陰影像素亮度遠低於受光像素
+  assert(lums[Math.floor(W * H * 0.05)] < lums[Math.floor(W * H * 0.9)] * 0.1, `shadow contrast p5=${fmt(lums[Math.floor(W * H * 0.05)])} p90=${fmt(lums[Math.floor(W * H * 0.9)])}`);
+
+  // 清除 hook / 切回 PT
+  r.setMode('pathtrace');
+  r.renderFrame(1 / 60);
+  r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T5 after setMode');
+  assert(r.stats.mode === 'pathtrace' && r.stats.samples === 2, `PT after switch: ${r.stats.mode} samples=${r.stats.samples}`);
+  r.dispose();
+  canvas.remove();
+});
+
+await runTest('Hybrid：透明玻璃薄片色調（attenuationColor）與 alpha 混合', async () => {
+  const scene = new Scene();
+  const backdrop = makeMesh(createPlane({ width: 6, depth: 6 }),
+    new Material({ baseColor: [0, 0, 0], emissiveColor: 0xffffff, emissiveStrength: 1.0, roughness: 1.0, metallic: 0, castShadow: false }),
+    [0, 0, -1], [Math.PI / 2, 0, 0]);
+  scene.add(backdrop);
+  const slab = makeMesh(createBeveledBox({ width: 1.6, height: 1.6, depth: 0.12, radius: 0.01, bevelSegments: 2 }),
+    new Material({
+      baseColor: [1, 1, 1], transmission: 1.0, roughness: 0.0, ior: 1.5, thickness: 0.12,
+      attenuationColor: [0.1, 0.5, 0.9], attenuationDistance: 0.12, metallic: 0, doubleSided: true, castShadow: false,
+    }), [0, 0, 0]);
+  scene.add(slab);
+  const cam = makeCamera([0, 0, 2.5], [0, 0, 0], 40);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({ canvas, scene, camera: cam, mode: 'hybrid', sky: false, msaa: 1 });
+  await r.init();
+  r.renderFrame(1 / 60);
+  await settle(r.device);
+  assertNoValidation(r, 'T5b');
+  const hdr = await readBack(r.device, r.hybrid.hdrTexture, 'rgba16float');
+  checkFinite(hdr, 'glass hdr');
+  const corner = regionMean(hdr, 0, 0, 4, 4);
+  const ctr = regionMean(hdr, W / 2 - 6, H / 2 - 6, W / 2 + 6, H / 2 + 6);
+  assertClose(corner[0], 1.0, 0.05, '自發光背景');
+  assert(ctr[2] > ctr[0] + 0.01, `玻璃應染向衰減色（B>R）：${ctr.map(fmt).join(',')}`);
+  assert(lum(ctr) < lum(corner) - 0.08, `alpha 混合應使背景變暗：center ${fmt(lum(ctr))} corner ${fmt(lum(corner))}`);
+  r.dispose();
+  canvas.remove();
+});
+
+// ============ T6：物理天空（Rayleigh 藍天） ============
+
+await runTest('PT：物理天空啟用時天頂偏藍、關閉時為黑', async () => {
+  for (const skyOn of [true, false]) {
+    const scene = new Scene();
+    const tiny = makeMesh(createPlane({ width: 0.01, depth: 0.01 }), new Material({ baseColor: [1, 1, 1] }), [0, -200, 0]);
+    scene.add(tiny);
+    const sun = new Light('directional', { color: 0xfff4e0, intensity: 3.0 });
+    sun.position.set(4, 5, 1.5); sun.lookAt([0, 0, 0]); // 太陽偏高、偏離視線方向（避免 Mie 正向散射洗白）
+    scene.add(sun);
+    const cam = makeCamera([0, 0, 0], [0.08, 1, 0], 55); // 仰視天頂（避開與 up 平行）
+    scene.add(cam);
+    const canvas = makeCanvas();
+    const r = new PrismRT({ canvas, scene, camera: cam, sky: skyOn ? {} : false, denoise: false, maxBounces: 1, emissiveSampling: false });
+    await r.init();
+    for (let i = 0; i < 6; i++) r.renderFrame(1 / 60);
+    await settle(r.device);
+    assertNoValidation(r, `T6 sky=${skyOn}`);
+    const key = (r._sampleIndex - 1) % 2 === 0 ? 'accumA' : 'accumB';
+    const a = await readBack(r.device, r.pathTracer.textures[key].texture, 'rgba32float');
+    checkFinite(a, 'sky accum');
+    const top = regionMean(a, 8, 2, W - 8, 12);
+    if (skyOn) {
+      assert(top[2] > top[0] * 1.15 && top[2] > top[1], `天頂應偏藍：rgb=${top.map(fmt).join(',')}`);
+      assert(lum(top) > 0.02 && lum(top) < 50, `天空亮度合理範圍：${fmt(lum(top))}`);
+    } else {
+      assert(lum(top) < 1e-6, `天空關閉應為黑：${fmt(lum(top))}`);
+    }
+    r.dispose();
+    canvas.remove();
+  }
+});
+
+// ============ T7：Lifecycle（device lost / dispose 後 throw） ============
+
+await runTest('生命週期：dispose 後 renderFrame throw、destroy() 正常', async () => {
+  const scene = new Scene();
+  scene.add(makeMesh(createPlane({ width: 1, depth: 1 }), new Material({}), [0, 0, 0]));
+  const cam = makeCamera([0, 1, 1], [0, 0, 0], 45);
+  scene.add(cam);
+  const canvas = makeCanvas();
+  const r = new PrismRT({ canvas, scene, camera: cam, sky: false });
+  await r.init();
+  r.renderFrame(1 / 60);
+  await settle(r.device);
+  r.dispose();
+  let threw = false;
+  try { r.renderFrame(1 / 60); } catch (e) { threw = /PrismRT/.test(e.message); }
+  assert(threw, 'renderFrame after dispose should throw PrismRT error');
+  // 未 init 的 renderer 也要 throw
+  const canvas2 = makeCanvas();
+  const r2 = new PrismRT({ canvas: canvas2, scene, camera: cam, sky: false });
+  let threw2 = false;
+  try { r2.renderFrame(1 / 60); } catch (e) { threw2 = /PrismRT/.test(e.message); }
+  assert(threw2, 'renderFrame before init should throw');
+  canvas.remove(); canvas2.remove();
+});
+
+const passed = results.filter((t) => t.ok).length;
+const failed = results.filter((t) => !t.ok).length;
+log(`\n<span class="info">PrismRT verify_gpu: ${passed}/${results.length} passed, ${failed} failed</span>`);
+window.__gpuTestResult = { done: true, passed, failed, tests: results };
+</script>
+</body>
+</html>

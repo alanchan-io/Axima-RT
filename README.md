@@ -1,0 +1,207 @@
+# PrismRT
+
+零依賴、零 UI 的純 ES Modules WebGPU 3D 渲染函式庫。內建漸進累積 Compute Shader 路徑追蹤（PBR + NEE/MIS + G-Buffer À-Trous 降噪 + 物理天空 + 薄透鏡景深）與即時混合光柵模式（GPU Instancing + 陰影貼圖 + 共用 Uber BSDF）。
+
+- 不依賴 Three.js / Babylon.js / gl-matrix / CDN / 任何 runtime npm 套件（`package.json` dependencies 為空）
+- `src/` 內不建立任何 DOM、控制面板或按鈕；範例頁面自行處理鍵盤快捷鍵與提示文字
+- 所有幾何、材質、微表面紋理、舊化、植被與環境皆可程式化生成，無需外部資產
+- 所有 GPU struct byte layout、binding、材質語意以 [AGENTS.md](AGENTS.md) 為唯一事實來源；完整 API 見 [API.md](API.md)
+
+## 快速開始
+
+```powershell
+# 啟動零依賴靜態伺服器（http://127.0.0.1:8765/）
+node scripts/serve.mjs
+
+# CPU 契約測試（layout、math、geometry、BVH、Atlas、noise、material、scene、controls、shaders）
+node tests/verify_core.mjs
+
+# 單檔打包：dist/prismrt.js（ESM）+ 空白範本 + examples 全部單檔 HTML
+node scripts/bundle.mjs
+```
+
+瀏覽器開啟（需支援 WebGPU 的 Chrome / Edge）：
+
+- http://127.0.0.1:8765/examples/minimal.html — 約 40 行的最小路徑追蹤場景
+- http://127.0.0.1:8765/examples/showcase_macro.html — 綜合微距驗收場景（建築、金屬、玻璃、水景、5000 葉樹木）
+- http://127.0.0.1:8765/examples/interior_skylight.html — 室內天窗美術館（木地板、灰泥牆、色溢、吊燈、翡翠 SSS、吸收玻璃器皿）
+- http://127.0.0.1:8765/tests/verify_gpu.html — 瀏覽器內 GPU 契約測試（WGSL 編譯 + 數值回讀斷言）
+
+或直接雙擊 `dist/*.standalone.html`（單一 HTML 獨立模式，無需伺服器）。
+
+最小用法：
+
+```html
+<script type="module">
+  import { PrismRT, Scene, Camera, Light, Mesh, Material, OrbitControls, createPlane, createBeveledBox } from '../src/index.js';
+  // 打包後可改為：import { ... } from '../dist/prismrt.js';
+
+  const canvas = document.querySelector('canvas');
+  const scene = new Scene();
+  const camera = new Camera({ fov: 38, position: [1.8, 1.25, 2.6], target: [0, 0.55, 0] });
+  scene.add(camera);
+  scene.add(new Mesh(createPlane({ width: 12, depth: 12 }), Material.fromPreset('concrete')));
+  const light = new Light('directional', { color: 0xfff1dc, intensity: 4.2, position: [4, 6, 3], target: [0, 0, 0] });
+  scene.add(light);
+
+  const renderer = new PrismRT({ canvas, scene, camera, exposure: 1.0, maxBounces: 5 });
+  await renderer.init();
+  const controls = new OrbitControls(camera, canvas, { target: camera.position.clone().set(0, 0.5, 0) });
+  renderer.onUpdate = (dt) => controls.update(dt);
+  renderer.start();
+</script>
+```
+
+## 單一 HTML 獨立模式（Standalone）
+
+不需伺服器、不需外部 JS / CSS / WGSL 請求：整個 PrismRT 引擎（全部模組 + 8 份 WGSL）與場景程式內聯成**一個 HTML 檔**，可雙擊以 `file://` 開啟或單檔分享。`src/` 本身仍維持零 UI；WebGPU 不可用或初始化失敗時的繁體中文提示只存在於產生的 HTML 外殼。
+
+```powershell
+# 一次產生 dist/prismrt.js、空白範本與 examples 全部單檔 HTML
+node scripts/bundle.mjs
+
+# 僅產生單檔 ESM 函式庫 dist/prismrt.js（node scripts/build.mjs 為相容入口）
+node scripts/bundle.mjs --lib-only
+
+# 把自己寫的頁面（引入 src/index.js 或 dist/prismrt.js）壓成單一 HTML
+node scripts/bundle.mjs --html examples/showcase_macro.html --out dist/showcase_macro.standalone.html
+```
+
+產物（`dist/`）：
+
+| 檔案 | 說明 |
+|---|---|
+| `dist/prismrt.js` | 單檔 ESM 函式庫（多頁專案 `import` 用；130 個具名匯出；約 530 KB） |
+| `dist/prismrt-standalone-template.html` | 空白可複製範本：已內聯完整引擎，只改 `// === 在這裡撰寫你的 3D 場景 ===` 區塊即可開新專案 |
+| `dist/minimal.standalone.html` | `examples/minimal.html` 的單檔版 |
+| `dist/showcase_macro.standalone.html` | `examples/showcase_macro.html` 的單檔版（5 視角、快捷鍵完整保留） |
+| `dist/interior_skylight.standalone.html` | `examples/interior_skylight.html` 的單檔版（4 視角完整保留） |
+
+複製範本開始新專案：
+
+```powershell
+Copy-Item dist/prismrt-standalone-template.html my_scene.html
+```
+
+打開 `my_scene.html`，搜尋 `// === 在這裡撰寫你的 3D 場景 ===`，改幾行建立自己的幾何、材質、相機與燈光即可；常用符號已從 `globalThis.__PrismRT_Bundle` 解構（其餘匯出可用 `__PrismRT_Bundle.<名稱>` 取得）。
+
+打包保證（由 `scripts/bundle.mjs` 自我掃描 + `tests/verify_core.mjs` 驗證）：
+
+- **零外部依賴**：生成物不含 `<script src>`、`<link href>`、`fetch(`、ES `import ... from`、`export`、`import.meta`、`type="module"`。
+- **`INLINED_SHADERS`**：全部 `.wgsl` 以 `JSON.stringify()` 逐項跳脫成對照表（不用範本字串硬塞，反引號、`${`、反斜線皆安全），`shader_loader.js` 優先讀取，只有開發模式才 `fetch`。
+- **`</script>` 跳脫**：內聯任何 JS / WGSL 前，`</script`（不分大小寫）一律替換為 `<\/script`。
+- **拓撲排序**：依靜態 `import`／re-export 相依排序並偵測循環匯入，factory 註冊表隔離作用域。
+- **相容 `file://`**：引擎包成 IIFE 掛在 `globalThis.__PrismRT_Bundle`，場景以一般 `<script>` 的 async IIFE 執行，避開 `import.meta.url`、頂層 `await` 與模組 CORS 限制。
+- **單檔模式網路限制**：`loadOBJ` / `loadGLB` 僅放行 `data:` URI（模型以 data URI 內嵌），一般外部 URL 會大聲丟錯。
+- **通用 `--html` 限制**：module script 僅可具名匯入 `src/index.js` 或 `dist/prismrt.js`；本地 `<link rel="stylesheet">` 自動內聯為 `<style>`；外部樣式表、外部 `<script src>`、`fetch(`、未知匯出等一律 throw。
+
+若在瀏覽器以 `file://` 開啟時 WebGPU 被停用，或瀏覽器過舊，單檔 HTML 外殼會顯示繁體中文說明，提醒改用支援 WebGPU 的最新版 Chrome / Edge / Firefox / Safari，或改以 `http://localhost` 開啟（例：`node scripts/serve.mjs` 後開 `http://127.0.0.1:8765/`）。
+
+## 兩種渲染模式
+
+| 模式 | 說明 | 適用 |
+|---|---|---|
+| `pathtrace`（預設） | Compute Shader 漸進累積路徑追蹤：Uber BSDF（GGX + 多重散射能量補償、各向異性、Clearcoat、Sheen、玻璃透射/吸收/色散、薄透射、SSS 近似、Emission）、NEE + MIS（解析燈光 + 發光三角形 CDF）、Russian roulette、firefly clamp、G-Buffer、À-Trous 降噪、物理天空、薄透鏡景深 | 最終畫質、微距驗收、離線式渲染 |
+| `hybrid` | GPU Instancing 前向光柵：方向光陰影貼圖（3×3 PCF、法線/斜率偏移）、4x MSAA HDR 目標、透明混合、共用同一份材質/程序化/BxDF 著色函式與 `blit` 色調映射、天空背景 | 即時預覽、低功耗裝置 |
+
+`renderer.setMode('pathtrace' | 'hybrid')` 可隨時切換。兩模式共用同一份頂點/索引/實例緩衝與 BVH `triOrder`。
+
+## 核心能力（對應五大品質支柱）
+
+### 1. 幾何保真
+- `createBeveledBox`（圓角盒投影法）、`createLathe`、`createSweep` / `createTube`（平行移動框架）、`createBeveledExtrude`（ear clipping + 孔洞橋接 + 倒角剖面）、`createHoledWall`、`createCylinder`、`createSphere`、`createTerrain`、`createPlane`
+- `mergeGeometries`、`transformGeometry`（inverse-transpose 法線、鏡像翻轉纏繞）、`scatterOnHeightField`（最小間距 + 法線限制）、`filterByMinSpacing`、`snapToHeight`、`evaluateHeightFieldNormal`
+- 離散曲率 `computeCurvature`（+凸 −凹）與 `computeTangents`（vec4 手性）
+- `InstancedMesh`（逐實例矩陣、seed、wind 旗標）與 `attachToSocket` 錨定
+- Builders：`createPavilion`、`createStaircase`、`createWindowFrame`、`createWallPanel`；`createScrewGeometry`、`createScrewArray`、`createMetalPanel`、`createGlassware`；`createLeafGeometry`（恰好 8 三角、主脈 V 折 + 垂墜）、`createTree`（遞迴分枝、葉柄錨定枝條、預設 5000 葉、向陽亮綠/內層暗橄欖/約 4% 黃色老葉）、`createLeafCluster`；`createGround`、`createReflectingPool`、`createStonePath`、`createGrassPatch`
+
+### 2. 微表面與圖集
+- `TextureAtlas`：RGBA8 Shelf Packing、padding ≥ 2 texel、溢出大聲 throw；三張圖集 albedo / normal / orm
+- Shader 端 `atlasSample` 以 4 次 `textureLoad` 手動雙線性（texel 中心內縮），支援 repeat/clamp（`tile` 旗標），永不跨 tile 滲色
+- 可平鋪 3D 噪聲體積（`generateNoiseVolume`：低/中/高頻 FBM + Worley F1）
+- 13 種內建程序化微紋理（清水模板縫/對拉孔/砂孔、木年輪/纖維/導管、拉絲金屬、織紋、石材、瀝青、土壤、苔蘚、灰泥、葉脈/色偏、玻璃微塵水漬、陶瓷釉面、翡翠絮紋），triplanar 世界空間評估 + 微凹凸有限差分法線
+- 程序化舊化：縫隙髒污、稜角磨損、底部潮濕、刮痕；`microBump` 微凹凸
+- `parseGLB` / `loadGLB`：內嵌 PNG/JPEG/WebP 貼圖自動解碼並打包進三張圖集
+
+### 3. 統一 Uber BSDF
+- Disney/GGX（各向異性 αt/αb、Smith height-correlated G、Schlick Fresnel、多散射能量補償近似）
+- Clearcoat 獨立 GGX 層、Sheen Charlie 絨毛層
+- 透射：精確 Fresnel、roughness 微法線擾動、薄片玻璃（單介面、`thickness>0`、Beer-Lambert 吸收）、實體介面追蹤（`thickness=0`、介質內距離吸收、TIR）、色散（RGB 通道隨機 IOR 偏移）
+- 薄透射（背面 Lambert）、SSS 近似、自發光（相機射線全額、非相機射線 MIS）
+- 切線空間法線貼圖（`normalScale`、`normalRect`）
+
+### 4. 精度與降噪
+- 距離自適應射線 epsilon：`eps(p, t) = max(1e-5, (|p|₁ + t) · 2e-6)`
+- 逆向轉置法線、切線手性依行列式修正
+- 亞像素 R2 抖動 + 每像素隨機旋轉、乒乓累積（rgba32float）
+- À-Trous 小波降噪：5×5 B3 核心、世界法線/線性深度/albedo 邊緣停止權重、albedo 解調（demodulation）避免抹除螺絲、板縫、木紋、葉片輪廓；預設持續套用（`blendSamples: 0`），設正整數時隨樣本數 `denoiseMix` 平滑淡回原始累積
+- 解析 Rayleigh + Mie 單散射天空（太陽盤面由 NEE 負責避免重複）、AgX 與 Khronos PBR Neutral 色調映射、手動 sRGB 編碼
+- 方向光/點光/聚光燈/自發光面積光；薄透鏡景深（`aperture`、`focusDistance`）
+- `OrbitControls`：近裁剪自適應（`near = clamp(radius·0.05, 0.0005, baseNear)`）、速度隨半徑縮放、阻尼與 `onMacroChange` 回呼
+
+### 5. 擴充性
+- `registerMaterialPreset(name, paramsOrFactory)`、`Material.fromPreset(name, overrides)`
+- `registerProceduralTexture(name, { wgsl })`（ID ≥ 64，`fn prismProc_<name>(p, n, curv, seed) -> ProcSample`，版本遞增使 shader 快取失效）
+- `registerGeometryGenerator(name, fn)` / `createGeometry(name, params)`
+- Wind 擺動：射線空間位移（`bvh.wgsl` 的 `windOffset` 與 `hybrid.wgsl` 的 `windSway` 同公式）+ CPU AABB 外擴，無需重建 BVH 或每幀上傳實例矩陣
+- 水波紋：`waterRippleNormal` 擾動世界空間著色法線（反射/折射共用）
+- `renderer.addPassHook(stage, fn)`：`beforePathtrace / afterPathtrace / beforeDenoise / afterDenoise / beforeBlit / afterBlit / beforeShadow / beforeHybrid / afterHybrid`
+
+```js
+import { PrismRT, registerProceduralTexture } from './src/index.js';
+
+registerProceduralTexture('honeycomb', {
+  wgsl: `fn prismProc_honeycomb(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample {
+    let q = abs(fract(p.xz * 20.0) - 0.5);
+    let h = 1.0 - smoothstep(0.35, 0.48, max(q.x, q.y));
+    return ProcSample(vec3f(0.86 + 0.2 * h), h, 0.05, 0.85 + 0.15 * h);
+  }`,
+});
+// new Material({ procedural: 'honeycomb', ... })
+```
+
+## 範例
+
+| 檔案 | 內容 | 快捷鍵 |
+|---|---|---|
+| `examples/minimal.html` | 約 40 行：混凝土地面、拉絲金屬圓角盒、翡翠花瓶、吸收玻璃球，路徑追蹤 | 滑鼠軌道控制 |
+| `examples/showcase_macro.html` | 綜合驗收：混凝土 + 木構亭、鋁框玻璃、反射水池、5000 葉樹木、石板路、草地、拉絲金屬螺絲陣列、布藝坐墊、吸收玻璃器皿 | `1`–`5` 視角（全景 / 葉片微距 / 建築接縫微距 / 金屬螺絲微距 / 玻璃水景微距）、`M` 切換 pathtrace/hybrid、`T` 循環時段、`F` 開關風、`W A S D`/方向鍵 移動、`R` 重置視角 |
+| `examples/interior_skylight.html` | 室內天窗美術館：木地板、灰泥牆、彩色牆面色溢、線性發光吊燈、拉絲金屬、翡翠 SSS、吸收玻璃器皿 | `1`–`4` 視角（全景 / 翡翠 / 玻璃器皿 / 色溢全景）、`M` 模式、`T` 時段／燈光、`R` 重置 |
+
+## 測試與驗證
+
+- `node tests/verify_core.mjs` — 32 組 CPU 契約測試：WGSL struct byte layout 對照 `gpu_buffer.js`、math、BufferWriter、material/presets/aliases/registry、scene/sockets、10 種幾何生成器（纏繞、法線、切線、曲率、倒角面積守恆、孔洞）、BVH/TLAS 對照暴力法、Atlas shelf packing/padding/overflow、noise 可平鋪性、OrbitControls（旋轉/縮放/平移/鍵盤/雙指/重置/自適應 near/dispose）、shader 組裝與自訂注入、4 組 builders、OBJ/GLB importers、build 產物可 import、`src/` 零 UI 污染掃描、單檔 HTML 掃描（零外部依賴 + `<script>` 逐塊 `vm.Script` 語法檢查 + 模板標記）與 `--html` 通用打包／大聲失敗測試
+- `tests/verify_gpu.html` — 9 組瀏覽器 GPU 契約測試：全部 WGSL 編譯、PT Lambert 平面解析亮度（NEE 絕對量）、G-Buffer 斷言、albedo 比例與收斂、吸收玻璃 Beer-Lambert 逐通道透射率、À-Trous 降噪（高頻變異下降 + 紅藍邊界不抹除）、Hybrid HDR 回讀/陰影/MSAA resolve/模式切換、Hybrid 玻璃色調與 alpha 混合、物理天空天頂偏藍與關閉時全黑、生命週期
+- `node scripts/bundle.mjs` — 產出 `dist/prismrt.js`、`dist/prismrt-standalone-template.html`、`dist/*.standalone.html` 並自動 import 驗證；`node scripts/build.mjs` 為僅打包 ESM 的相容入口
+
+## 已知近似與限制
+
+- WebGPU 無硬體光線追蹤：使用 CPU SAH BVH（BLAS + TLAS），PT 為漸進累積；內顯高解析度需數秒至數十秒收斂
+- SSS、色散、多散射能量補償、Wind（射線位移）、薄透射、À-Trous 皆為近似
+- Atlas 無 mipmap（PT 依亞像素累積抗鋸齒、hybrid 以 4x MSAA 輔助）
+- Hybrid：僅方向光有陰影；點/聚光燈無陰影；玻璃以 Fresnel 反射 + 加權 alpha 混合近似（無真實折射/吸收路徑）；無物理景深、無全域照明
+- `thickness > 0` 薄片玻璃視為單一介面：封閉薄殼僅吸收一次並跳過同實例背面
+- glTF：僅未壓縮靜態網格（TRIANGLES）、PNG/JPEG/WebP 內嵌貼圖、`OPAQUE`（`MASK`/`BLEND` 降級並記錄 warning）；不支援 Draco / KTX2 / meshopt / 動畫 / 蒙皮 / morph target / 非 TRIANGLES 圖元（記錄 warning 並跳過）
+- OBJ：僅基礎 MTL（顏色與純量），貼圖與未知指令記入 `warnings`
+- 天空為解析單散射近似（非大氣路徑追蹤），無雲層與體積高度霧
+- 方向光為理想平行光（`sourceRadius` 保留給柔化，目前僅天空太陽盤面使用角度參數）
+
+## 專案結構
+
+```
+AGENTS.md / API.md / README.md / package.json
+scripts/serve.mjs        零依賴靜態伺服器（127.0.0.1:8765）
+scripts/bundle.mjs       零依賴打包：ESM、單檔 HTML 模板、examples standalone、--html 通用打包
+scripts/build.mjs        相容入口（委派 bundle.mjs --lib-only）
+src/index.js             唯一公開入口
+src/core/                math, scene, geometry, material, texture_atlas, bvh, gpu_buffer, procedural_noise, controls
+src/builders/            arch_builder, hard_surface_builder, botany_builder, env_builder
+src/importers/           obj_loader, glb_loader
+src/renderer/            renderer, path_tracer, realtime_hybrid, shader_loader
+src/shaders/             common, procedural, bsdf, bvh, pathtrace, denoise_atrous, blit, hybrid (.wgsl)
+examples/                minimal.html, showcase_macro.html, interior_skylight.html
+tests/                   verify_core.mjs, verify_gpu.html, webgpu_probe.html
+dist/prismrt.js                      單檔 ESM 產物（node scripts/bundle.mjs / build.mjs 生成）
+dist/prismrt-standalone-template.html 空白單檔範本（複製後改場景區塊即可開新專案）
+dist/*.standalone.html               範例單檔 HTML（minimal / showcase_macro / interior_skylight）
+```

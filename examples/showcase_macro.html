@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismRT — Showcase Macro（綜合微距驗收）</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c0e; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; left: 14px; bottom: 12px; padding: 8px 12px; border-radius: 8px;
+    background: rgba(12, 14, 18, 0.62); color: #e9edf2; font: 12px/1.55 ui-monospace, Consolas, monospace;
+    pointer-events: none; user-select: none; max-width: calc(100vw - 40px); backdrop-filter: blur(4px);
+  }
+  #hud b { color: #ffd894; font-weight: 600; }
+  #hud .hint { color: #aeb7c2; }
+  #loading {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #cdd5df; font: 14px ui-monospace, Consolas, monospace; background: #0b0c0e; z-index: 5;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="hud"></div>
+<div id="loading">PrismRT 初始化中…（建構幾何、BVH 與管線）</div>
+<script type="module">
+// 綜合微距驗收場景：混凝土＋木構亭、鋁框玻璃、反射水池、5000 葉樹木、石板路、草地、
+// 拉絲金屬螺絲展件、布藝坐墊、吸收玻璃器皿、自發光吊燈。
+// 快捷鍵：1–5 視角、M 切換 pathtrace/hybrid、T 循環時段、F 開關風與水波紋動畫、WASD/方向鍵 移動、R 重置視角。
+import {
+  PrismRT, Scene, Camera, Light, Mesh, Group, Object3D, Material, OrbitControls,
+  Vec3, Quat, Mat4, PRNG,
+  createBeveledBox, createPlane, createLathe, createSweep,
+  createPavilion, createWindowFrame, createScrewGeometry, createMetalPanel, createGlassware,
+  createTree, createGround, createReflectingPool, createStonePath, createGrassPatch,
+} from '../src/index.js';
+// 單檔打包由 scripts/bundle.mjs 自動改寫此 import（產出 dist/showcase_macro.standalone.html）
+
+const canvas = document.getElementById('canvas');
+const hud = document.getElementById('hud');
+const loading = document.getElementById('loading');
+
+// ---------- 場景 ----------
+const scene = new Scene();
+scene.name = 'showcase_macro';
+
+// 地面（混凝土，頂面 y = 0）
+scene.add(createGround({
+  width: 18, depth: 18, thickness: 0.14, bevel: 0.012, bevelSegments: 2,
+  material: Material.fromPreset('concrete', { color: 0x8f8b84, roughness: 0.86, bottomWet: 0.25, wetHeight: 0.03 }),
+}));
+
+// 木構亭（位於左後方）
+const pavilion = createPavilion({
+  width: 3.2, depth: 2.6, height: 2.4, slabThickness: 0.14, roofThickness: 0.16,
+  columnSize: 0.18, beamSize: 0.14, columnMargin: 0.2, overhang: 0.42, bevel: 0.012, bevelSegments: 3,
+  floorSegments: 11,
+  floorMaterial: Material.fromPreset('oak', { roughness: 0.55, clearcoat: 0.15, clearcoatRoughness: 0.3 }),
+  columnMaterial: Material.fromPreset('concrete', { color: 0x98948c, cavity: 0.4, dirt: 0.25 }),
+  beamMaterial: Material.fromPreset('wood', { color: 0x8a6a48, roughness: 0.62 }),
+  roofMaterial: Material.fromPreset('wood', { color: 0x6d5a45, roughness: 0.72, bottomWet: 0.0 }),
+});
+pavilion.position.set(-1.6, 0, -1.0);
+scene.add(pavilion);
+
+// 鋁框玻璃立面（亭子正面，兩根中梃）
+const facade = createWindowFrame({
+  width: 2.42, height: 2.12, frameWidth: 0.05, frameDepth: 0.075, mullions: 2, bevel: 0.004, bevelSegments: 2,
+  frameMaterial: Material.fromPreset('aluminum', { roughness: 0.32 }),
+  glassMaterial: Material.fromPreset('glass', { thickness: 0.008, roughness: 0.015, attenuationColor: 0xcfe9ea, attenuationDistance: 0.9 }),
+});
+facade.position.set(-1.6, 0.04 + 2.12 / 2, 0.17);
+scene.add(facade);
+
+// 布藝坐墊（亭內）
+const cushion = new Mesh(
+  createBeveledBox({ width: 0.98, height: 0.16, depth: 0.64, radius: 0.06, bevelSegments: 5, segments: 1, pivot: 'bottom' }),
+  Material.fromPreset('linen', { color: 0xb07a5a, roughness: 0.85 }),
+  { name: 'cushion' },
+);
+cushion.position.set(-1.42, 0.03, -0.62);
+cushion.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), 0.22);
+scene.add(cushion);
+const cushion2 = new Mesh(
+  createBeveledBox({ width: 0.46, height: 0.14, depth: 0.44, radius: 0.055, bevelSegments: 5, segments: 1, pivot: 'bottom' }),
+  Material.fromPreset('fabric', { color: 0x5f7c86, roughness: 0.9 }),
+  { name: 'cushion_small' },
+);
+cushion2.position.set(-1.12, 0.03 + 0.16, -0.6);
+cushion2.quaternion.setFromEuler(0.12, 0.5, -0.08, 'YXZ');
+scene.add(cushion2);
+
+// 自發光吊燈（亭內）
+const pendant = new Mesh(
+  createBeveledBox({ width: 0.34, height: 0.035, depth: 0.34, radius: 0.012, bevelSegments: 2 }),
+  new Material({ name: 'pendant', color: 0x15120e, emissiveColor: 0xffcf8f, emissiveStrength: 16.0, roughness: 0.5, castShadow: false }),
+  { name: 'pendant', castShadow: false },
+);
+pendant.position.set(-1.45, 2.06, -0.72);
+scene.add(pendant);
+const rod = new Mesh(
+  createLathe({ profile: [[0, 0], [0.006, 0], [0.006, 0.24], [0, 0.24]], segments: 6 }),
+  Material.fromPreset('steel', { roughness: 0.4 }),
+  { name: 'pendant_rod' },
+);
+rod.position.set(-1.45, 2.078, -0.72);
+scene.add(rod);
+
+// 反射水池（右中）
+const pool = createReflectingPool({
+  width: 2.3, depth: 1.5, rimWidth: 0.12, rimHeight: 0.095, basinDepth: 0.11, waterDrop: 0.028, bevel: 0.01, bevelSegments: 3,
+  rimMaterial: Material.fromPreset('concrete', { color: 0x8b8882, roughness: 0.8 }),
+  basinMaterial: Material.fromPreset('slate', { color: 0x232a30, roughness: 0.3 }),
+});
+pool.position.set(1.4, 0, 0.58);
+scene.add(pool);
+
+// 池中石台 + 吸收玻璃器皿（玻璃水景微距主體）
+const pedestal = new Mesh(
+  createBeveledBox({ width: 0.5, height: 0.135, depth: 0.5, radius: 0.015, bevelSegments: 2, pivot: 'bottom' }),
+  Material.fromPreset('stone', { color: 0x4d5358, roughness: 0.65 }),
+  { name: 'pool_pedestal' },
+);
+pedestal.position.set(2.02, 0.0, 0.72);
+scene.add(pedestal);
+const pedestalTop = 0.135;
+const bottle = createGlassware({ type: 'bottle', height: 0.23, radius: 0.046, wall: 0.0035, segments: 48 });
+bottle.position.set(2.03, pedestalTop, 0.66);
+bottle.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), 0.4);
+scene.add(bottle);
+const tumbler = createGlassware({ type: 'tumbler', height: 0.105, radius: 0.038, wall: 0.003, segments: 48 });
+tumbler.position.set(1.86, pedestalTop, 0.82);
+scene.add(tumbler);
+const vaseGlass = createGlassware({ type: 'vase', height: 0.17, radius: 0.052, wall: 0.0035, segments: 48 });
+vaseGlass.position.set(2.17, pedestalTop, 0.86);
+scene.add(vaseGlass);
+
+// 5000 葉樹木（右後方，wind 開啟）
+const tree = createTree({
+  seed: 20261220, height: 3.05, trunkRadius: 0.092, levels: 4, branchesPerLevel: 3,
+  leafCount: 5000, leafLength: 0.12, leafWidth: 0.06, petioleLength: 0.032,
+  innerLeafRatio: 0.45, yellowLeafRatio: 0.04, wind: true, radialSegments: 8, crownSpread: 0.9,
+});
+tree.position.set(1.72, 0, -1.72);
+scene.add(tree);
+
+// 石板路（前景）
+scene.add(createStonePath({
+  path: [[-3.2, 3.3], [-2.15, 2.72], [-0.95, 2.38], [0.15, 2.46], [1.05, 2.92], [1.62, 3.62]],
+  slabWidth: 0.56, slabLength: 0.42, thickness: 0.038, gap: 0.085, jitter: 0.025, rotJitter: 0.09,
+  bevel: 0.01, bevelSegments: 2, seed: 7,
+  material: Material.fromPreset('slate', { color: 0x6f7275, roughness: 0.72, edgeWear: 0.2 }),
+}));
+
+// 草地（三個區塊）
+const grassMat = Material.fromPreset('leaf', { color: 0x7fa348, procedural: 'none', translucency: 0.5, translucencyColor: 0x9bc85a, subsurface: 0.15, roughness: 0.72 });
+scene.add(createGrassPatch({ bounds: { minX: -3.5, maxX: -2.3, minZ: 0.55, maxZ: 2.05 }, count: 750, seed: 31, bladeHeight: 0.15, material: grassMat }));
+scene.add(createGrassPatch({ bounds: { minX: -1.0, maxX: -0.28, minZ: 0.6, maxZ: 2.0 }, count: 480, seed: 32, bladeHeight: 0.14, material: grassMat }));
+scene.add(createGrassPatch({ bounds: { minX: 2.72, maxX: 3.5, minZ: -0.5, maxZ: 1.9 }, count: 520, seed: 33, bladeHeight: 0.16, material: grassMat }));
+
+// 拉絲金屬螺絲展件（左前）：混凝土基座 + 直立金屬板（螺絲陣列）
+const exhibit = new Group();
+exhibit.name = 'metal_exhibit';
+exhibit.position.set(-1.7, 0, 1.42);
+exhibit.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), 0.42);
+scene.add(exhibit);
+const plinth = new Mesh(
+  createBeveledBox({ width: 1.04, height: 0.24, depth: 0.34, radius: 0.016, bevelSegments: 3, pivot: 'bottom' }),
+  Material.fromPreset('concrete', { color: 0x86837d, roughness: 0.84, edgeWear: 0.25 }),
+  { name: 'exhibit_plinth' },
+);
+exhibit.add(plinth);
+const metalPanel = createMetalPanel({
+  width: 0.96, height: 0.72, thickness: 0.03, bevel: 0.004, bevelSegments: 3, rows: 5, cols: 7, margin: 0.065, withScrews: true,
+  material: Material.fromPreset('brushedMetal', { color: 0xb8bcc0, roughness: 0.34, anisotropy: 0.78, anisotropyRotation: 0.0 }),
+  screwMaterial: Material.fromPreset('steel', { color: 0x7d858c, roughness: 0.28, anisotropy: 0.5 }),
+});
+metalPanel.position.set(0, 0.24 + 0.36, 0.0);
+exhibit.add(metalPanel);
+// 展件上另放一把備用螺絲（拉絲金屬螺絲平放特寫用，落在基座頂面一角）
+const looseScrew = new Mesh(createScrewGeometry({ headRadius: 0.02, headHeight: 0.01, segments: 28, bevel: 0.002 }), Material.fromPreset('brushedMetal', { color: 0xc4c8cc, roughness: 0.28, anisotropy: 0.8 }), { name: 'loose_screw' });
+looseScrew.position.set(0.42, 0.24, 0.09);
+looseScrew.quaternion.setFromEuler(0, 0.4, Math.PI / 2, 'YXZ');
+exhibit.add(looseScrew);
+
+// ---------- 燈光與天空 ----------
+// 太陽（方向光）；方位角/仰角由時段預設控制
+const sun = new Light('directional', { color: 0xfff1dc, intensity: 4.2 });
+scene.add(sun);
+const sceneCenter = new Vec3(-0.15, 0.7, -0.35);
+const TIME_PRESETS = [
+  { name: '晨光', az: -52, el: 26, color: 0xffe4c4, intensity: 3.2, sky: { intensity: 0.68, mie: 0.055, rayleigh: 1.0 } },
+  { name: '正午', az: 28, el: 60, color: 0xfff6ea, intensity: 4.4, sky: { intensity: 0.6, mie: 0.04, rayleigh: 1.0 } },
+  { name: '午後', az: -38, el: 38, color: 0xfff0d8, intensity: 4.2, sky: { intensity: 0.62, mie: 0.05, rayleigh: 1.0 } },
+  { name: '黃金時刻', az: -68, el: 14, color: 0xffbc74, intensity: 3.5, sky: { intensity: 0.74, mie: 0.09, rayleigh: 1.15 } },
+];
+let timeIndex = 2;
+function applyTimePreset(i) {
+  timeIndex = ((i % TIME_PRESETS.length) + TIME_PRESETS.length) % TIME_PRESETS.length;
+  const t = TIME_PRESETS[timeIndex];
+  const az = (t.az * Math.PI) / 180, el = (t.el * Math.PI) / 180;
+  const dirToSun = new Vec3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+  sun.position.copy(sceneCenter).addScaledVector(dirToSun, 12);
+  sun.lookAt(sceneCenter);
+  sun.color.set(...hexToLinear(t.color));
+  sun.intensity = t.intensity;
+  if (renderer.options.sky) {
+    renderer.options.sky.intensity = t.sky.intensity;
+    renderer.options.sky.mie = t.sky.mie;
+    renderer.options.sky.rayleigh = t.sky.rayleigh;
+  }
+  if (typeof renderer !== 'undefined' && renderer.initialized) renderer.resetAccumulation();
+}
+function hexToLinear(hex) {
+  const s = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return [s(((hex >> 16) & 255) / 255), s(((hex >> 8) & 255) / 255), s((hex & 255) / 255)];
+}
+
+// ---------- 相機與視角 ----------
+const camera = new Camera({ fov: 40, near: 0.02, far: 120 });
+let renderer = null;
+let controls = null;
+
+// 幾何世界座標輔助
+function worldPosOf(obj) {
+  scene.updateMatrixWorld();
+  return obj.getWorldPosition(new Vec3());
+}
+function leafNear(target) {
+  const leaves = tree.userData.leafMesh;
+  const m = new Mat4();
+  const base = worldPosOf(tree); // 葉片實例矩陣為 tree 局部座標，需加上 tree 世界位置
+  let best = null, bd = Infinity;
+  for (let i = 0; i < leaves.count; i++) {
+    leaves.getMatrixAt(i, m);
+    const e = m.elements;
+    const x = e[12] + base.x, y = e[13] + base.y, z = e[14] + base.z;
+    const dx = x - target[0], dy = y - target[1], dz = z - target[2];
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d < bd) { bd = d; best = new Vec3(x, y, z); }
+  }
+  return best;
+}
+
+const VIEWS = [];
+// 全景採「依視窗寬高比自適應距離」：直向視窗自動退遠以容納完整場景
+const OVERVIEW = { target: new Vec3(-0.35, 0.95, -0.3), dir: new Vec3(0.519, 0.195, 0.827).normalize(), fov: 40, halfWidth: 3.3, halfHeight: 2.0, minDist: 4.2 };
+function overviewPosition(aspect) {
+  const tanV = Math.tan((OVERVIEW.fov * Math.PI) / 360);
+  const dist = Math.max(OVERVIEW.minDist, OVERVIEW.halfHeight / tanV, OVERVIEW.halfWidth / (tanV * Math.max(aspect, 0.2)));
+  return OVERVIEW.target.clone().addScaledVector(OVERVIEW.dir, dist);
+}
+function defineViews() {
+  // 葉片微距：樹冠外側受光面（+X +Z）最密的葉叢
+  const tp = tree.position;
+  const leafTarget = leafNear([tp.x + 0.541, tp.y + 2.307, tp.z - 0.049]);
+  const out = leafTarget.clone().sub(new Vec3(tp.x + 0.07, tp.y + 2.3, tp.z - 0.18));
+  out.y = 0; out.normalize();
+  // 建築接縫：選最靠近相機側（+X +Z）的亭柱，框住柱腳／基座板／木地板交界
+  scene.updateMatrixWorld();
+  let colBest = null, colScore = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const c = pavilion.getObjectByName('pavilion_column_' + i);
+    if (!c) continue;
+    const p = c.getWorldPosition(new Vec3());
+    const score = p.x * 0.35 + p.z;
+    if (score > colScore) { colScore = score; colBest = p; }
+  }
+  colBest = colBest || new Vec3(-0.2, 0, 0.1);
+  const seamTarget = new Vec3(colBest.x - 0.02, 0.28, colBest.z + 0.06);
+
+  // 金屬螺絲展件：沿展件本地 +Z 法向微距框住 2×2 螺絲
+  exhibit.updateMatrixWorld();
+  const panelCenter = metalPanel.getWorldPosition(new Vec3());
+  const panelNormal = new Vec3(0, 0, 1).transformQuat(exhibit.quaternion).normalize();
+  const panelRight = new Vec3(1, 0, 0).transformQuat(exhibit.quaternion).normalize();
+  const screwTarget = new Vec3(panelCenter.x, panelCenter.y - 0.085, panelCenter.z);
+
+  const waterTarget = new Vec3(1.98, 0.2, 0.72);
+  VIEWS.push(
+    { name: '全景', pos: [2.95, 2.05, 4.55], target: OVERVIEW.target.toArray(), fov: OVERVIEW.fov, aperture: 0 },
+    { name: '葉片微距', pos: [leafTarget.x + out.x * 0.52, leafTarget.y + 0.10, leafTarget.z + out.z * 0.52], target: leafTarget.toArray(), fov: 32, aperture: 0.0035 },
+    { name: '建築接縫微距', pos: [seamTarget.x + 0.60, seamTarget.y + 0.36, seamTarget.z + 0.80], target: seamTarget.toArray(), fov: 32, aperture: 0.0028 },
+    { name: '金屬螺絲微距', pos: [screwTarget.x + panelNormal.x * 0.74 + panelRight.x * 0.14, screwTarget.y + 0.07, screwTarget.z + panelNormal.z * 0.74 + panelRight.z * 0.14], target: screwTarget.toArray(), fov: 30, aperture: 0.0025 },
+    { name: '玻璃水景微距', pos: [0.74, 0.43, 1.5], target: waterTarget.toArray(), fov: 31, aperture: 0.004 },
+  );
+}
+let viewIndex = 0;
+let userMoved = false;
+let appliedPose = null;
+
+function applyView(i) {
+  viewIndex = ((i % VIEWS.length) + VIEWS.length) % VIEWS.length;
+  const v = VIEWS[viewIndex];
+  const aspect = Math.max(canvas.clientWidth, 1) / Math.max(canvas.clientHeight, 1);
+  const pos = viewIndex === 0 ? overviewPosition(aspect) : new Vec3(v.pos[0], v.pos[1], v.pos[2]);
+  camera.position.copy(pos);
+  camera.fov = v.fov;
+  camera.aperture = v.aperture;
+  camera.focusDistance = camera.position.distanceTo(new Vec3(v.target[0], v.target[1], v.target[2]));
+  camera.lookAt(v.target);
+  camera.updateMatrixWorld();
+  if (controls) controls.dispose();
+  controls = new OrbitControls(camera, canvas, {
+    target: new Vec3(v.target[0], v.target[1], v.target[2]),
+    minDistance: 0.015, maxDistance: 30, enableDamping: true, dampingFactor: 0.08,
+    rotateSpeed: 0.9, panSpeed: 0.9, zoomSpeed: 1.0, keySpeed: 1.0, keyTarget: window,
+  });
+  appliedPose = { pos: camera.position.clone(), target: controls.target.clone() };
+  userMoved = false;
+  if (renderer) renderer.resetAccumulation();
+  updateHud();
+}
+
+// ---------- 啟動 ----------
+let mode = 'pathtrace';
+let animateWind = false;
+
+function updateHud() {
+  const v = VIEWS[viewIndex];
+  const t = TIME_PRESETS[timeIndex];
+  hud.innerHTML =
+    `<b>${v ? v.name : ''}</b>　｜　模式：<b>${mode === 'pathtrace' ? 'Path Trace（漸進累積）' : 'Hybrid（即時光柵）'}</b>` +
+    `　｜　時段：<b>${t.name}</b>　｜　風/水動畫：<b>${animateWind ? '開' : '關'}</b><br>` +
+    `<span class="hint">1–5 視角 · M 切換模式 · T 時段 · F 風/水動畫 · 左鍵旋轉 · 右鍵/Shift 平移 · 滾輪縮放 · WASD 移動 · R 重置</span>`;
+}
+
+try {
+  defineViews();
+
+  renderer = new PrismRT({
+    canvas, scene, camera,
+    mode: 'pathtrace',
+    exposure: 1.0,
+    tonemap: 'agx',
+    maxBounces: 5,
+    denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 },
+    sky: { intensity: 0.62, mie: 0.05, rayleigh: 1.0 },
+    wind: { enabled: true, strength: 0.022, speed: 1.35, turbulence: 1.7 },
+    water: { enabled: true, scale: 5.5, strength: 0.3 },
+    resolutionScale: 0.75,
+    emissiveSampling: true,
+    shadowMapSize: 2048,
+    msaa: 4,
+  });
+  await renderer.init();
+  applyTimePreset(timeIndex);
+  applyView(0);
+  loading.style.display = 'none';
+
+  renderer.onUpdate = (dt) => {
+    if (controls) controls.update(dt);
+    if (viewIndex === 0 && appliedPose && !userMoved) {
+      if (camera.position.distanceTo(appliedPose.pos) > 0.02 || controls.target.distanceTo(appliedPose.target) > 0.01) userMoved = true;
+    }
+  };
+  window.addEventListener('resize', () => {
+    if (viewIndex === 0 && !userMoved) applyView(0);
+  });
+  renderer.start();
+  window.__showcase = { renderer, scene, camera, tree, pavilion, pool, exhibit, metalPanel };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === 'KeyM') {
+      mode = mode === 'pathtrace' ? 'hybrid' : 'pathtrace';
+      renderer.setMode(mode);
+      renderer.animateTime = mode === 'hybrid' ? animateWind : false;
+      if (mode === 'pathtrace') renderer.resetAccumulation();
+      updateHud();
+    } else if (e.code === 'KeyT') {
+      applyTimePreset(timeIndex + 1);
+      updateHud();
+    } else if (e.code === 'KeyF') {
+      animateWind = !animateWind;
+      renderer.animateTime = animateWind;
+      if (!animateWind) renderer.resetAccumulation();
+      updateHud();
+    } else if (e.code.startsWith('Digit')) {
+      const n = Number(e.code.slice(5));
+      if (n >= 1 && n <= VIEWS.length) applyView(n - 1);
+    }
+  });
+} catch (err) {
+  loading.style.display = 'flex';
+  loading.textContent = '初始化失敗：' + (err && err.message ? err.message : String(err));
+  console.error(err);
+  window.__showcaseError = err;
+}
+</script>
+</body>
+</html>

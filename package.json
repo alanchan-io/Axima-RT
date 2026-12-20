@@ -1,0 +1,19 @@
+{
+  "name": "prismrt",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PrismRT — zero-dependency WebGPU hybrid raster + path tracing 3D rendering library",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "serve": "node scripts/serve.mjs",
+    "test": "node tests/verify_core.mjs",
+    "build": "node scripts/build.mjs",
+    "bundle": "node scripts/bundle.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

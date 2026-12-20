@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>PrismRT · Minimal</title>
+<style>html,body{margin:0;height:100%;background:#111;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script type="module">
+// 單檔打包：node scripts/bundle.mjs --html examples/minimal.html --out dist/minimal.standalone.html（此 import 會被自動改寫）
+import {
+  PrismRT, Scene, Camera, Mesh, Light, OrbitControls, Material, Vec3,
+  createPlane, createBeveledBox, createLathe, createSphere,
+} from '../src/index.js';
+
+const canvas = document.getElementById('c');
+const scene = new Scene();
+const camera = new Camera({ fov: 38, position: [1.8, 1.25, 2.6], target: [0, 0.55, 0] });
+scene.add(camera);
+scene.add(new Light('directional', { position: [4, 6, 3], target: [0, 0, 0], color: 0xfff1dc, intensity: 4.2 }));
+
+// 清水模地坪 + 倒角拉絲金屬 + 玉石車削擺件 + 吸收色玻璃球
+scene.add(new Mesh(createPlane({ width: 12, depth: 12, widthSegments: 1, depthSegments: 1 }), Material.fromPreset('concrete', { proceduralScale: 0.9 })));
+
+const cube = new Mesh(createBeveledBox({ width: 0.5, height: 0.5, depth: 0.5, radius: 0.03, bevelSegments: 4, pivot: 'bottom' }), Material.fromPreset('brushedMetal'));
+cube.position.set(-0.36, 0, 0.06); cube.quaternion.setFromEuler(0, 0.5, 0, 'XYZ'); scene.add(cube);
+
+const vase = new Mesh(createLathe({ profile: [[0.0, 0], [0.16, 0], [0.22, 0.09], [0.21, 0.24], [0.12, 0.38], [0.06, 0.46], [0.0, 0.5]], segments: 64 }), Material.fromPreset('jade'));
+vase.position.set(-0.02, 0, -0.28); scene.add(vase);
+
+const sphere = new Mesh(createSphere({ radius: 0.17, widthSegments: 48, heightSegments: 24 }), Material.fromPreset('glass', { thickness: 0, roughness: 0.02, attenuationColor: 0x9fd8e8, attenuationDistance: 0.32 }));
+sphere.position.set(0.38, 0.17, 0.14); scene.add(sphere);
+
+const renderer = new PrismRT({ canvas, scene, camera, exposure: 1.0, maxBounces: 5 });
+await renderer.init();
+const controls = new OrbitControls(camera, canvas, { target: new Vec3(0, 0.5, 0) });
+renderer.onUpdate = (dt) => controls.update(dt);
+renderer.start();
+window.__prism = { renderer, scene, camera, controls };
+</script>
+</body>
+</html>

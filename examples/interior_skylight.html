@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismRT — Interior Skylight（室內天窗美術館）</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c0e; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; left: 14px; bottom: 12px; padding: 8px 12px; border-radius: 8px;
+    background: rgba(12, 14, 18, 0.62); color: #e9edf2; font: 12px/1.55 ui-monospace, Consolas, monospace;
+    pointer-events: none; user-select: none; max-width: calc(100vw - 40px); backdrop-filter: blur(4px);
+  }
+  #hud b { color: #ffd894; font-weight: 600; }
+  #hud .hint { color: #aeb7c2; }
+  #loading {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #cdd5df; font: 14px ui-monospace, Consolas, monospace; background: #0b0c0e; z-index: 5;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="hud"></div>
+<div id="loading">PrismRT 初始化中…（建構室內場景、BVH 與管線）</div>
+<script type="module">
+// 室內天窗美術館：木地板、灰泥牆、彩色牆面色溢、線性發光吊燈、拉絲金屬、翡翠 SSS、吸收玻璃器皿。
+// 快捷鍵：1–4 視角、M 切換 pathtrace/hybrid、T 循環時段／燈光、WASD/方向鍵 移動、R 重置視角。
+import {
+  PrismRT, Scene, Camera, Light, Mesh, Material, OrbitControls,
+  Vec3, Mat4,
+  createPlane, createBeveledBox, createLathe, createSphere, createCylinder, createHoledWall,
+  mergeGeometries, transformGeometry,
+  createGlassware,
+} from '../src/index.js';
+// 單檔打包由 scripts/bundle.mjs 自動改寫此 import（產出 dist/interior_skylight.standalone.html）
+
+const canvas = document.getElementById('canvas');
+const hud = document.getElementById('hud');
+const loading = document.getElementById('loading');
+
+// ---------- 房間尺寸 ----------
+const HX = 3.0, HZ = 3.0, WALL_H = 3.5, WALL_T = 0.18;
+
+const scene = new Scene();
+scene.name = 'interior_skylight';
+
+// ---------- 材質 ----------
+const plasterWhite = Material.fromPreset('plaster', { color: 0xe7e1d4, roughness: 0.9, proceduralScale: 1.3 });
+const plasterRed = Material.fromPreset('plaster', { color: 0xa5402d, roughness: 0.88, proceduralScale: 1.3 });
+const plasterWarm = Material.fromPreset('plaster', { color: 0xd9cfbf, roughness: 0.92, proceduralScale: 1.3 });
+const oakFloor = Material.fromPreset('oak', { color: 0x9a6f45, roughness: 0.5, clearcoat: 0.16, clearcoatRoughness: 0.28, proceduralScale: 2.4, proceduralDetail: 1.0 });
+const walnut = Material.fromPreset('walnut', { color: 0x5e4028, roughness: 0.42, clearcoat: 0.22, clearcoatRoughness: 0.2 });
+const brushed = Material.fromPreset('brushedMetal', { color: 0xb9bdc1, roughness: 0.32, anisotropy: 0.8, anisotropyRotation: 0.0 });
+const steel = Material.fromPreset('steel', { color: 0x8f9498, roughness: 0.34 });
+const concrete = Material.fromPreset('concrete', { color: 0x8f8c86, roughness: 0.8, edgeWear: 0.2 });
+const jade = Material.fromPreset('jade', {
+  color: 0x3f9d70, roughness: 0.16, subsurface: 0.85, translucency: 0.38, translucencyColor: 0x7fd89a,
+  clearcoat: 0.35, clearcoatRoughness: 0.1, ior: 1.66, proceduralScale: 5.0, microBump: 0.0004,
+});
+const linen = Material.fromPreset('linen', { color: 0x3f6470, roughness: 0.88 });
+const linenWarm = Material.fromPreset('fabric', { color: 0xb98a5e, roughness: 0.9 });
+const pendantGlow = new Material({ name: 'pendant_glow', color: 0x1a1612, emissiveColor: 0xffe0b0, emissiveStrength: 14.0, roughness: 0.5, castShadow: false });
+
+// ---------- 牆體 ----------
+function wallBox(name, mat, pos, size) {
+  const g = createBeveledBox({ width: size[0], height: size[1], depth: size[2], radius: 0.008, bevelSegments: 2 });
+  const m = new Mesh(g, mat, { name });
+  m.position.set(pos[0], pos[1], pos[2]);
+  scene.add(m);
+  return m;
+}
+// 左牆：彩色（陶土紅）→ 對白牆與木地板產生色溢
+wallBox('wall_left', plasterRed, [-HX - WALL_T / 2, WALL_H / 2, 0], [WALL_T, WALL_H, 2 * HZ + 2 * WALL_T]);
+// 右牆：暖白灰泥
+wallBox('wall_right', plasterWarm, [HX + WALL_T / 2, WALL_H / 2, 0], [WALL_T, WALL_H, 2 * HZ + 2 * WALL_T]);
+// 後牆：亮白灰泥
+wallBox('wall_back', plasterWhite, [0, WALL_H / 2, -HZ - WALL_T / 2], [2 * HX + 2 * WALL_T, WALL_H, WALL_T]);
+// 前牆（相機後方）
+wallBox('wall_front', plasterWhite, [0, WALL_H / 2, HZ + WALL_T / 2], [2 * HX + 2 * WALL_T, WALL_H, WALL_T]);
+
+// 天花板（帶天窗開孔；createHoledWall 位於 XY 平面，繞 X 旋轉 +90° 攤平為水平）
+const ceilingGeo = createHoledWall({
+  width: 2 * HX + 2 * WALL_T, height: 2 * HZ + 2 * WALL_T, thickness: 0.2,
+  holes: [{ x: 0.4, y: 0.2, width: 1.7, height: 2.4 }],
+  bevel: 0.004, bevelSegments: 2,
+});
+const ceiling = new Mesh(ceilingGeo, plasterWhite, { name: 'ceiling_skylight' });
+ceiling.position.set(0, WALL_H + 0.1, 0);
+ceiling.quaternion.setFromAxisAngle(new Vec3(1, 0, 0), Math.PI / 2);
+scene.add(ceiling);
+
+// 天窗金屬格柵（拉絲金屬，於開孔上方形成細影）
+const skylightBars = [];
+{
+  const zBar = createBeveledBox({ width: 0.03, height: 0.035, depth: 2.4, radius: 0.006, bevelSegments: 2 });
+  for (const dx of [-0.45, 0.45]) skylightBars.push(transformGeometry(zBar, new Mat4().makeTranslation(0.4 + dx, WALL_H + 0.16, 0.2)));
+  const xBar = createBeveledBox({ width: 1.7, height: 0.035, depth: 0.03, radius: 0.006, bevelSegments: 2 });
+  skylightBars.push(transformGeometry(xBar, new Mat4().makeTranslation(0.4, WALL_H + 0.16, 0.2)));
+  scene.add(new Mesh(mergeGeometries(skylightBars), brushed, { name: 'skylight_bars', castShadow: true }));
+}
+
+// ---------- 木地板（7 條倒角木板，接縫清晰） ----------
+{
+  const strips = [];
+  const n = 7, pitch = (2 * HX) / n, w = pitch - 0.008;
+  for (let i = 0; i < n; i++) {
+    const x = -HX + pitch * (i + 0.5);
+    const strip = createBeveledBox({ width: w, height: 0.045, depth: 2 * HZ, radius: 0.006, bevelSegments: 2, pivot: 'bottom' });
+    strips.push(transformGeometry(strip, new Mat4().makeTranslation(x, -0.045, 0)));
+  }
+  scene.add(new Mesh(mergeGeometries(strips), oakFloor, { name: 'wood_floor' }));
+  // 底板封住木板接縫，避免光線自縫隙漏出
+  const subfloor = new Mesh(createPlane({ width: 2 * HX, depth: 2 * HZ }), new Material({ name: 'subfloor', color: 0x120f0c, roughness: 0.95 }), { name: 'subfloor' });
+  subfloor.position.set(0, -0.044, 0);
+  scene.add(subfloor);
+}
+
+// ---------- 中央展台：混凝土基座 + 翡翠雕塑 + 翡翠球 ----------
+const plinth = new Mesh(
+  createBeveledBox({ width: 0.62, height: 0.62, depth: 0.62, radius: 0.022, bevelSegments: 3, pivot: 'bottom' }),
+  concrete, { name: 'jade_plinth' },
+);
+plinth.position.set(-0.35, 0, -0.85);
+scene.add(plinth);
+
+const jadeVaseGeo = createLathe({
+  profile: [[0, 0], [0.17, 0], [0.21, 0.035], [0.25, 0.13], [0.262, 0.25], [0.23, 0.37], [0.165, 0.49], [0.1, 0.58], [0.085, 0.66], [0.12, 0.74], [0.155, 0.8], [0.125, 0.835], [0.065, 0.825], [0, 0.805]],
+  segments: 56,
+});
+const jadeVase = new Mesh(jadeVaseGeo, jade, { name: 'jade_vase' });
+jadeVase.position.set(-0.35, 0.62, -0.85);
+scene.add(jadeVase);
+const jadeOrb = new Mesh(createSphere({ radius: 0.115, widthSegments: 40, heightSegments: 20 }), jade, { name: 'jade_orb' });
+jadeOrb.position.set(0.04, 0.62 + 0.115, -0.66);
+scene.add(jadeOrb);
+
+// ---------- 布藝坐墊 ----------
+function cushion(name, pos, yaw, mat, size) {
+  const m = new Mesh(createBeveledBox({ width: size[0], height: size[1], depth: size[2], radius: 0.05, bevelSegments: 4, pivot: 'bottom' }), mat, { name });
+  m.position.set(pos[0], pos[1], pos[2]);
+  m.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), yaw);
+  scene.add(m);
+}
+cushion('cushion_a', [-1.3, 0, 0.4], 0.35, linen, [0.62, 0.13, 0.5]);
+cushion('cushion_b', [-0.55, 0, 0.72], -0.25, linenWarm, [0.58, 0.12, 0.46]);
+
+// ---------- 邊桌（胡桃木桌面 + 拉絲金屬桌腳）與桌上器皿 ----------
+const TABLE = { x: 1.72, z: -0.55, topY: 0.75, w: 1.35, d: 0.72 };
+{
+  const legGeo = createBeveledBox({ width: 0.045, height: 0.7, depth: 0.045, radius: 0.006, bevelSegments: 2, pivot: 'bottom' });
+  const legs = [];
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    legs.push(transformGeometry(legGeo, new Mat4().makeTranslation(TABLE.x + sx * (TABLE.w / 2 - 0.06), 0, TABLE.z + sz * (TABLE.d / 2 - 0.06))));
+  }
+  scene.add(new Mesh(mergeGeometries(legs), brushed, { name: 'table_legs' }));
+  const top = new Mesh(createBeveledBox({ width: TABLE.w, height: 0.05, depth: TABLE.d, radius: 0.012, bevelSegments: 3, pivot: 'bottom' }), walnut, { name: 'table_top' });
+  top.position.set(TABLE.x, TABLE.topY - 0.05, TABLE.z);
+  scene.add(top);
+}
+
+// 吸收玻璃器皿（桌上）
+const bottle = createGlassware({ type: 'bottle', height: 0.24, radius: 0.047, wall: 0.0035, segments: 48 });
+bottle.position.set(TABLE.x - 0.32, TABLE.topY, TABLE.z - 0.06);
+bottle.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), 0.5);
+scene.add(bottle);
+const tumbler = createGlassware({ type: 'tumbler', height: 0.11, radius: 0.038, wall: 0.003, segments: 48 });
+tumbler.position.set(TABLE.x - 0.06, TABLE.topY, TABLE.z + 0.17);
+scene.add(tumbler);
+const vaseGlass = createGlassware({ type: 'vase', height: 0.18, radius: 0.052, wall: 0.0035, segments: 48 });
+vaseGlass.position.set(TABLE.x + 0.2, TABLE.topY, TABLE.z - 0.08);
+scene.add(vaseGlass);
+
+// 拉絲金屬花瓶
+const metalVaseGeo = createLathe({ profile: [[0, 0], [0.06, 0], [0.086, 0.03], [0.095, 0.12], [0.07, 0.22], [0.055, 0.27], [0.06, 0.3], [0, 0.3]], segments: 40 });
+const metalVase = new Mesh(metalVaseGeo, brushed, { name: 'metal_vase' });
+metalVase.position.set(TABLE.x + 0.46, TABLE.topY, TABLE.z + 0.1);
+scene.add(metalVase);
+
+// ---------- 線性發光吊燈（拉絲金屬外殼 + 自發光擴散條 + 吊桿） ----------
+const PENDANT = { x: TABLE.x, y: 2.8, z: TABLE.z };
+{
+  const housing = new Mesh(createBeveledBox({ width: 1.08, height: 0.055, depth: 0.16, radius: 0.008, bevelSegments: 2 }), brushed, { name: 'pendant_housing' });
+  housing.position.set(PENDANT.x, PENDANT.y, PENDANT.z);
+  scene.add(housing);
+  const glow = new Mesh(createBeveledBox({ width: 0.97, height: 0.024, depth: 0.09, radius: 0.006, bevelSegments: 2 }), pendantGlow, { name: 'pendant_glow', castShadow: false });
+  glow.position.set(PENDANT.x, PENDANT.y - 0.038, PENDANT.z);
+  scene.add(glow);
+  const rodGeo = createCylinder({ radiusTop: 0.006, radiusBottom: 0.006, height: 1, radialSegments: 8 });
+  const len = WALL_H - (PENDANT.y + 0.027);
+  for (const dx of [-0.42, 0.42]) {
+    const r = new Mesh(rodGeo, steel, { name: 'pendant_rod' });
+    r.position.set(PENDANT.x + dx, PENDANT.y + 0.027 + len / 2, PENDANT.z);
+    r.scale.set(1, len, 1);
+    scene.add(r);
+  }
+}
+
+// ---------- 燈光與時段 ----------
+const sun = new Light('directional', { color: 0xfff3e0, intensity: 5.2 });
+scene.add(sun);
+const roomCenter = new Vec3(0.2, 1.2, -0.6);
+const LIGHT_PRESETS = [
+  { name: '上午', az: 35, el: 58, color: 0xfff3e0, intensity: 5.4, sky: { intensity: 0.78, mie: 0.05, rayleigh: 1.0 }, exposure: 1.12 },
+  { name: '正午', az: 10, el: 70, color: 0xfff8ee, intensity: 6.2, sky: { intensity: 0.82, mie: 0.04, rayleigh: 1.0 }, exposure: 1.0 },
+  { name: '黃昏', az: 62, el: 22, color: 0xffb067, intensity: 3.6, sky: { intensity: 0.6, mie: 0.09, rayleigh: 1.15 }, exposure: 1.18 },
+  { name: '夜晚', az: 35, el: 48, color: 0x9fb4e0, intensity: 0.0, sky: { intensity: 0.06, mie: 0.05, rayleigh: 1.0 }, exposure: 1.55 },
+];
+let lightIndex = 0;
+let renderer = null;
+let controls = null;
+
+function hexToLinear(hex) {
+  const s = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return [s(((hex >> 16) & 255) / 255), s(((hex >> 8) & 255) / 255), s((hex & 255) / 255)];
+}
+
+function applyLightPreset(i) {
+  lightIndex = ((i % LIGHT_PRESETS.length) + LIGHT_PRESETS.length) % LIGHT_PRESETS.length;
+  const t = LIGHT_PRESETS[lightIndex];
+  const az = (t.az * Math.PI) / 180, el = (t.el * Math.PI) / 180;
+  const dirToSun = new Vec3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+  // 方向光由天窗位置（0.4, 3.5, 0.2）朝場景內部投射
+  sun.position.set(0.4, WALL_H, 0.2).addScaledVector(dirToSun, 12);
+  sun.lookAt(new Vec3(0.4, WALL_H, 0.2).addScaledVector(dirToSun, -1));
+  sun.color.set(...hexToLinear(t.color));
+  sun.intensity = t.intensity;
+  if (renderer) {
+    renderer.options.exposure = t.exposure;
+    if (renderer.options.sky) {
+      renderer.options.sky.intensity = t.sky.intensity;
+      renderer.options.sky.mie = t.sky.mie;
+      renderer.options.sky.rayleigh = t.sky.rayleigh;
+    }
+    renderer.resetAccumulation();
+  }
+}
+
+// ---------- 相機視角 ----------
+const camera = new Camera({ fov: 52, near: 0.02, far: 80 });
+const VIEWS = [
+  { name: '全景', pos: [2.15, 1.62, 2.6], target: [0.0, 1.15, -1.05], fov: 58, aperture: 0 },
+  { name: '翡翠微距', pos: [0.89, 1.28, 0.95], target: [-0.33, 1.02, -0.85], fov: 30, aperture: 0.003 },
+  { name: '玻璃器皿微距', pos: [0.59, 1.06, 0.80], target: [1.76, 0.86, -0.55], fov: 30, aperture: 0.004 },
+  { name: '色溢與木地板', pos: [1.35, 1.35, 2.25], target: [-2.6, 0.85, -2.6], fov: 52, aperture: 0 },
+];
+let viewIndex = 0;
+let mode = 'pathtrace';
+
+function applyView(i) {
+  viewIndex = ((i % VIEWS.length) + VIEWS.length) % VIEWS.length;
+  const v = VIEWS[viewIndex];
+  camera.position.set(v.pos[0], v.pos[1], v.pos[2]);
+  camera.fov = v.fov;
+  camera.aperture = v.aperture;
+  camera.focusDistance = camera.position.distanceTo(new Vec3(v.target[0], v.target[1], v.target[2]));
+  camera.lookAt(v.target);
+  camera.updateMatrixWorld();
+  if (controls) controls.dispose();
+  controls = new OrbitControls(camera, canvas, {
+    target: new Vec3(v.target[0], v.target[1], v.target[2]),
+    minDistance: 0.015, maxDistance: 12, enableDamping: true, dampingFactor: 0.08,
+    rotateSpeed: 0.9, panSpeed: 0.9, zoomSpeed: 1.0, keySpeed: 0.8, keyTarget: window,
+  });
+  if (renderer) renderer.resetAccumulation();
+  updateHud();
+}
+
+function updateHud() {
+  const v = VIEWS[viewIndex];
+  const t = LIGHT_PRESETS[lightIndex];
+  hud.innerHTML =
+    `<b>${v.name}</b>　｜　模式：<b>${mode === 'pathtrace' ? 'Path Trace（漸進累積）' : 'Hybrid（即時光柵）'}</b>` +
+    `　｜　時段：<b>${t.name}</b><br>` +
+    `<span class="hint">1–4 視角 · M 切換模式 · T 時段／燈光 · 左鍵旋轉 · 右鍵/Shift 平移 · 滾輪縮放 · WASD 移動 · R 重置</span>`;
+}
+
+try {
+  renderer = new PrismRT({
+    canvas, scene, camera,
+    mode: 'pathtrace',
+    exposure: 1.12,
+    tonemap: 'agx',
+    maxBounces: 6,
+    clampIndirect: 10.0,
+    clampRadiance: 30.0,
+    denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 },
+    sky: { intensity: 0.78, mie: 0.05, rayleigh: 1.0 },
+    resolutionScale: 0.7,
+    emissiveSampling: true,
+    shadowMapSize: 2048,
+    msaa: 4,
+  });
+  await renderer.init();
+  applyLightPreset(lightIndex);
+  applyView(0);
+  loading.style.display = 'none';
+  renderer.onUpdate = (dt) => { if (controls) controls.update(dt); };
+  renderer.start();
+  window.__interior = { renderer, scene, camera, jadeVase, bottle };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === 'KeyM') {
+      mode = mode === 'pathtrace' ? 'hybrid' : 'pathtrace';
+      renderer.setMode(mode);
+      if (mode === 'pathtrace') renderer.resetAccumulation();
+      updateHud();
+    } else if (e.code === 'KeyT') {
+      applyLightPreset(lightIndex + 1);
+      updateHud();
+    } else if (e.code.startsWith('Digit')) {
+      const n = Number(e.code.slice(5));
+      if (n >= 1 && n <= VIEWS.length) applyView(n - 1);
+    }
+  });
+} catch (err) {
+  loading.style.display = 'flex';
+  loading.textContent = '初始化失敗：' + (err && err.message ? err.message : String(err));
+  console.error(err);
+  window.__interiorError = err;
+}
+</script>
+</body>
+</html>

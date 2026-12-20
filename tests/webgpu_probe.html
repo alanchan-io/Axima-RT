@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>PrismRT WebGPU probe</title></head>
+<body>
+<pre id="out">probing...</pre>
+<script>
+(async () => {
+  const out = document.getElementById('out');
+  const lines = [];
+  lines.push('ua: ' + navigator.userAgent);
+  lines.push('has navigator.gpu: ' + (!!navigator.gpu));
+  if (!navigator.gpu) { out.textContent = lines.join('\n'); return; }
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    lines.push('adapter: ' + (adapter ? 'ok' : 'null'));
+    if (adapter) {
+      const info = adapter.info || {};
+      lines.push('vendor: ' + info.vendor + ' | architecture: ' + info.architecture + ' | device: ' + info.device + ' | description: ' + info.description);
+      lines.push('features: ' + [...adapter.features].join(', '));
+      const lim = {};
+      for (const k of ['maxStorageBuffersPerShaderStage','maxStorageTexturesPerShaderStage','maxSampledTexturesPerShaderStage','maxSamplersPerShaderStage','maxBindGroups','maxComputeWorkgroupsPerDimension','maxTextureDimension2D','maxTextureDimension3D']) lim[k] = adapter.limits[k];
+      lines.push('limits: ' + JSON.stringify(lim));
+      const device = await adapter.requestDevice();
+      lines.push('device: ok');
+      device.lost.then(i => lines.push('lost: ' + i.reason + ' ' + i.message));
+    }
+  } catch (e) { lines.push('error: ' + e.message); }
+  out.textContent = lines.join('\n');
+  window.__probeDone = true;
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,458 @@
+// PrismRT pathtrace.wgsl — Compute 路徑追蹤：NEE + MIS、Uber BSDF（介電/吸收/色散/薄透射/SSS）、G-Buffer、Ping-Pong 累積
+// 組裝順序：common.wgsl + procedural.wgsl + bsdf.wgsl + bvh.wgsl + 本檔
+
+@group(0) @binding(0) var<uniform> camera: CameraUBO;
+@group(0) @binding(1) var<uniform> params: FrameParams;
+@group(0) @binding(2) var<storage, read> vertices: array<Vertex>;
+@group(0) @binding(3) var<storage, read> triIndices: array<u32>;
+@group(0) @binding(4) var<storage, read> blasNodes: array<BVHNode>;
+@group(0) @binding(5) var<storage, read> tlasNodes: array<BVHNode>;
+@group(0) @binding(6) var<storage, read> instances: array<Instance>;
+@group(0) @binding(7) var<storage, read> materials: array<Material>;
+@group(0) @binding(8) var<storage, read> lights: array<Light>;
+@group(0) @binding(9) var<storage, read> emissiveTris: array<EmissiveTri>;
+@group(0) @binding(10) var accumPrev: texture_2d<f32>;
+@group(0) @binding(11) var atlasAlbedo: texture_2d<f32>;
+@group(0) @binding(12) var atlasNormal: texture_2d<f32>;
+@group(0) @binding(13) var atlasOrm: texture_2d<f32>;
+@group(0) @binding(14) var noiseTex: texture_3d<f32>;
+@group(0) @binding(15) var noiseSampler: sampler;
+@group(0) @binding(16) var accumOut: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(17) var gbufNormalDepth: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(18) var gbufAlbedo: texture_storage_2d<rgba32float, write>;
+
+// ---------------- 相機射線（薄透鏡景深） ----------------
+
+fn cameraRay(pixel: vec2f, jitter: vec2f, u1: f32, u2: f32) -> LensSample {
+  let sx = (pixel.x + jitter.x) * camera.resolution.z; // /W
+  let sy = (pixel.y + jitter.y) * camera.resolution.w; // /H
+  let ndcX = sx * 2.0 - 1.0;
+  let ndcY = 1.0 - sy * 2.0;
+  let tanY = camera.tanHalfFovY;
+  let dir = normalize(
+    camera.camRight.xyz * (ndcX * camera.aspect * tanY) +
+    camera.camUp.xyz * (ndcY * tanY) +
+    camera.camForward.xyz
+  );
+  let aperture = camera.lens.x;
+  if (aperture <= 0.0) {
+    return LensSample(camera.camPos.xyz, dir);
+  }
+  let focusDist = max(camera.lens.y, 1e-4);
+  let cosF = max(dot(dir, camera.camForward.xyz), 1e-4);
+  let focalPoint = camera.camPos.xyz + dir * (focusDist / cosF);
+  let disk = sampleDisk(u1, u2) * aperture;
+  let origin = camera.camPos.xyz + camera.camRight.xyz * disk.x + camera.camUp.xyz * disk.y;
+  return LensSample(origin, normalize(focalPoint - origin));
+}
+
+
+fn emissionClamp(c: vec3f, maxL: f32) -> vec3f {
+  if (maxL <= 0.0) {
+    return c;
+  }
+  let l = luminance(c);
+  if (l > maxL) {
+    return c * (maxL / l);
+  }
+  return c;
+}
+
+fn sampleAnalyticLights(s: Surface, worldPos: vec3f, uLight: f32, u1: f32, u2: f32) -> vec3f {
+  let nL = params.info.z;
+  if (nL == 0u) {
+    return vec3f(0.0);
+  }
+  let idx = min(u32(uLight * f32(nL)), nL - 1u);
+  let light = lights[idx];
+  if (light.params.w < 0.5) {
+    return vec3f(0.0);
+  }
+  var wi = vec3f(0.0, 1.0, 0.0);
+  var E = vec3f(0.0);
+  var maxDist: f32 = 1e9;
+  if (light.lightType == 0u) {
+    let toSun = safeNormalize(-light.direction, vec3f(0.0, 1.0, 0.0));
+    let angDeg = max(params.skySun.w, 0.0);
+    if (angDeg > 0.0) {
+      let cosMax = cos(angDeg * 0.0174532925199433);
+      let local = sampleUniformCone(u1, u2, cosMax);
+      wi = safeNormalize(buildONB(toSun) * local, toSun);
+    } else {
+      wi = toSun;
+    }
+    E = light.color.rgb;
+  } else {
+    let toL = light.position - worldPos;
+    let d2 = max(dot(toL, toL), 1e-6);
+    let d = sqrt(d2);
+    wi = toL / d;
+    var atten = 1.0 / d2;
+    if (light.range > 0.0) {
+      let w = clamp(1.0 - d2 / (light.range * light.range), 0.0, 1.0);
+      atten = atten * w * w;
+    }
+    if (light.lightType == 2u) {
+      let dirN = safeNormalize(light.direction, vec3f(0.0, -1.0, 0.0));
+      let cosA = dot(-wi, dirN);
+      atten = atten * smoothstep(light.params.x, light.params.y, cosA);
+    }
+    E = light.color.rgb * atten;
+    maxDist = d;
+  }
+  if (maxComponent3(E) <= 0.0) {
+    return vec3f(0.0);
+  }
+  let cosL = abs(dot(effectiveShadingN(s, wi), wi));
+  if (cosL <= 1e-5) {
+    return vec3f(0.0);
+  }
+  let f = evalOpaqueBsdf(s, wi);
+  if (maxComponent3(f) <= 0.0) {
+    return vec3f(0.0);
+  }
+  let eps = rayEps(worldPos, 0.0);
+  let offN = select(-s.geomN, s.geomN, dot(s.geomN, wi) >= 0.0);
+  let sh = traceShadow(worldPos + offN * eps, wi, max(maxDist - eps, 0.0));
+  if (maxComponent3(sh) <= 0.0) {
+    return vec3f(0.0);
+  }
+  return f * (cosL * 1.0) * E * sh;
+}
+
+fn sampleEmissiveNEE(s: Surface, worldPos: vec3f, rng: ptr<function, Rng>) -> vec3f {
+  let count = params.info.w;
+  if (count == 0u) {
+    return vec3f(0.0);
+  }
+  let selProb = params.emissive.y;
+  let totalArea = max(params.emissive.x, 1e-6);
+  let idx = sampleEmissiveIndex(rngFloat(rng), count);
+  if (idx < 0) {
+    return vec3f(0.0);
+  }
+  let tri = emissiveTris[u32(idx)];
+  let p0 = tri.p0.xyz;
+  let p1 = tri.p1.xyz;
+  let p2 = tri.p2.xyz;
+  let r1 = sqrt(rngFloat(rng));
+  let r2 = rngFloat(rng);
+  let b0 = 1.0 - r1;
+  let b1 = r1 * (1.0 - r2);
+  let b2 = r1 * r2;
+  let lp = p0 * b0 + p1 * b1 + p2 * b2;
+  let toL = lp - worldPos;
+  let d2 = max(dot(toL, toL), 1e-10);
+  let d = sqrt(d2);
+  let wi = toL / d;
+  let triN = safeNormalize(cross(p1 - p0, p2 - p0), vec3f(0.0, 1.0, 0.0));
+  let faceN = select(-triN, triN, dot(triN, -wi) >= 0.0);
+  let cosLight = dot(faceN, -wi);
+  if (cosLight <= 1e-4) {
+    return vec3f(0.0);
+  }
+  let cosL = abs(dot(effectiveShadingN(s, wi), wi));
+  if (cosL <= 1e-5) {
+    return vec3f(0.0);
+  }
+  let f = evalOpaqueBsdf(s, wi);
+  if (maxComponent3(f) <= 0.0) {
+    return vec3f(0.0);
+  }
+  let eps = rayEps(worldPos, 0.0);
+  let offN = select(-s.geomN, s.geomN, dot(s.geomN, wi) >= 0.0);
+  let sh = traceShadow(worldPos + offN * eps, wi, max(d - eps * 2.0, 0.0));
+  if (maxComponent3(sh) <= 0.0) {
+    return vec3f(0.0);
+  }
+  let pdfLightSolid = selProb * d2 / (totalArea * max(cosLight, 1e-4));
+  let pdfBsdf = opaqueBsdfPdf(s, wi);
+  let wMis = powerHeuristic(pdfLightSolid, pdfBsdf);
+  return f * tri.emission.rgb * ((cosL / max(pdfLightSolid, 1e-9)) * sh * wMis);
+}
+
+// 對「被列入 emissiveTris 的實例」在 BSDF 命中時計算 MIS 權重
+fn emissiveHitMisWeightFull(inst: Instance, hit: HitInfo, rayDir: vec3f, prevPdf: f32) -> f32 {
+  if ((inst.instMeta.z & 4u) == 0u || (params.flags.x & 4u) == 0u || params.info.w == 0u) {
+    return 1.0;
+  }
+  let v0 = triVertex(hit.triId, 0u);
+  let v1 = triVertex(hit.triId, 1u);
+  let v2 = triVertex(hit.triId, 2u);
+  let nLocal = cross(v1 - v0, v2 - v0);
+  let detL = dot(inst.l2w0.xyz, cross(inst.l2w1.xyz, inst.l2w2.xyz));
+  var nW = vec3f(
+    dot(inst.w2l0.xyz, nLocal),
+    dot(inst.w2l1.xyz, nLocal),
+    dot(inst.w2l2.xyz, nLocal)
+  );
+  nW = safeNormalize(nW, vec3f(0.0, 1.0, 0.0)) * select(-1.0, 1.0, detL >= 0.0);
+  let cosLight = abs(dot(nW, rayDir));
+  if (cosLight <= 1e-5) {
+    return 1.0;
+  }
+  let totalArea = max(params.emissive.x, 1e-6);
+  let pdfLightSolid = params.emissive.y * hit.t * hit.t / (totalArea * cosLight);
+  return powerHeuristic(pdfLightSolid, prevPdf);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let W = u32(params.viewport.x);
+  let H = u32(params.viewport.y);
+  if (gid.x >= W || gid.y >= H) {
+    return;
+  }
+  let pix = vec2i(gid.xy);
+  let px = vec2f(f32(gid.x), f32(gid.y));
+  let sampleIdx = params.info.x;
+  let maxBounces = params.info.y;
+
+  let pidx = gid.x + gid.y * W;
+  var rng = rngInit(pcgHash(pidx * 1973u + 1u) ^ pcgHash(sampleIdx * 9277u + params.flags.y * 26699u + 7u));
+  let rotA = rngFloat(&rng);
+  let rotB = rngFloat(&rng);
+
+  // 亞像素抖動：R2 低差異序列 + 每像素隨機旋轉
+  let g2: f32 = 1.324717957244746;
+  let jx = fract(0.5 + f32(sampleIdx) * (1.0 / g2) + rotA);
+  let jy = fract(0.5 + f32(sampleIdx) * (1.0 / (g2 * g2)) + rotB);
+  let cam = cameraRay(px, vec2f(jx, jy), rngFloat(&rng), rngFloat(&rng));
+  var ro = cam.origin;
+  var rd = cam.dir;
+  let primaryDir = rd;
+
+  var L = vec3f(0.0);
+  var throughput = vec3f(1.0);
+  var inMedium = false;
+  var mediumSigma = vec3f(0.0);
+  var lastSpecular = true;
+  var prevPdf: f32 = 0.0;
+  var depthWritten = false;
+  var skipInst: u32 = 0xFFFFFFFFu;
+  var isFirstInteraction = true;
+
+  let nLights = params.info.z;
+  let nEmissive = params.info.w;
+  let selProb = params.emissive.y;
+
+  for (var bounce: i32 = 0; bounce < i32(maxBounces); bounce = bounce + 1) {
+    let tMin: f32 = select(1e-6, 0.0, bounce == 0);
+    let hit = traceClosest(ro, rd, tMin, 1e9, skipInst);
+    skipInst = 0xFFFFFFFFu;
+    if (!hit.hit) {
+      let skyCol = skyRadiance(rd);
+      if (isFirstInteraction && !depthWritten) {
+        textureStore(gbufNormalDepth, pix, vec4f(0.0, 0.0, 1.0, 1e6));
+        textureStore(gbufAlbedo, pix, vec4f(sanitizeColor(skyCol), 1.0));
+        depthWritten = true;
+      }
+      L = L + throughput * skyCol;
+      break;
+    }
+
+    let tHit = hit.t;
+    if (inMedium) {
+      throughput = throughput * beerLambertTransmittance(mediumSigma, tHit);
+    }
+
+    let worldPos = ro + rd * tHit;
+    let inst = instances[hit.instanceId];
+    let instFlags = inst.instMeta.z;
+
+    let vs = sampleHitVertex(hit.triId, hit.u, hit.v);
+    let nL = vs.normal;
+    // 法線轉換：(M⁻¹)ᵀ n；w2l0..2 存的是反矩陣的「列」，故取列的線性組合（等價於列向量乘 Wᵀ）
+    var nW = nL.x * inst.w2l0.xyz + nL.y * inst.w2l1.xyz + nL.z * inst.w2l2.xyz;
+    nW = safeNormalize(nW, vec3f(0.0, 1.0, 0.0));
+    var tW = vec3f(
+      dot(inst.l2w0.xyz, vs.tangent.xyz),
+      dot(inst.l2w1.xyz, vs.tangent.xyz),
+      dot(inst.l2w2.xyz, vs.tangent.xyz)
+    );
+    tW = safeNormalize(tW, vec3f(1.0, 0.0, 0.0));
+    let detL = dot(inst.l2w0.xyz, cross(inst.l2w1.xyz, inst.l2w2.xyz));
+    let handed = select(-1.0, 1.0, detL >= 0.0) * vs.tangent.w;
+    let tangentW = vec4f(tW, handed);
+
+    // 幾何法線面向射線側
+    var gN = nW;
+    if (dot(gN, rd) > 0.0) {
+      gN = -gN;
+    }
+    let V = -rd;
+
+    let inp = SurfaceInput(
+      inst.instMeta.x,
+      inst.instMeta.w,
+      worldPos,
+      gN,
+      tangentW,
+      vs.uv,
+      vs.curvature,
+      V,
+      (instFlags & 2u) != 0u,
+      isFirstInteraction
+    );
+    let s = buildSurface(inp);
+
+    // 隨機覆蓋（opacity < 1）：以機率 opacity 著色，否則射線直穿並維持 primary 狀態
+    let isPrimary = isFirstInteraction;
+    if (s.opacity < 0.999 && bounce + 1 < i32(maxBounces)) {
+      if (rngFloat(&rng) >= s.opacity) {
+        ro = worldPos + rd * max(rayEps(worldPos, tHit) * 2.0, 1e-4);
+        lastSpecular = true;
+        prevPdf = 0.0;
+        continue;
+      }
+    }
+    isFirstInteraction = false;
+
+    let nView = s.guideN;
+    if (isPrimary && !depthWritten) {
+      let d = tHit * max(dot(primaryDir, camera.camForward.xyz), 1e-4);
+      textureStore(gbufNormalDepth, pix, vec4f(sanitizeColor(nView), d));
+      let gAlbedo = sanitizeColor(s.albedo * s.ao);
+      textureStore(gbufAlbedo, pix, vec4f(gAlbedo, clamp(s.roughness, 0.0, 1.0)));
+      depthWritten = true;
+    }
+
+    // ---- 發光（含 MIS） ----
+    let emission = s.emissive;
+    if (maxComponent3(emission) > 0.0) {
+      if (isPrimary) {
+        L = L + throughput * emission;
+      } else if (lastSpecular) {
+        L = L + throughput * emission;
+      } else {
+        let wMis = emissiveHitMisWeightFull(inst, hit, rd, prevPdf);
+        L = L + throughput * emission * wMis;
+      }
+    }
+
+    // ---- NEE ----
+    if (nLights > 0u || nEmissive > 0u) {
+      var nee = vec3f(0.0);
+      var chooseEmissive = false;
+      if (nEmissive > 0u && nLights > 0u) {
+        chooseEmissive = rngFloat(&rng) < selProb;
+      } else if (nEmissive > 0u) {
+        chooseEmissive = true;
+      }
+      if (chooseEmissive) {
+        nee = sampleEmissiveNEE(s, worldPos, &rng);
+      } else {
+        let c = sampleAnalyticLights(s, worldPos, rngFloat(&rng), rngFloat(&rng), rngFloat(&rng));
+        nee = c / max(1.0 - selProb, 1e-4);
+      }
+      if (!isPrimary) {
+        nee = emissionClamp(nee, params.clamp.x);
+      }
+      L = L + throughput * nee;
+    }
+
+    if (bounce == i32(maxBounces) - 1) {
+      break;
+    }
+
+    // ---- 取樣下一事件 ----
+    var wi = vec3f(0.0, 1.0, 0.0);
+    var weight = vec3f(0.0);
+    var pdfVal: f32 = 0.0;
+    var isSpecular = false;
+    var ok = true;
+
+    let opaqueW = 1.0 - s.transmission;
+    var doGlass = false;
+    if (s.transmission > 0.0) {
+      let r = rngFloat(&rng);
+      doGlass = r < s.transmission;
+    }
+
+    if (doGlass) {
+      var iorEff = s.ior;
+      var dispWeight = vec3f(1.0);
+      if (s.dispersion > 0.0) {
+        let ch = rngNextU32(&rng) % 3u;
+        var offs: f32 = 0.0;
+        if (ch == 0u) { offs = -0.006 * s.dispersion; dispWeight = vec3f(3.0, 0.0, 0.0); }
+        else if (ch == 1u) { offs = 0.0; dispWeight = vec3f(0.0, 3.0, 0.0); }
+        else { offs = 0.006 * s.dispersion; dispWeight = vec3f(0.0, 0.0, 3.0); }
+        iorEff = max(1.01, s.ior + offs);
+      }
+      let entering = !inMedium;
+      let gs = sampleDielectric(s, entering, iorEff, &rng);
+      wi = gs.dir;
+      weight = gs.weight * dispWeight / max(s.transmission, 1e-4);
+      if (s.thickness > 0.0) {
+        // 薄片玻璃視為單一介面：吸收一次，並跳過同一實例的背面（否則封閉薄殼會重複吸收）
+        let sigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);
+        let cosT = max(abs(dot(wi, s.N)), 0.05);
+        weight = weight * beerLambertTransmittance(sigma, s.thickness / cosT);
+        if (gs.transmitted) {
+          skipInst = hit.instanceId;
+        }
+      } else if (gs.transmitted) {
+        if (entering) {
+          inMedium = true;
+          mediumSigma = absorptionSigma(s.attenuationColor, s.attenuationDistance);
+        } else {
+          inMedium = false;
+          mediumSigma = vec3f(0.0);
+        }
+      }
+      isSpecular = true;
+    } else {
+      let bs = sampleOpaqueBsdf(s, &rng);
+      wi = bs.wi;
+      weight = bs.weight;
+      pdfVal = bs.pdf;
+      if (s.transmission > 0.0) {
+        weight = weight / max(opaqueW, 1e-4);
+      }
+      ok = bs.ok;
+    }
+
+    if (!ok) {
+      break;
+    }
+    let wl = maxComponent3(weight);
+    if (!(wl >= 0.0) || wl > 1e12) {
+      break;
+    }
+    throughput = throughput * weight;
+    if (maxComponent3(throughput) < 1e-5) {
+      break;
+    }
+
+    prevPdf = pdfVal;
+    lastSpecular = isSpecular;
+
+    // Russian roulette
+    if (bounce + 1 >= i32(params.flags.z) && params.clamp.z > 0.0) {
+      let p = clamp(maxComponent3(throughput) * params.clamp.z, 0.05, 0.95);
+      if (rngFloat(&rng) > p) {
+        break;
+      }
+      throughput = throughput / p;
+    }
+
+    let offEps = rayEps(worldPos, tHit);
+    let offN = select(-s.geomN, s.geomN, dot(s.geomN, wi) >= 0.0);
+    ro = worldPos + offN * offEps;
+    rd = safeNormalize(wi, vec3f(0.0, 1.0, 0.0));
+  }
+
+  var finalColor = L;
+  if (params.clamp.y > 0.0) {
+    finalColor = emissionClamp(finalColor, params.clamp.y);
+  }
+  finalColor = sanitizeColor(finalColor);
+
+  var acc = finalColor;
+  if (sampleIdx > 0u) {
+    let prev = textureLoad(accumPrev, pix, 0).rgb;
+    acc = mix(prev, finalColor, 1.0 / (f32(sampleIdx) + 1.0));
+  }
+  textureStore(accumOut, pix, vec4f(sanitizeColor(acc), 1.0));
+}
