@@ -9,6 +9,8 @@ export * from './core/texture_atlas.js';
 export * from './core/bvh.js';
 export * from './core/procedural_noise.js';
 export * from './core/controls.js';
+export * from './core/animation.js';
+export * from './core/skinning.js';
 
 export * from './builders/arch_builder.js';
 export * from './builders/hard_surface_builder.js';
@@ -16,6 +18,7 @@ export * from './builders/botany_builder.js';
 export * from './builders/env_builder.js';
 export * from './importers/obj_loader.js';
 export * from './importers/glb_loader.js';
+export * from './exporters/glb_exporter.js';
 
 import { PrismRT } from './renderer/renderer.js';
 import { registerMaterialPreset, registerProceduralTexture } from './core/material.js';

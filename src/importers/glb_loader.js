@@ -1,10 +1,12 @@
 // PrismRT glTF 2.0 二進位（GLB）載入器：純 CPU 解析、影像解碼可注入（契約見 AGENTS.md §10、§12）
 
-import { Mat4, computeNormals, computeCurvature } from '../core/math.js';
+import { Mat4, Vec3, radToDeg, computeNormals, computeCurvature } from '../core/math.js';
 import { Geometry } from '../core/geometry.js';
 import { Material } from '../core/material.js';
-import { Group, Mesh } from '../core/scene.js';
+import { Group, Mesh, Light } from '../core/scene.js';
 import { TextureAtlas } from '../core/texture_atlas.js';
+import { AnimationClip } from '../core/animation.js';
+import { Bone, SkinnedMesh } from '../core/skinning.js';
 
 const GLB_MAGIC = 0x46546c67;
 const GLB_VERSION = 2;
@@ -20,7 +22,7 @@ const COMPONENT_TYPES = {
   5126: { size: 4, read: (dv, o) => dv.getFloat32(o, true), ArrayCtor: Float32Array, name: 'FLOAT' },
 };
 
-const ACCESSOR_TYPES = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+const ACCESSOR_TYPES = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 
 const WRAP_REPEAT = 10497;
 const WRAP_CLAMP = 33071;
@@ -28,31 +30,52 @@ const WRAP_MIRRORED = 33648;
 
 const SUPPORTED_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
-// 已認識的擴充；其中除 emissive_strength / EXT_texture_webp 外皆不支援，於使用處或 extensionsUsed 發出固定 warning
+// 已實作的擴充：不發 warning
+const SUPPORTED_EXTENSIONS = new Set([
+  'KHR_materials_emissive_strength',
+  'KHR_materials_transmission',
+  'KHR_materials_volume',
+  'KHR_materials_ior',
+  'KHR_materials_clearcoat',
+  'KHR_materials_sheen',
+  'KHR_materials_unlit',
+  'KHR_lights_punctual',
+  'KHR_texture_basisu',
+  'EXT_texture_webp',
+]);
+
+// 已認識但未支援（使用處發固定 warning）；其餘為未知擴充
 const KNOWN_EXTENSIONS = new Set([
   'KHR_materials_emissive_strength',
-  'KHR_draco_mesh_compression',
-  'KHR_texture_basisu',
-  'KHR_texture_transform',
+  'KHR_materials_transmission',
+  'KHR_materials_volume',
+  'KHR_materials_ior',
+  'KHR_materials_clearcoat',
+  'KHR_materials_sheen',
+  'KHR_materials_unlit',
   'KHR_lights_punctual',
+  'KHR_texture_basisu',
+  'EXT_texture_webp',
+  'KHR_draco_mesh_compression',
+  'KHR_texture_transform',
   'EXT_meshopt_compression',
   'EXT_mesh_gpu_instancing',
-  'EXT_texture_webp',
 ]);
 
 const WARN = Object.freeze({
   draco: 'KHR_draco_mesh_compression is not supported; primitive skipped',
-  basisu: 'KHR_texture_basisu is not supported; texture skipped',
-  ktx2: 'KTX2 images are not supported; skipped',
   textureTransform: 'KHR_texture_transform is not supported; texture transform ignored',
-  lights: 'KHR_lights_punctual is not supported; lights ignored',
   meshopt: 'EXT_meshopt_compression is not supported; compressed data skipped',
   gpuInstancing: 'EXT_mesh_gpu_instancing is not supported; ignored',
-  morph: 'Morph targets are not supported; ignored',
-  skins: 'Skins are not supported; static mesh loaded',
-  animations: 'Animations are not supported; static pose loaded',
   noDecoder: 'no image decoder available; textures skipped',
 });
+
+// KTX2 未壓縮 RGBA8 格式
+const KTX2_VK_FORMAT_R8G8B8A8_UNORM = 37;
+const KTX2_VK_FORMAT_R8G8B8A8_SRGB = 43;
+const KTX2_HEADER_BYTES = 80;
+const KTX2_LEVEL_ENTRY_BYTES = 24;
+const MAX_SPOT_ANGLE_DEG = 89.5;
 
 function _isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -201,20 +224,99 @@ function _sniffMime(bytes) {
   return null;
 }
 
+// ---------- KTX2 ----------
+
+function _ktx2View(input) {
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  throw new Error('PrismRT: readKtx2 requires an ArrayBuffer or Uint8Array');
+}
+
+function _readU64(dv, offset, label) {
+  const lo = dv.getUint32(offset, true);
+  const hi = dv.getUint32(offset + 4, true);
+  if (hi > 0x1fffff) throw new Error(`PrismRT: invalid KTX2 ${label} (out of range)`);
+  const value = hi * 0x100000000 + lo;
+  if (!Number.isSafeInteger(value)) throw new Error(`PrismRT: invalid KTX2 ${label} (out of range)`);
+  return value;
+}
+
+/**
+ * 解析 KTX2 容器標頭與 level 0 索引。
+ * vkFormat 37/43（RGBA8 UNORM/SRGB）且 supercompression 0 時，data 為 level 0 緊密排列的 RGBA8 像素（width*height*4）；
+ * 其餘格式 data 為 null（由呼叫端委派 decodeKtx2 hook 或警告跳過）；可解碼但 level 資料不足時 error 為原因字串。
+ * @param {ArrayBuffer|ArrayBufferView} bytes
+ * @returns {{width:number, height:number, vkFormat:number, supercompression:number, levelCount:number, levelByteOffset:number, levelByteLength:number, data:Uint8Array|null, error:string|null}}
+ */
+export function readKtx2(bytes) {
+  const u8 = _ktx2View(bytes);
+  if (u8.length < 12) throw new Error(`PrismRT: invalid KTX2 data: ${u8.length} bytes is shorter than the 12-byte identifier`);
+  if (!_isKtx2(u8)) throw new Error('PrismRT: invalid KTX2 identifier');
+  if (u8.length < KTX2_HEADER_BYTES) {
+    throw new Error(`PrismRT: invalid KTX2 data: ${u8.length} bytes is shorter than the ${KTX2_HEADER_BYTES}-byte header`);
+  }
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const vkFormat = dv.getUint32(12, true);
+  const width = dv.getUint32(20, true);
+  const height = dv.getUint32(24, true);
+  const levelCountRaw = dv.getUint32(40, true);
+  const supercompression = dv.getUint32(44, true);
+  if (width === 0 || height === 0) throw new Error(`PrismRT: invalid KTX2 dimensions ${width}x${height}`);
+  // 規格：levelCount 為 0 時視為僅 level 0
+  const levelCount = levelCountRaw === 0 ? 1 : levelCountRaw;
+  if (levelCount > 64) throw new Error(`PrismRT: invalid KTX2 levelCount ${levelCountRaw}`);
+  const levelIndexBytes = levelCount * KTX2_LEVEL_ENTRY_BYTES;
+  if (KTX2_HEADER_BYTES + levelIndexBytes > u8.length) {
+    throw new Error(`PrismRT: invalid KTX2 data: level index (${levelIndexBytes} bytes at offset ${KTX2_HEADER_BYTES}) exceeds file length ${u8.length}`);
+  }
+  const levelByteOffset = _readU64(dv, KTX2_HEADER_BYTES, 'level 0 byteOffset');
+  const levelByteLength = _readU64(dv, KTX2_HEADER_BYTES + 8, 'level 0 byteLength');
+  if (levelByteOffset + levelByteLength > u8.length) {
+    throw new Error(`PrismRT: invalid KTX2 data: level 0 range [${levelByteOffset}, ${levelByteOffset + levelByteLength}) exceeds file length ${u8.length}`);
+  }
+  const result = {
+    width,
+    height,
+    vkFormat,
+    supercompression,
+    levelCount: levelCountRaw,
+    levelByteOffset,
+    levelByteLength,
+    data: null,
+    error: null,
+  };
+  if (supercompression === 0 && (vkFormat === KTX2_VK_FORMAT_R8G8B8A8_UNORM || vkFormat === KTX2_VK_FORMAT_R8G8B8A8_SRGB)) {
+    const required = width * height * 4;
+    if (!Number.isSafeInteger(required)) {
+      result.error = `dimensions ${width}x${height} exceed supported size`;
+      return result;
+    }
+    if (levelByteLength < required) {
+      result.error = `level 0 byteLength ${levelByteLength} is smaller than ${required} required for ${width}x${height} RGBA8`;
+      return result;
+    }
+    result.data = u8.slice(levelByteOffset, levelByteOffset + required);
+  }
+  return result;
+}
+
 // ---------- 容器解析（12-byte header + chunks） ----------
 
 function _normalizeParseOptions(options) {
   if (options === undefined) options = {};
   if (!_isPlainObject(options)) throw new Error('PrismRT: parseGLB options must be an object');
-  const { decodeImage, atlasMaxSize = 4096, baseUrl = null } = options;
+  const { decodeImage, decodeKtx2, atlasMaxSize = 4096, baseUrl = null } = options;
   if (decodeImage !== undefined && decodeImage !== null && typeof decodeImage !== 'function') {
     throw new Error('PrismRT: parseGLB decodeImage must be a function');
+  }
+  if (decodeKtx2 !== undefined && decodeKtx2 !== null && typeof decodeKtx2 !== 'function') {
+    throw new Error('PrismRT: parseGLB decodeKtx2 must be a function');
   }
   if (!Number.isInteger(atlasMaxSize) || atlasMaxSize < 16 || (atlasMaxSize & (atlasMaxSize - 1)) !== 0) {
     throw new Error(`PrismRT: parseGLB atlasMaxSize must be a power of two >= 16 (got ${atlasMaxSize})`);
   }
   if (baseUrl !== null && typeof baseUrl !== 'string') throw new Error('PrismRT: parseGLB baseUrl must be a string');
-  return { decodeImage: decodeImage ?? null, atlasMaxSize, baseUrl };
+  return { decodeImage: decodeImage ?? null, decodeKtx2: decodeKtx2 ?? null, atlasMaxSize, baseUrl };
 }
 
 function _toByteView(input) {
@@ -338,11 +440,9 @@ function _emitTopLevelWarnings(ctx) {
   if (!Array.isArray(extUsed)) throw new Error('PrismRT: glTF "extensionsUsed" must be an array');
   if (!Array.isArray(extRequired)) throw new Error('PrismRT: glTF "extensionsRequired" must be an array');
   const notifyExtension = (ext) => {
-    if (ext === 'KHR_materials_emissive_strength' || ext === 'EXT_texture_webp') return;
+    if (SUPPORTED_EXTENSIONS.has(ext)) return;
     if (ext === 'KHR_draco_mesh_compression') return ctx.warn(WARN.draco);
-    if (ext === 'KHR_texture_basisu') return ctx.warn(WARN.basisu);
     if (ext === 'KHR_texture_transform') return ctx.warn(WARN.textureTransform);
-    if (ext === 'KHR_lights_punctual') return ctx.warn(WARN.lights);
     if (ext === 'EXT_meshopt_compression') return ctx.warn(WARN.meshopt);
     if (ext === 'EXT_mesh_gpu_instancing') return ctx.warn(WARN.gpuInstancing);
     return _unknownExtensionWarn(ctx, ext);
@@ -358,8 +458,6 @@ function _emitTopLevelWarnings(ctx) {
     if (!_isPlainObject(json.extensions)) throw new Error('PrismRT: glTF "extensions" must be an object');
     for (const key of Object.keys(json.extensions)) notifyExtension(key);
   }
-  if (ctx.animations.length > 0) ctx.warn(WARN.animations);
-  if (ctx.skins.length > 0) ctx.warn(WARN.skins);
 }
 
 // ---------- bufferView / accessor ----------
@@ -538,10 +636,29 @@ function _combineOrm(occImg, mrImg) {
   return { width, height, data: out };
 }
 
+function _validateDecodedImage(decoded, imageIndex, label) {
+  // 解碼器回傳形狀錯誤屬於呼叫端契約違反，大聲失敗
+  if (!decoded || typeof decoded !== 'object') {
+    throw new Error(`PrismRT: ${label} must resolve to { width, height, data } for image ${imageIndex}`);
+  }
+  const { width, height, data } = decoded;
+  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+    throw new Error(`PrismRT: ${label} returned invalid dimensions (${width}x${height}) for image ${imageIndex}`);
+  }
+  if (!(data instanceof Uint8Array) && !(data instanceof Uint8ClampedArray)) {
+    throw new Error(`PrismRT: ${label} data for image ${imageIndex} must be a Uint8Array or Uint8ClampedArray`);
+  }
+  if (data.length !== width * height * 4) {
+    throw new Error(`PrismRT: ${label} data length ${data.length} for image ${imageIndex} must equal width*height*4 (${width * height * 4})`);
+  }
+  return { width, height, data };
+}
+
 class _AtlasPacker {
-  constructor(ctx, decodeImage, atlasMaxSize, baseUrl) {
+  constructor(ctx, decodeImage, atlasMaxSize, baseUrl, decodeKtx2 = null) {
     this.ctx = ctx;
     this.decodeImage = decodeImage;
+    this.decodeKtx2 = decodeKtx2;
     this.atlasMaxSize = atlasMaxSize;
     this.baseUrl = baseUrl;
     this.atlases = { albedo: null, normal: null, orm: null };
@@ -604,7 +721,6 @@ class _AtlasPacker {
         bytes = parsed.bytes;
         if (!mimeType && parsed.mimeType) mimeType = parsed.mimeType;
       } else {
-        if (/\.ktx2($|[?#])/i.test(uri)) { ctx.warn(WARN.ktx2); return null; }
         if (typeof fetch !== 'function') {
           ctx.warn(`External image URI "${uri}" cannot be fetched (fetch unavailable); skipped`);
           return null;
@@ -643,8 +759,8 @@ class _AtlasPacker {
 
     if (!bytes || bytes.length === 0) { ctx.warn(`Image ${imageIndex} has no data; skipped`); return null; }
     if (!mimeType) mimeType = _sniffMime(bytes) ?? '';
-    if (mimeType === 'image/ktx2' || _isKtx2(bytes)) { ctx.warn(WARN.ktx2); return null; }
     if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+    if (mimeType === 'image/ktx2' || _isKtx2(bytes)) return this._decodeKtx2Image(bytes, imageIndex);
     if (!SUPPORTED_MIME.has(mimeType)) {
       ctx.warn(`Image ${imageIndex} has unsupported mimeType "${mimeType || 'unknown'}"; skipped`);
       return null;
@@ -665,21 +781,36 @@ class _AtlasPacker {
       ctx.warn(`Failed to decode image ${imageIndex}: ${err && err.message ? err.message : err}; skipped`);
       return null;
     }
-    // 解碼器回傳形狀錯誤屬於呼叫端契約違反，大聲失敗
-    if (!decoded || typeof decoded !== 'object') {
-      throw new Error(`PrismRT: decodeImage must resolve to { width, height, data } for image ${imageIndex}`);
+    return _validateDecodedImage(decoded, imageIndex, 'decodeImage');
+  }
+
+  /** KTX2：未壓縮 RGBA8 直讀；其餘格式委派 decodeKtx2 hook，否則警告跳過 */
+  async _decodeKtx2Image(bytes, imageIndex) {
+    const ctx = this.ctx;
+    let info;
+    try {
+      info = readKtx2(bytes);
+    } catch (err) {
+      ctx.warn(`Failed to parse KTX2 image ${imageIndex}: ${err && err.message ? err.message : err}; skipped`);
+      return null;
     }
-    const { width, height, data } = decoded;
-    if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
-      throw new Error(`PrismRT: decodeImage returned invalid dimensions (${width}x${height}) for image ${imageIndex}`);
+    if (info.data) return { width: info.width, height: info.height, data: info.data };
+    if (info.error) {
+      ctx.warn(`KTX2 image ${imageIndex}: ${info.error}; skipped`);
+      return null;
     }
-    if (!(data instanceof Uint8Array) && !(data instanceof Uint8ClampedArray)) {
-      throw new Error(`PrismRT: decodeImage data for image ${imageIndex} must be a Uint8Array or Uint8ClampedArray`);
+    if (!this.decodeKtx2) {
+      ctx.warn(`KTX2 image ${imageIndex} (vkFormat ${info.vkFormat}, supercompressionScheme ${info.supercompression}) is not directly decodable (need uncompressed RGBA8 or decodeKtx2 hook); skipped`);
+      return null;
     }
-    if (data.length !== width * height * 4) {
-      throw new Error(`PrismRT: decodeImage data length ${data.length} for image ${imageIndex} must equal width*height*4 (${width * height * 4})`);
+    let decoded;
+    try {
+      decoded = await this.decodeKtx2(bytes, { width: info.width, height: info.height, vkFormat: info.vkFormat });
+    } catch (err) {
+      ctx.warn(`Failed to decode KTX2 image ${imageIndex}: ${err && err.message ? err.message : err}; skipped`);
+      return null;
     }
-    return { width, height, data };
+    return _validateDecodedImage(decoded, imageIndex, 'decodeKtx2');
   }
 
   finalize(materials) {
@@ -721,17 +852,22 @@ function _resolveTexture(ctx, texIndex, label) {
   if (!_isPlainObject(tex)) throw new Error(`PrismRT: texture ${texIndex} must be an object`);
   if (tex.extensions !== undefined) {
     if (!_isPlainObject(tex.extensions)) throw new Error(`PrismRT: texture ${texIndex} extensions must be an object`);
-    if (tex.extensions.KHR_texture_basisu) { ctx.warn(WARN.basisu); return null; }
+    if (tex.extensions.KHR_texture_basisu !== undefined && !_isPlainObject(tex.extensions.KHR_texture_basisu)) {
+      throw new Error(`PrismRT: texture ${texIndex} KHR_texture_basisu must be an object`);
+    }
+    if (tex.extensions.EXT_texture_webp !== undefined && !_isPlainObject(tex.extensions.EXT_texture_webp)) {
+      throw new Error(`PrismRT: texture ${texIndex} EXT_texture_webp must be an object`);
+    }
     for (const key of Object.keys(tex.extensions)) {
       if (key === 'KHR_texture_basisu' || key === 'EXT_texture_webp') continue;
       if (!KNOWN_EXTENSIONS.has(key)) _unknownExtensionWarn(ctx, key);
     }
   }
   let source = tex.source;
-  if (source === undefined && tex.extensions && tex.extensions.EXT_texture_webp) {
-    const webp = tex.extensions.EXT_texture_webp;
-    if (!_isPlainObject(webp)) throw new Error(`PrismRT: texture ${texIndex} EXT_texture_webp must be an object`);
-    source = webp.source;
+  if (tex.extensions && tex.extensions.KHR_texture_basisu && tex.extensions.KHR_texture_basisu.source !== undefined) {
+    source = tex.extensions.KHR_texture_basisu.source;
+  } else if (source === undefined && tex.extensions && tex.extensions.EXT_texture_webp) {
+    source = tex.extensions.EXT_texture_webp.source;
   }
   if (source === undefined) throw new Error(`PrismRT: texture ${texIndex} has no image source`);
   if (!Number.isInteger(source) || source < 0 || source >= ctx.images.length) {
@@ -789,16 +925,81 @@ async function _buildMaterial(ctx, packer, index) {
   const roughness = _finite(pbr.roughnessFactor, 1, `material "${name}" roughnessFactor`);
   const emissiveFactor = _numberArray(gm.emissiveFactor, 3, [0, 0, 0], `material "${name}" emissiveFactor`);
   let emissiveStrength = 1;
+  const matParams = {
+    name,
+    baseColor: [baseFactor[0], baseFactor[1], baseFactor[2]], // glTF baseColorFactor 已是 linear
+    opacity: baseFactor[3],
+    metallic,
+    roughness,
+    emissive: [emissiveFactor[0], emissiveFactor[1], emissiveFactor[2]],
+    emissiveStrength,
+    normalScale: 1,
+    doubleSided: false,
+  };
+  let unlit = false;
   if (gm.extensions !== undefined) {
     if (!_isPlainObject(gm.extensions)) throw new Error(`PrismRT: material "${name}" extensions must be an object`);
     for (const key of Object.keys(gm.extensions)) {
+      const ext = gm.extensions[key];
+      const extLabel = `material "${name}" ${key}`;
       if (key === 'KHR_materials_emissive_strength') {
-        const ext = gm.extensions[key];
-        if (!_isPlainObject(ext)) throw new Error(`PrismRT: material "${name}" KHR_materials_emissive_strength must be an object`);
+        if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${extLabel} must be an object`);
         if (ext.emissiveStrength !== undefined) {
           emissiveStrength = _finite(ext.emissiveStrength, 1, `material "${name}" emissiveStrength`);
           if (emissiveStrength < 0) throw new Error(`PrismRT: material "${name}" emissiveStrength must be >= 0`);
+          matParams.emissiveStrength = emissiveStrength;
         }
+      } else if (key === 'KHR_materials_transmission') {
+        if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${extLabel} must be an object`);
+        const t = _finite(ext.transmissionFactor, 0, `${extLabel} transmissionFactor`);
+        if (t < 0 || t > 1) throw new Error(`PrismRT: ${extLabel} transmissionFactor must be in [0,1]`);
+        matParams.transmission = t;
+      } else if (key === 'KHR_materials_volume') {
+        if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${extLabel} must be an object`);
+        if (ext.thicknessFactor !== undefined) {
+          const th = _finite(ext.thicknessFactor, 0, `${extLabel} thicknessFactor`);
+          if (th < 0) throw new Error(`PrismRT: ${extLabel} thicknessFactor must be >= 0`);
+          matParams.thickness = th;
+        }
+        if (ext.attenuationColor !== undefined) {
+          const c = _numberArray(ext.attenuationColor, 3, [1, 1, 1], `${extLabel} attenuationColor`);
+          for (let k = 0; k < 3; k++) {
+            if (c[k] < 0 || c[k] > 1) throw new Error(`PrismRT: ${extLabel} attenuationColor[${k}] must be in [0,1]`);
+          }
+          matParams.attenuationColor = c;
+        }
+        if (ext.attenuationDistance !== undefined) {
+          const d = _finite(ext.attenuationDistance, 0, `${extLabel} attenuationDistance`);
+          if (d < 0) throw new Error(`PrismRT: ${extLabel} attenuationDistance must be >= 0`);
+          matParams.attenuationDistance = d;
+        }
+      } else if (key === 'KHR_materials_ior') {
+        if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${extLabel} must be an object`);
+        const ior = _finite(ext.ior, 1.5, `${extLabel} ior`);
+        if (ior < 1 || ior > 4) throw new Error(`PrismRT: ${extLabel} ior must be in [1,4]`);
+        matParams.ior = ior;
+      } else if (key === 'KHR_materials_clearcoat') {
+        if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${extLabel} must be an object`);
+        const cf = _finite(ext.clearcoatFactor, 0, `${extLabel} clearcoatFactor`);
+        const crf = _finite(ext.clearcoatRoughnessFactor, 0, `${extLabel} clearcoatRoughnessFactor`);
+        if (cf < 0 || cf > 1) throw new Error(`PrismRT: ${extLabel} clearcoatFactor must be in [0,1]`);
+        if (crf < 0 || crf > 1) throw new Error(`PrismRT: ${extLabel} clearcoatRoughnessFactor must be in [0,1]`);
+        matParams.clearcoat = cf;
+        matParams.clearcoatRoughness = crf;
+      } else if (key === 'KHR_materials_sheen') {
+        if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${extLabel} must be an object`);
+        const sc = _numberArray(ext.sheenColorFactor, 3, [0, 0, 0], `${extLabel} sheenColorFactor`);
+        for (let k = 0; k < 3; k++) {
+          if (sc[k] < 0 || sc[k] > 1) throw new Error(`PrismRT: ${extLabel} sheenColorFactor[${k}] must be in [0,1]`);
+        }
+        const sr = _finite(ext.sheenRoughnessFactor, 0, `${extLabel} sheenRoughnessFactor`);
+        if (sr < 0 || sr > 1) throw new Error(`PrismRT: ${extLabel} sheenRoughnessFactor must be in [0,1]`);
+        matParams.sheenColor = sc;
+        matParams.sheen = (sc[0] > 0 || sc[1] > 0 || sc[2] > 0) ? 1 : 0;
+        matParams.sheenRoughness = sr;
+      } else if (key === 'KHR_materials_unlit') {
+        if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${extLabel} must be an object`);
+        unlit = true;
       } else if (!KNOWN_EXTENSIONS.has(key) || key.startsWith('KHR_materials_')) {
         _unknownExtensionWarn(ctx, key);
       }
@@ -823,6 +1024,8 @@ async function _buildMaterial(ctx, packer, index) {
     if (!_isPlainObject(gm.normalTexture)) throw new Error(`PrismRT: material "${name}" normalTexture must be an object`);
     if (gm.normalTexture.scale !== undefined) normalScale = _finite(gm.normalTexture.scale, 1, `material "${name}" normalTexture.scale`);
   }
+  matParams.normalScale = normalScale;
+  matParams.doubleSided = doubleSided;
 
   const pending = {};
 
@@ -875,17 +1078,19 @@ async function _buildMaterial(ctx, packer, index) {
     }
   }
 
-  const material = new Material({
-    name,
-    baseColor: [baseFactor[0], baseFactor[1], baseFactor[2]], // glTF baseColorFactor 已是 linear
-    opacity: baseFactor[3],
-    metallic,
-    roughness,
-    emissive: [emissiveFactor[0], emissiveFactor[1], emissiveFactor[2]],
-    emissiveStrength,
-    normalScale,
-    doubleSided,
-  });
+  if (unlit) {
+    // KHR_materials_unlit 近似：baseColor 移到 emissive、baseColor 黑、roughness 1、metallic 0
+    matParams.baseColor = [0, 0, 0];
+    matParams.emissive = [baseFactor[0], baseFactor[1], baseFactor[2]];
+    matParams.emissiveStrength = 1;
+    matParams.roughness = 1;
+    matParams.metallic = 0;
+    if (!pending.emissive && pending.albedo) {
+      pending.emissive = { role: pending.albedo.role, key: pending.albedo.key, tile: pending.albedo.tile };
+    }
+  }
+
+  const material = new Material(matParams);
   return { material, pending };
 }
 
@@ -906,9 +1111,8 @@ function _buildPrimitiveGeometry(ctx, meshIndex, primIndex, prim, geometryName) 
       if (!KNOWN_EXTENSIONS.has(key)) _unknownExtensionWarn(ctx, key);
     }
   }
-  if (prim.targets !== undefined) {
-    if (!Array.isArray(prim.targets)) throw new Error(`PrismRT: ${label} targets must be an array`);
-    if (prim.targets.length > 0) ctx.warn(WARN.morph);
+  if (prim.targets !== undefined && !Array.isArray(prim.targets)) {
+    throw new Error(`PrismRT: ${label} targets must be an array`);
   }
   const attributes = prim.attributes;
   if (!_isPlainObject(attributes)) throw new Error(`PrismRT: ${label} missing attributes`);
@@ -1032,11 +1236,52 @@ function _buildPrimitiveGeometry(ctx, meshIndex, primIndex, prim, geometryName) 
     }
   }
 
+  // Morph targets：POSITION/NORMAL delta（與 base 同頂點數）
+  const morphTargets = [];
+  if (prim.targets !== undefined) {
+    for (let ti = 0; ti < prim.targets.length; ti++) {
+      const targetDef = prim.targets[ti];
+      if (!_isPlainObject(targetDef)) throw new Error(`PrismRT: ${label} target ${ti} must be an object`);
+      const morph = {};
+      if (targetDef.POSITION !== undefined) {
+        const pRes = _readAccessor(ctx, targetDef.POSITION);
+        if (pRes.type !== 'VEC3' || pRes.componentType !== 5126 || pRes.normalized) {
+          throw new Error(`PrismRT: ${label} target ${ti} POSITION accessor must be non-normalized VEC3 FLOAT`);
+        }
+        if (pRes.count !== vertexCount) {
+          throw new Error(`PrismRT: ${label} target ${ti} POSITION count ${pRes.count} does not match POSITION count ${vertexCount}`);
+        }
+        for (let i = 0; i < pRes.data.length; i++) {
+          if (!Number.isFinite(pRes.data[i])) throw new Error(`PrismRT: ${label} target ${ti} POSITION contains non-finite values`);
+        }
+        morph.positions = pRes.data;
+      }
+      if (targetDef.NORMAL !== undefined) {
+        const nRes = _readAccessor(ctx, targetDef.NORMAL);
+        if (nRes.type !== 'VEC3' || nRes.componentType !== 5126 || nRes.normalized) {
+          throw new Error(`PrismRT: ${label} target ${ti} NORMAL accessor must be non-normalized VEC3 FLOAT`);
+        }
+        if (nRes.count !== vertexCount) {
+          throw new Error(`PrismRT: ${label} target ${ti} NORMAL count ${nRes.count} does not match POSITION count ${vertexCount}`);
+        }
+        for (let i = 0; i < nRes.data.length; i++) {
+          if (!Number.isFinite(nRes.data[i])) throw new Error(`PrismRT: ${label} target ${ti} NORMAL contains non-finite values`);
+        }
+        morph.normals = nRes.data;
+      }
+      if (morph.positions === undefined && morph.normals === undefined) {
+        ctx.warn(`${label} morph target ${ti} has neither POSITION nor NORMAL; skipped`);
+        continue;
+      }
+      morphTargets.push(morph);
+    }
+  }
+
   const curvature = computeCurvature(positions, normals, indices);
   const geometry = new Geometry({ positions, normals, uvs, tangents, curvature, indices, name: geometryName });
   geometry.ensureAttributes();
   geometry.computeBounds();
-  return geometry;
+  return { geometry, morphTargets, vertexCount };
 }
 
 // ---------- 節點階層 ----------
@@ -1079,7 +1324,188 @@ function _applyNodeTransform(node, nodeIndex, object) {
   }
 }
 
-function _buildHierarchy(ctx, materials, defaultHolder) {
+// ---------- 蒙皮 / Morph / 燈光 / 動畫 ----------
+
+/** 解析 json.skins[]：驗證 joints 節點索引並讀取 inverseBindMatrices（缺省時每關節 identity） */
+function _parseSkinDefs(ctx) {
+  const defs = [];
+  for (let i = 0; i < ctx.skins.length; i++) {
+    const skin = ctx.skins[i];
+    if (!_isPlainObject(skin)) throw new Error(`PrismRT: skin ${i} must be an object`);
+    const name = (typeof skin.name === 'string' && skin.name.length > 0) ? skin.name : `skin_${i}`;
+    const joints = skin.joints;
+    if (!Array.isArray(joints) || joints.length === 0) throw new Error(`PrismRT: skin ${i} joints must be a non-empty array`);
+    for (let k = 0; k < joints.length; k++) {
+      const j = joints[k];
+      if (!Number.isInteger(j) || j < 0 || j >= ctx.nodes.length) {
+        throw new Error(`PrismRT: skin ${i} joint ${k} node index ${j} out of range [0, ${ctx.nodes.length})`);
+      }
+    }
+    if (skin.skeleton !== undefined) {
+      if (!Number.isInteger(skin.skeleton) || skin.skeleton < 0 || skin.skeleton >= ctx.nodes.length) {
+        throw new Error(`PrismRT: skin ${i} skeleton node index ${skin.skeleton} out of range [0, ${ctx.nodes.length})`);
+      }
+    }
+    const ibm = new Float32Array(joints.length * 16);
+    if (skin.inverseBindMatrices !== undefined) {
+      const res = _readAccessor(ctx, skin.inverseBindMatrices);
+      if (res.type !== 'MAT4' || res.componentType !== 5126 || res.normalized) {
+        throw new Error(`PrismRT: skin ${i} inverseBindMatrices accessor must be non-normalized MAT4 FLOAT (got ${res.type} componentType ${res.componentType})`);
+      }
+      if (res.count < joints.length) {
+        throw new Error(`PrismRT: skin ${i} inverseBindMatrices count ${res.count} is smaller than joint count ${joints.length}`);
+      }
+      for (let k = 0; k < joints.length * 16; k++) {
+        if (!Number.isFinite(res.data[k])) throw new Error(`PrismRT: skin ${i} inverseBindMatrices contains non-finite values`);
+      }
+      ibm.set(res.data.subarray(0, joints.length * 16));
+    } else {
+      for (let k = 0; k < joints.length; k++) {
+        const o = k * 16;
+        ibm[o] = 1; ibm[o + 5] = 1; ibm[o + 10] = 1; ibm[o + 15] = 1;
+      }
+    }
+    defs.push({ index: i, name, joints: joints.slice(), inverseBindMatrices: ibm, bones: new Array(joints.length).fill(null) });
+  }
+  return defs;
+}
+
+/** 讀取 JOINTS_0（ubyte/ushort）與 WEIGHTS_0（float 或 normalized ubyte/ushort） */
+function _readSkinAttributes(ctx, attributes, vertexCount, skin, label) {
+  const jRes = _readAccessor(ctx, attributes.JOINTS_0);
+  if (jRes.type !== 'VEC4') throw new Error(`PrismRT: ${label} JOINTS_0 accessor must be VEC4 (got ${jRes.type})`);
+  if (jRes.componentType !== 5121 && jRes.componentType !== 5123) {
+    throw new Error(`PrismRT: ${label} JOINTS_0 accessor must be UNSIGNED_BYTE or UNSIGNED_SHORT (got componentType ${jRes.componentType})`);
+  }
+  if (jRes.normalized) throw new Error(`PrismRT: ${label} JOINTS_0 accessor must not be normalized`);
+  if (jRes.count !== vertexCount) {
+    throw new Error(`PrismRT: ${label} JOINTS_0 count ${jRes.count} does not match POSITION count ${vertexCount}`);
+  }
+  const wRes = _readAccessor(ctx, attributes.WEIGHTS_0);
+  if (wRes.type !== 'VEC4') throw new Error(`PrismRT: ${label} WEIGHTS_0 accessor must be VEC4 (got ${wRes.type})`);
+  const wComp = wRes.componentType;
+  const wValid = wComp === 5126 || ((wComp === 5121 || wComp === 5123) && wRes.normalized);
+  if (!wValid) {
+    throw new Error(`PrismRT: ${label} WEIGHTS_0 accessor must be FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT (got componentType ${wComp})`);
+  }
+  if (wRes.count !== vertexCount) {
+    throw new Error(`PrismRT: ${label} WEIGHTS_0 count ${wRes.count} does not match POSITION count ${vertexCount}`);
+  }
+  const jointCount = skin.joints.length;
+  const quadCount = vertexCount * 4;
+  const skinIndices = new Uint32Array(quadCount);
+  for (let i = 0; i < quadCount; i++) {
+    const v = jRes.data[i];
+    if (!Number.isInteger(v) || v < 0 || v >= jointCount) {
+      throw new Error(`PrismRT: ${label} JOINTS_0 index ${v} at vertex ${Math.floor(i / 4)} is out of range [0, ${jointCount})`);
+    }
+    skinIndices[i] = v;
+  }
+  const skinWeights = new Float32Array(quadCount);
+  for (let i = 0; i < quadCount; i++) {
+    const w = wRes.data[i];
+    if (typeof w !== 'number' || !Number.isFinite(w)) {
+      throw new Error(`PrismRT: ${label} WEIGHTS_0 contains non-finite values`);
+    }
+    if (w < 0) throw new Error(`PrismRT: ${label} WEIGHTS_0 weight ${w} at vertex ${Math.floor(i / 4)} must be >= 0`);
+    skinWeights[i] = w;
+  }
+  return { skinIndices, skinWeights };
+}
+
+/** morph 初始權重：node.weights ?? mesh.weights ?? zeros(targetCount) */
+function _resolveMorphWeights(nodeWeights, meshWeights, targetCount, nodeIndex, meshIndex) {
+  let raw = nodeWeights;
+  if (raw === undefined) raw = meshWeights;
+  if (raw === undefined) return new Float32Array(targetCount);
+  if (!Array.isArray(raw)) {
+    throw new Error(`PrismRT: node ${nodeIndex} (mesh ${meshIndex}) morph weights must be an array of numbers`);
+  }
+  if (raw.length !== targetCount) {
+    throw new Error(`PrismRT: node ${nodeIndex} (mesh ${meshIndex}) morph weights length ${raw.length} does not match morph target count ${targetCount}`);
+  }
+  const out = new Float32Array(targetCount);
+  for (let i = 0; i < targetCount; i++) {
+    const w = raw[i];
+    if (typeof w !== 'number' || !Number.isFinite(w)) {
+      throw new Error(`PrismRT: node ${nodeIndex} (mesh ${meshIndex}) morph weights[${i}] must be a finite number`);
+    }
+    out[i] = w;
+  }
+  return out;
+}
+
+/** 解析 json.extensions.KHR_lights_punctual.lights[] 為 PrismRT Light 參數 */
+function _parseLightDefs(ctx) {
+  const json = ctx.json;
+  if (json.extensions === undefined || json.extensions.KHR_lights_punctual === undefined) return [];
+  const ext = json.extensions.KHR_lights_punctual;
+  if (!_isPlainObject(ext)) throw new Error('PrismRT: KHR_lights_punctual must be an object');
+  const list = ext.lights === undefined ? [] : ext.lights;
+  if (!Array.isArray(list)) throw new Error('PrismRT: KHR_lights_punctual.lights must be an array');
+  const defs = [];
+  for (let i = 0; i < list.length; i++) {
+    const l = list[i];
+    if (!_isPlainObject(l)) throw new Error(`PrismRT: KHR_lights_punctual light ${i} must be an object`);
+    const label = `KHR_lights_punctual light ${i}`;
+    const type = l.type;
+    if (type !== 'directional' && type !== 'point' && type !== 'spot') {
+      throw new Error(`PrismRT: ${label} has unsupported type "${type}"`);
+    }
+    const color = _numberArray(l.color, 3, [1, 1, 1], `${label} color`);
+    for (let c = 0; c < 3; c++) {
+      if (color[c] < 0) throw new Error(`PrismRT: ${label} color[${c}] must be >= 0`);
+    }
+    const intensity = _finite(l.intensity, 1, `${label} intensity`);
+    if (intensity < 0) throw new Error(`PrismRT: ${label} intensity must be >= 0`);
+    let range = 0;
+    if (l.range !== undefined) {
+      range = _finite(l.range, 0, `${label} range`);
+      if (range < 0) throw new Error(`PrismRT: ${label} range must be >= 0`);
+    }
+    let angle = 30;
+    let penumbra = 0;
+    if (type === 'spot') {
+      const spot = l.spot === undefined ? {} : l.spot;
+      if (!_isPlainObject(spot)) throw new Error(`PrismRT: ${label} spot must be an object`);
+      const inner = _finite(spot.innerConeAngle, 0, `${label} spot.innerConeAngle`);
+      const outer = _finite(spot.outerConeAngle, Math.PI / 4, `${label} spot.outerConeAngle`);
+      if (!(outer > 0)) throw new Error(`PrismRT: ${label} spot.outerConeAngle must be > 0`);
+      if (inner < 0 || inner >= outer) throw new Error(`PrismRT: ${label} spot.innerConeAngle must be >= 0 and < outerConeAngle`);
+      if (outer > Math.PI / 2 + 1e-6) throw new Error(`PrismRT: ${label} spot.outerConeAngle must be <= π/2`);
+      angle = radToDeg(outer);
+      if (angle > MAX_SPOT_ANGLE_DEG) {
+        ctx.warn(`${label} spot.outerConeAngle ${angle.toFixed(2)}° exceeds PrismRT limit ${MAX_SPOT_ANGLE_DEG}°; clamped`);
+        angle = MAX_SPOT_ANGLE_DEG;
+      }
+      penumbra = 1 - inner / outer;
+      if (!(penumbra >= 0)) penumbra = 0;
+      if (penumbra > 1) penumbra = 1;
+    }
+    defs.push({
+      index: i,
+      name: (typeof l.name === 'string' && l.name.length > 0) ? l.name : null,
+      type,
+      color: [color[0], color[1], color[2]],
+      intensity,
+      range,
+      angle,
+      penumbra,
+    });
+  }
+  return defs;
+}
+
+function _resolveNodeLightIndex(ctx, ext, nodeIndex, lightDefs) {
+  if (!_isPlainObject(ext)) throw new Error(`PrismRT: node ${nodeIndex} KHR_lights_punctual must be an object`);
+  const lightIndex = ext.light;
+  if (!Number.isInteger(lightIndex) || lightIndex < 0 || lightIndex >= lightDefs.length) {
+    throw new Error(`PrismRT: node ${nodeIndex} KHR_lights_punctual.light index ${lightIndex} out of range [0, ${lightDefs.length})`);
+  }
+  return lightIndex;
+}
+
+function _buildHierarchy(ctx, materials, defaultHolder, skinDefs, lightDefs) {
   const { nodes, meshes, scenes } = ctx;
   const gltfMaterialCount = ctx.materialsJson.length;
   let rootName = 'glb_root';
@@ -1106,6 +1532,14 @@ function _buildHierarchy(ctx, materials, defaultHolder) {
   const root = new Group(rootName);
   const visiting = new Set();
   const built = new Set();
+  const jointNodes = new Set();
+  for (const skin of skinDefs) for (const j of skin.joints) jointNodes.add(j);
+
+  // nodeIndex -> { object: 階層物件|null, regular: Mesh[], skinned: 蒙皮紀錄[] }
+  const nodeInfo = new Map();
+  const skinRecords = [];
+  const lights = [];
+  const lightRecords = [];
 
   const getDefaultMaterial = () => {
     if (!defaultHolder.material) {
@@ -1113,6 +1547,31 @@ function _buildHierarchy(ctx, materials, defaultHolder) {
       materials.push(defaultHolder.material);
     }
     return defaultHolder.material;
+  };
+
+  const registerJointBones = (nodeIndex, bone) => {
+    for (const skin of skinDefs) {
+      for (let k = 0; k < skin.joints.length; k++) {
+        if (skin.joints[k] === nodeIndex) skin.bones[k] = bone;
+      }
+    }
+  };
+
+  const makeLight = (def, nodeName, nodeIndex) => {
+    const params = {
+      name: def.name ?? nodeName,
+      color: [def.color[0], def.color[1], def.color[2]], // glTF light.color 已是 linear
+      intensity: def.intensity,
+      range: def.range,
+    };
+    if (def.type === 'spot') {
+      params.angle = def.angle;
+      params.penumbra = def.penumbra;
+    }
+    const light = new Light(def.type, params);
+    lights.push(light);
+    lightRecords.push({ light, nodeIndex });
+    return light;
   };
 
   const buildNode = (nodeIndex) => {
@@ -1125,18 +1584,45 @@ function _buildHierarchy(ctx, materials, defaultHolder) {
     const node = nodes[nodeIndex];
     if (!_isPlainObject(node)) throw new Error(`PrismRT: node ${nodeIndex} must be an object`);
     const nodeName = (typeof node.name === 'string' && node.name.length > 0) ? node.name : `node_${nodeIndex}`;
-    if (node.skin !== undefined) ctx.warn(WARN.skins);
+
+    // 節點擴充：KHR_lights_punctual（其餘為警告）
+    let lightIndex = null;
     if (node.extensions !== undefined) {
       if (!_isPlainObject(node.extensions)) throw new Error(`PrismRT: node ${nodeIndex} extensions must be an object`);
       for (const key of Object.keys(node.extensions)) {
-        if (key === 'KHR_lights_punctual') ctx.warn(WARN.lights);
-        else if (key === 'EXT_mesh_gpu_instancing') ctx.warn(WARN.gpuInstancing);
+        if (key === 'KHR_lights_punctual') {
+          lightIndex = _resolveNodeLightIndex(ctx, node.extensions[key], nodeIndex, lightDefs);
+        } else if (key === 'EXT_mesh_gpu_instancing') ctx.warn(WARN.gpuInstancing);
         else if (!KNOWN_EXTENSIONS.has(key)) _unknownExtensionWarn(ctx, key);
       }
     }
     // node.camera 忽略（不載入相機）
 
-    let object;
+    let childList = [];
+    if (node.children !== undefined) {
+      if (!Array.isArray(node.children)) throw new Error(`PrismRT: node ${nodeIndex} children must be an array`);
+      childList = node.children;
+    }
+
+    // 蒙皮引用
+    let skinIndex = -1;
+    if (node.skin !== undefined) {
+      if (!Number.isInteger(node.skin) || node.skin < 0 || node.skin >= skinDefs.length) {
+        throw new Error(`PrismRT: node ${nodeIndex} skin index ${node.skin} out of range [0, ${skinDefs.length})`);
+      }
+      if (node.mesh === undefined) {
+        ctx.warn(`node ${nodeIndex} references skin ${node.skin} but has no mesh; skin ignored`);
+      } else {
+        skinIndex = node.skin;
+      }
+    }
+
+    // 建立 mesh primitives（分為一般 Mesh 與蒙皮紀錄）
+    let hasMesh = false;
+    let prims = null;
+    let baseName = nodeName;
+    const regularBuilt = [];
+    const skinnedBuilt = [];
     if (node.mesh !== undefined) {
       if (!Number.isInteger(node.mesh) || node.mesh < 0 || node.mesh >= meshes.length) {
         throw new Error(`PrismRT: node ${nodeIndex} mesh index ${node.mesh} out of range [0, ${meshes.length})`);
@@ -1144,16 +1630,17 @@ function _buildHierarchy(ctx, materials, defaultHolder) {
       const mesh = meshes[node.mesh];
       if (!_isPlainObject(mesh)) throw new Error(`PrismRT: mesh ${node.mesh} must be an object`);
       if (!Array.isArray(mesh.primitives)) throw new Error(`PrismRT: mesh ${node.mesh} primitives must be an array`);
+      hasMesh = true;
       const meshName = (typeof mesh.name === 'string' && mesh.name.length > 0) ? mesh.name : `mesh_${node.mesh}`;
-      const baseName = (typeof node.name === 'string' && node.name.length > 0) ? node.name : meshName;
-      const prims = mesh.primitives;
-      const builtMeshes = [];
+      baseName = (typeof node.name === 'string' && node.name.length > 0) ? node.name : meshName;
+      prims = mesh.primitives;
       for (let p = 0; p < prims.length; p++) {
         const prim = prims[p];
         if (!_isPlainObject(prim)) throw new Error(`PrismRT: mesh ${node.mesh} primitive ${p} must be an object`);
         const geometryName = prims.length > 1 ? `${meshName}_primitive_${p}` : meshName;
-        const geometry = _buildPrimitiveGeometry(ctx, node.mesh, p, prim, geometryName);
-        if (!geometry) continue;
+        const builtPrim = _buildPrimitiveGeometry(ctx, node.mesh, p, prim, geometryName);
+        if (!builtPrim) continue;
+        const { geometry, morphTargets, vertexCount } = builtPrim;
         let material;
         if (prim.material === undefined) {
           material = getDefaultMaterial();
@@ -1164,30 +1651,270 @@ function _buildHierarchy(ctx, materials, defaultHolder) {
           material = materials[prim.material];
         }
         const meshObjectName = prims.length > 1 ? `${baseName}_primitive_${p}` : baseName;
-        builtMeshes.push(new Mesh(geometry, material, { name: meshObjectName }));
+        const morphWeights = _resolveMorphWeights(node.weights, mesh.weights, morphTargets.length, nodeIndex, node.mesh);
+        if (skinIndex >= 0) {
+          const attributes = prim.attributes;
+          if (attributes.JOINTS_0 === undefined || attributes.WEIGHTS_0 === undefined) {
+            ctx.warn(`mesh ${node.mesh} primitive ${p} is skinned but is missing JOINTS_0 or WEIGHTS_0; falling back to regular Mesh`);
+          } else {
+            const skinData = _readSkinAttributes(ctx, attributes, vertexCount, skinDefs[skinIndex], `mesh ${node.mesh} primitive ${p}`);
+            const rec = {
+              nodeIndex,
+              skinIndex,
+              geometry,
+              material,
+              name: meshObjectName,
+              skinIndices: skinData.skinIndices,
+              skinWeights: skinData.skinWeights,
+              morphTargets,
+              morphWeights,
+              mesh: null,
+            };
+            skinnedBuilt.push(rec);
+            skinRecords.push(rec);
+            continue;
+          }
+        }
+        const meshObject = new Mesh(geometry, material, { name: meshObjectName });
+        meshObject.morphTargets = morphTargets;
+        meshObject.morphWeights = morphWeights;
+        regularBuilt.push(meshObject);
       }
-      if (prims.length === 1 && builtMeshes.length === 1) {
-        object = builtMeshes[0];
+    }
+
+    const isJoint = jointNodes.has(nodeIndex);
+    const hasRegular = regularBuilt.length > 0;
+    const hasSkinned = skinnedBuilt.length > 0;
+    let object = null;
+
+    if (isJoint) {
+      object = new Bone(nodeName);
+      for (const m of regularBuilt) object.add(m);
+      registerJointBones(nodeIndex, object);
+    } else if (hasRegular) {
+      if (prims !== null && prims.length === 1 && regularBuilt.length === 1 && !hasSkinned) {
+        object = regularBuilt[0];
       } else {
         const group = new Group(baseName);
-        for (const m of builtMeshes) group.add(m);
+        for (const m of regularBuilt) group.add(m);
         object = group;
       }
+    } else if (hasSkinned) {
+      // 純蒙皮節點：只有需要承載子節點或燈光時才建立階層佔位 Group
+      if (childList.length > 0 || lightIndex !== null) object = new Group(baseName);
+    } else if (hasMesh) {
+      // mesh 存在但所有 primitive 皆被跳過（Draco/meshopt/非 TRIANGLES）
+      object = new Group(baseName);
     } else {
+      // 無 mesh 節點（含僅帶燈光的節點）：保留為 Group(nodeName)，燈光以 local origin 附加
       object = new Group(nodeName);
     }
-    _applyNodeTransform(node, nodeIndex, object);
-    if (node.children !== undefined) {
-      if (!Array.isArray(node.children)) throw new Error(`PrismRT: node ${nodeIndex} children must be an array`);
-      for (const childIndex of node.children) object.add(buildNode(childIndex));
+
+    if (lightIndex !== null) {
+      object.add(makeLight(lightDefs[lightIndex], nodeName, nodeIndex));
+    }
+    if (object !== null) _applyNodeTransform(node, nodeIndex, object);
+    nodeInfo.set(nodeIndex, { object, regular: regularBuilt, skinned: skinnedBuilt });
+    for (const childIndex of childList) {
+      const childObj = buildNode(childIndex);
+      if (childObj === null) continue;
+      if (object === null) throw new Error('PrismRT: internal error: child node built without a hierarchy parent');
+      object.add(childObj);
     }
     visiting.delete(nodeIndex);
     built.add(nodeIndex);
     return object;
   };
 
-  for (const idx of rootNodeIndices) root.add(buildNode(idx));
-  return root;
+  const rootChildren = [];
+  for (const idx of rootNodeIndices) {
+    const obj = buildNode(idx);
+    if (obj !== null) rootChildren.push(obj);
+  }
+
+  // 未出現在場景中的關節節點：補建 Bone 並掛到 root（大聲 warning）
+  for (const skin of skinDefs) {
+    for (let k = 0; k < skin.joints.length; k++) {
+      if (skin.bones[k]) continue;
+      const j = skin.joints[k];
+      let bone;
+      if (built.has(j)) {
+        const info = nodeInfo.get(j);
+        bone = info ? info.object : null;
+      } else {
+        bone = buildNode(j);
+        if (bone !== null) rootChildren.push(bone);
+      }
+      if (!(bone instanceof Bone)) {
+        throw new Error(`PrismRT: skin "${skin.name}" joint node ${j} could not be created as Bone`);
+      }
+      skin.bones[k] = bone;
+      ctx.warn(`skin "${skin.name}" joint node ${j} is not part of the scene; attached to root`);
+    }
+  }
+
+  root.updateMatrixWorld();
+  const rootInv = new Mat4().copy(root.matrixWorld).invert();
+  const skinnedMeshes = [];
+  for (const rec of skinRecords) {
+    const skin = skinDefs[rec.skinIndex];
+    const skinnedMesh = new SkinnedMesh(rec.geometry, rec.material, {
+      name: rec.name,
+      bones: skin.bones,
+      inverseBindMatrices: skin.inverseBindMatrices,
+      skinIndices: rec.skinIndices,
+      skinWeights: rec.skinWeights,
+      bindMatrixInverse: rootInv.clone(),
+      morphTargets: rec.morphTargets,
+      morphWeights: rec.morphWeights,
+    });
+    rec.mesh = skinnedMesh;
+    skinnedMeshes.push(skinnedMesh);
+    root.add(skinnedMesh);
+  }
+  for (const obj of rootChildren) root.add(obj);
+  root.updateMatrixWorld();
+
+  // 方向光/聚光以節點世界 -Z 為行進方向（renderer 讀 matrixWorld；此處另存世界方向供檢視）
+  for (const rec of lightRecords) {
+    const e = rec.light.matrixWorld.elements;
+    let dx = -e[8], dy = -e[9], dz = -e[10];
+    const len = Math.hypot(dx, dy, dz);
+    if (len > 1e-12) { dx /= len; dy /= len; dz /= len; } else { dx = 0; dy = 0; dz = -1; }
+    rec.light.direction = new Vec3(dx, dy, dz);
+  }
+
+  return { root, nodeInfo, skinnedMeshes, lights };
+}
+
+/** 動畫頻道目標：蒙皮節點以 SkinnedMesh（每 primitive 一個）為目標，其餘為節點階層物件 */
+function _animationNodeTargets(hier, nodeIndex, path) {
+  const info = hier.nodeInfo.get(nodeIndex);
+  if (!info) return [];
+  const skinned = info.skinned;
+  const hasRegular = info.regular.length > 0;
+  if (path === 'weights') {
+    if (skinned.length > 0) return skinned.map((r) => r.mesh).filter((m) => m !== null);
+    return info.object !== null ? [info.object] : [];
+  }
+  if (skinned.length > 0 && !hasRegular) return skinned.map((r) => r.mesh).filter((m) => m !== null);
+  return info.object !== null ? [info.object] : [];
+}
+
+/** json.animations[] → AnimationClip[] */
+function _buildAnimations(ctx, hier) {
+  const clips = [];
+  for (let ai = 0; ai < ctx.animations.length; ai++) {
+    const anim = ctx.animations[ai];
+    if (!_isPlainObject(anim)) throw new Error(`PrismRT: animation ${ai} must be an object`);
+    if (anim.name !== undefined && typeof anim.name !== 'string') throw new Error(`PrismRT: animation ${ai} name must be a string`);
+    const clipName = (typeof anim.name === 'string' && anim.name.length > 0) ? anim.name : `animation_${ai}`;
+    const channels = anim.channels === undefined ? [] : anim.channels;
+    const samplers = anim.samplers === undefined ? [] : anim.samplers;
+    if (!Array.isArray(channels)) throw new Error(`PrismRT: animation ${ai} channels must be an array`);
+    if (!Array.isArray(samplers)) throw new Error(`PrismRT: animation ${ai} samplers must be an array`);
+
+    const parsedSamplers = [];
+    let maxTime = 0;
+    for (let si = 0; si < samplers.length; si++) {
+      const s = samplers[si];
+      if (!_isPlainObject(s)) throw new Error(`PrismRT: animation ${ai} sampler ${si} must be an object`);
+      if (s.input === undefined) throw new Error(`PrismRT: animation ${ai} sampler ${si} is missing input accessor`);
+      if (s.output === undefined) throw new Error(`PrismRT: animation ${ai} sampler ${si} is missing output accessor`);
+      const inRes = _readAccessor(ctx, s.input);
+      if (inRes.type !== 'SCALAR' || inRes.componentType !== 5126 || inRes.normalized) {
+        throw new Error(`PrismRT: animation ${ai} sampler ${si} input accessor must be SCALAR FLOAT (got ${inRes.type} componentType ${inRes.componentType})`);
+      }
+      if (inRes.count === 0) throw new Error(`PrismRT: animation ${ai} sampler ${si} input accessor has zero keyframes`);
+      const times = inRes.data;
+      for (let k = 0; k < times.length; k++) {
+        const t = times[k];
+        if (!Number.isFinite(t)) throw new Error(`PrismRT: animation ${ai} sampler ${si} input time[${k}] must be a finite number`);
+        if (t > maxTime) maxTime = t;
+      }
+      const outRes = _readAccessor(ctx, s.output);
+      if (outRes.componentType !== 5126 || outRes.normalized) {
+        throw new Error(`PrismRT: animation ${ai} sampler ${si} output accessor must be FLOAT (got componentType ${outRes.componentType})`);
+      }
+      for (let k = 0; k < outRes.data.length; k++) {
+        if (!Number.isFinite(outRes.data[k])) throw new Error(`PrismRT: animation ${ai} sampler ${si} output contains non-finite values`);
+      }
+      const interpolation = s.interpolation === undefined ? 'LINEAR' : s.interpolation;
+      if (typeof interpolation !== 'string') throw new Error(`PrismRT: animation ${ai} sampler ${si} interpolation must be a string`);
+      parsedSamplers.push({ times, values: outRes.data, count: outRes.count, type: outRes.type, interpolation });
+    }
+
+    const tracks = [];
+    for (let ci = 0; ci < channels.length; ci++) {
+      const ch = channels[ci];
+      if (!_isPlainObject(ch)) throw new Error(`PrismRT: animation ${ai} channel ${ci} must be an object`);
+      if (!Number.isInteger(ch.sampler) || ch.sampler < 0 || ch.sampler >= parsedSamplers.length) {
+        throw new Error(`PrismRT: animation ${ai} channel ${ci} sampler index ${ch.sampler} out of range [0, ${parsedSamplers.length})`);
+      }
+      const sampler = parsedSamplers[ch.sampler];
+      const target = ch.target;
+      if (!_isPlainObject(target) || target.node === undefined || target.node === null) {
+        ctx.warn(`Animation "${clipName}" channel ${ci} has no target node; skipped`);
+        continue;
+      }
+      if (!Number.isInteger(target.node) || target.node < 0 || target.node >= ctx.nodes.length) {
+        throw new Error(`PrismRT: animation ${ai} channel ${ci} target node ${target.node} out of range [0, ${ctx.nodes.length})`);
+      }
+      const path = target.path;
+      if (path !== 'translation' && path !== 'rotation' && path !== 'scale' && path !== 'weights') {
+        ctx.warn(`Animation "${clipName}" channel ${ci} has unsupported target path "${path}"; skipped`);
+        continue;
+      }
+      if (sampler.interpolation !== 'LINEAR' && sampler.interpolation !== 'STEP' && sampler.interpolation !== 'CUBICSPLINE') {
+        ctx.warn(`Animation "${clipName}" channel ${ci} uses unsupported interpolation "${sampler.interpolation}"; skipped`);
+        continue;
+      }
+      const targets = _animationNodeTargets(hier, target.node, path);
+      if (targets.length === 0) {
+        ctx.warn(`Animation "${clipName}" channel ${ci} targets node ${target.node} which is not part of the scene; skipped`);
+        continue;
+      }
+      const keyMul = sampler.interpolation === 'CUBICSPLINE' ? 3 : 1;
+      const keyCount = sampler.times.length;
+      if (path === 'weights') {
+        if (sampler.type !== 'SCALAR') {
+          throw new Error(`PrismRT: animation ${ai} channel ${ci} weights output accessor must be SCALAR (got ${sampler.type})`);
+        }
+        if (sampler.values.length % keyCount !== 0) {
+          throw new Error(`PrismRT: animation ${ai} channel ${ci} weights output count ${sampler.values.length} is not a multiple of input key count ${keyCount}`);
+        }
+        const perKey = sampler.values.length / keyCount;
+        if (perKey % keyMul !== 0) {
+          throw new Error(`PrismRT: animation ${ai} channel ${ci} weights output count ${sampler.values.length} cannot be split into ${keyCount} keys of ${keyMul === 3 ? '3 × ' : ''}weightCount`);
+        }
+        const weightCount = perKey / keyMul;
+        if (weightCount <= 0) throw new Error(`PrismRT: animation ${ai} channel ${ci} weights track has zero weights per key`);
+        const matching = targets.filter((tgt) => (Array.isArray(tgt.morphTargets) ? tgt.morphTargets.length : 0) === weightCount);
+        if (matching.length === 0) {
+          const got = Array.isArray(targets[0].morphTargets) ? targets[0].morphTargets.length : 0;
+          ctx.warn(`Animation "${clipName}" channel ${ci} weights has ${weightCount} weights per key but target has ${got} morph targets; skipped`);
+          continue;
+        }
+        for (const tgt of matching) {
+          tracks.push({ type: 'weights', target: tgt, times: sampler.times, values: sampler.values, interpolation: sampler.interpolation });
+        }
+      } else {
+        const expectedType = path === 'rotation' ? 'VEC4' : 'VEC3';
+        if (sampler.type !== expectedType) {
+          throw new Error(`PrismRT: animation ${ai} channel ${ci} ${path} output accessor must be ${expectedType} (got ${sampler.type})`);
+        }
+        const expectedCount = keyCount * keyMul;
+        if (sampler.count !== expectedCount) {
+          throw new Error(`PrismRT: animation ${ai} channel ${ci} ${path} output count ${sampler.count} does not match expected ${expectedCount} (${keyCount} keys${keyMul === 3 ? ' × 3 (CUBICSPLINE)' : ''})`);
+        }
+        for (const tgt of targets) {
+          tracks.push({ type: path, target: tgt, times: sampler.times, values: sampler.values, interpolation: sampler.interpolation });
+        }
+      }
+    }
+    clips.push(new AnimationClip({ name: clipName, duration: maxTime, tracks }));
+  }
+  return clips;
 }
 
 // ---------- 公開 API ----------
@@ -1195,8 +1922,8 @@ function _buildHierarchy(ctx, materials, defaultHolder) {
 /**
  * 解析 glTF 2.0 二進位（GLB）資料。
  * @param {ArrayBuffer} arrayBuffer
- * @param {{decodeImage?: (bytes: Uint8Array, mimeType: string) => Promise<{width:number,height:number,data:Uint8Array|Uint8ClampedArray}>, atlasMaxSize?: number, baseUrl?: string}} [options]
- * @returns {Promise<{root: Group, atlases: {albedo: TextureAtlas|null, normal: TextureAtlas|null, orm: TextureAtlas|null}|null, materials: Material[], warnings: string[]}>}
+ * @param {{decodeImage?: (bytes: Uint8Array, mimeType: string) => Promise<{width:number,height:number,data:Uint8Array|Uint8ClampedArray}>, decodeKtx2?: (bytes: Uint8Array, info: {width:number,height:number,vkFormat:number}) => Promise<{width:number,height:number,data:Uint8Array|Uint8ClampedArray}>, atlasMaxSize?: number, baseUrl?: string}} [options]
+ * @returns {Promise<{root: Group, atlases: {albedo: TextureAtlas|null, normal: TextureAtlas|null, orm: TextureAtlas|null}|null, materials: Material[], warnings: string[], animations: AnimationClip[], skins: SkinnedMesh[], lights: Light[]}>}
  */
 export async function parseGLB(arrayBuffer, options = {}) {
   const opts = _normalizeParseOptions(options);
@@ -1213,8 +1940,10 @@ export async function parseGLB(arrayBuffer, options = {}) {
 
   const ctx = _createContext(json, bin, warn);
   _emitTopLevelWarnings(ctx);
+  const skinDefs = _parseSkinDefs(ctx);
+  const lightDefs = _parseLightDefs(ctx);
 
-  const packer = new _AtlasPacker(ctx, opts.decodeImage, opts.atlasMaxSize, opts.baseUrl);
+  const packer = new _AtlasPacker(ctx, opts.decodeImage, opts.atlasMaxSize, opts.baseUrl, opts.decodeKtx2);
   const materials = [];
   for (let i = 0; i < ctx.materialsJson.length; i++) {
     const { material, pending } = await _buildMaterial(ctx, packer, i);
@@ -1224,17 +1953,25 @@ export async function parseGLB(arrayBuffer, options = {}) {
   const atlases = packer.finalize(materials);
 
   const defaultHolder = { material: null };
-  const root = _buildHierarchy(ctx, materials, defaultHolder);
+  const hier = _buildHierarchy(ctx, materials, defaultHolder, skinDefs, lightDefs);
+  const root = hier.root;
+  const animations = _buildAnimations(ctx, hier);
+  const skins = hier.skinnedMeshes;
+  const lights = hier.lights;
+
   root.userData.prismAtlases = atlases;
   root.userData.warnings = warnings;
   root.userData.materials = materials;
-  return { root, atlases, materials, warnings };
+  root.userData.animations = animations;
+  root.userData.skins = skins;
+  root.userData.lights = lights;
+  return { root, atlases, materials, warnings, animations, skins, lights };
 }
 
 /**
- * 由 URL 載入 GLB；回傳 root Group，並將 atlases / warnings / materials 掛在 root.userData。
+ * 由 URL 載入 GLB；回傳 root Group，並將 atlases / warnings / materials / animations / skins / lights 掛在 root.userData。
  * @param {string} url
- * @param {{decodeImage?: Function, atlasMaxSize?: number}} [options]
+ * @param {{decodeImage?: Function, decodeKtx2?: Function, atlasMaxSize?: number}} [options]
  * @returns {Promise<Group>}
  */
 export async function loadGLB(url, options = {}) {
@@ -1267,5 +2004,8 @@ export async function loadGLB(url, options = {}) {
   parsed.root.userData.prismAtlases = parsed.atlases;
   parsed.root.userData.warnings = parsed.warnings;
   parsed.root.userData.materials = parsed.materials;
+  parsed.root.userData.animations = parsed.animations;
+  parsed.root.userData.skins = parsed.skins;
+  parsed.root.userData.lights = parsed.lights;
   return parsed.root;
 }

@@ -231,19 +231,47 @@ renderer.onUpdate = (dt) => controls.update(dt);
 
 ---
 
-## 11. Importers（`src/importers/*`）
+## 11. Importers / Exporters（`src/importers/*`、`src/exporters/*`）
 
 ### obj_loader.js
-- `parseMTL(text) -> { materials: Map<string, Material>, warnings: string[] }`
-- `parseOBJ(text, { mtlText?, flipV = true } = {}) -> { root: Group, materials: Material[], warnings: string[] }`
-- `loadOBJ(url, opts = {}) -> Promise<Group>`：`opts.mtlText` / `opts.mtlUrl` / `opts.flipV`；`group.userData.warnings`、`group.userData.materials`。
-- 支援 `v / vt / vn / f`（含負索引與多邊形 fan 三角化）、`o / g / usemtl / mtllib`、行接續 `\`；MTL 支援 `Kd / Ks / Ns / d / Pr / Pm / Ke / Ni / illum`；`Ke` 拆分為正規化 `emissive = Ke / max(Ke)` 與 `emissiveStrength = max(Ke)`（`Ke = 0` → 黑色 emissive、strength 1）；貼圖與未知指令進 `warnings`。作者 `vn` 一律保留，缺 `vn` 的頂點逐頂點以 `computeNormals` 補齊；`s off`／`s 0` 時缺 `vn` 的面使用平面法線。
+- `parseMTL(text) -> { materials: Map<string, Material>, warnings: string[], textures: Map<string, { albedo?, emissive?, normal?, roughness? }> }`
+- `parseOBJ(text, { mtlText?, flipV = true } = {}) -> { root: Group, materials: Material[], warnings: string[], textureRequests: { material, kind, path }[] }`
+- `loadOBJ(url, opts = {}) -> Promise<Group>`：`opts.mtlText` / `opts.mtlUrl` / `opts.flipV` / `opts.decodeImage` / `opts.loadTexture(path, kind) -> Promise<{ width, height, data }>`；`group.userData.warnings`、`group.userData.materials`、`group.userData.prismAtlases = { albedo, normal, orm } | null`。
+- 支援 `v / vt / vn / f`（含負索引與多邊形 fan 三角化）、`o / g / usemtl / mtllib`、行接續 `\`；MTL 支援 `Kd / Ks / Ns / d / Pr / Pm / Ke / Ni / illum` 與貼圖 `map_Kd`（albedo）、`map_Ke`（emissive）、`map_Bump`/`bump`（normal）、`map_Ns`/`map_Pr`（roughness，解析 `-s/-o/-bm` 選項）；其餘貼圖與未知指令進 `warnings`。`Ke` 拆分為正規化 `emissive = Ke / max(Ke)` 與 `emissiveStrength = max(Ke)`（`Ke = 0` → 黑色 emissive、strength 1）。作者 `vn` 一律保留，缺 `vn` 的頂點逐頂點以 `computeNormals` 補齊；`s off`／`s 0` 時缺 `vn` 的面使用平面法線。
+- `parseOBJ` 同步、不解碼貼圖；`loadOBJ` 以 `opts.loadTexture` 或瀏覽器預設解碼器（`fetch` + `createImageBitmap`/`OffscreenCanvas`，以 `typeof` 防護）取得像素，打包進 `TextureAtlas`（albedo 含 baseColor+emissive、normal、orm = R 255 / G roughness / B 0），設定 `material.maps.albedo / emissive / normal / orm = { rect, tile: true }`（roughness 貼圖寫入 `maps.orm`）。Node 無解碼器時記 warning 並跳過。
 
 ### glb_loader.js
-- `parseGLB(arrayBuffer, { decodeImage?, atlasMaxSize = 4096 } = {}) -> Promise<{ root, atlases: { albedo, normal, orm } | null, materials, warnings }>`
-- `loadGLB(url, opts = {}) -> Promise<Group>`：`root.userData.prismAtlases`、`root.userData.warnings`、`root.userData.materials`。
-- `decodeImage(bytes: Uint8Array, mimeType: string) -> Promise<{ width, height, data: Uint8Array RGBA }>`；預設解碼器只在函式內使用 `createImageBitmap` + `OffscreenCanvas`（兩者皆以 `typeof` 防護）；Node 無解碼器時記 warning 並跳過貼圖。
-- 支援 TRIANGLES 靜態網格、TRS/matrix 節點階層、多 primitive、`pbrMetallicRoughness`（baseColor / metallicRoughness / normal / occlusion / emissive、`KHR_materials_emissive_strength`）；`alphaMode: BLEND` 對應 `opacity = baseColorFactor[3]`（PT 隨機覆蓋、hybrid 預乘 alpha 混合）；三張圖集 albedo（baseColor+emissive）、normal、orm（R=AO、G=roughness、B=metallic）；`maps.*.rect` 來自 `atlas.uvRect`，`tile` 依 sampler wrap（REPEAT=10497）。`MASK` 降級 OPAQUE、Draco/KTX2/meshopt/動畫/蒙皮/morph/非 TRIANGLES → warning（Draco 等不支援 primitive 直接跳過）。
+- `parseGLB(arrayBuffer, { decodeImage?, decodeKtx2?, atlasMaxSize = 4096 } = {}) -> Promise<{ root, atlases: { albedo, normal, orm } | null, materials, warnings, animations, skins, lights }>`
+- `loadGLB(url, opts = {}) -> Promise<Group>`：`root.userData.prismAtlases`、`.warnings`、`.materials`、`.animations`、`.skins`、`.lights`。
+- `decodeImage(bytes, mimeType) -> Promise<{ width, height, data: Uint8Array RGBA }>`；預設解碼器只在函式內使用 `createImageBitmap` + `OffscreenCanvas`（皆以 `typeof` 防護）；Node 無解碼器時記 warning 並跳過貼圖。
+- 支援 TRIANGLES 靜態網格、TRS/matrix 節點階層、多 primitive、`pbrMetallicRoughness`（baseColor / metallicRoughness / normal / occlusion / emissive）；`alphaMode: BLEND` 對應 `opacity = baseColorFactor[3]`；三張圖集 albedo（baseColor+emissive）、normal、orm（R=AO、G=roughness、B=metallic）；`maps.*.rect` 來自 `atlas.uvRect`，`tile` 依 sampler wrap（REPEAT=10497）。`MASK` 降級、Draco/meshopt/非 TRIANGLES → warning 跳過。
+- **KTX2**：內建解析未壓縮 `VK_FORMAT_R8G8B8A8_UNORM (37)` / `_SRGB (43)`（supercompression 0）的 level 0；其他格式或 Basis/UASTC 需 `decodeKtx2(bytes, { width, height, vkFormat }) -> Promise<{ width, height, data }>` hook，否則 warning 跳過。
+- **動畫**：`animations[]`（AnimationClip；translation/rotation/scale/weights，LINEAR/STEP/CUBICSPLINE，track.target 為節點物件）。
+- **蒙皮**：`skins[]`（Bone joints + `SkinnedMesh`，忽略 skinned mesh 節點自身變換，`bindMatrixInverse = invert(root.matrixWorld)`）；JOINTS_0 支援 ubyte/ushort、WEIGHTS_0 支援 float 與 normalized ubyte/ushort。
+- **Morph**：`primitive.targets` → `mesh.morphTargets`、`mesh.morphWeights`（`node.weights ?? mesh.weights ?? 0`）。
+- **KHR 擴充**：`KHR_materials_emissive_strength`、`KHR_materials_transmission`、`KHR_materials_volume`（thickness/attenuation）、`KHR_materials_ior`、`KHR_materials_clearcoat`、`KHR_materials_sheen`（非零 sheenColorFactor → `sheen = 1`）、`KHR_materials_unlit`（近似：baseColor → emissive、baseColor 黑、roughness 1）、`KHR_lights_punctual`（directional/point/spot → `Light`，方向取節點世界 −Z）；未知 `extensionsUsed` 記 warning。
+- 另匯出 `readKtx2(bytes) -> { width, height, vkFormat, supercompression, levelCount, levelByteOffset, levelByteLength, data, error }`（原生支援格式 data 為 RGBA8，其餘 null + error 原因）；`skins` 陣列元素為 `SkinnedMesh`。
+
+### glb_exporter.js（`src/exporters/glb_exporter.js`）
+- `exportGLB(root, { animations = [], includeMaterials = true } = {}) -> ArrayBuffer`
+- 匯出 GLB 2.0：節點 TRS 階層、`Mesh`（當前 geometry；含 `morphTargets` → `primitive.targets` 與 `mesh.weights`）、`InstancedMesh`（容器 node + 每實例獨立 node + matrix）、`SkinnedMesh`（當前變形後靜態網格）、`Light`（`KHR_lights_punctual`）；材質 `pbrMetallicRoughness`/emissive/alphaMode/doubleSided + `KHR_materials_emissive_strength/transmission/volume/ior/clearcoat/sheen`（非預設值才寫）；`animations` 依 track.target 對應 node 索引匯出。不匯出貼圖與 skin（文件記載限制）。`parseGLB(exportGLB(scene))` 可 round-trip 幾何、材質參數、TRS 階層、morph 與動畫。
+
+---
+
+## 11.5 動畫與蒙皮（`src/core/animation.js`、`src/core/skinning.js`）
+
+### animation.js
+- `new AnimationClip({ name = 'clip', duration = 0, tracks = [] })`：`duration ≤ 0` 時自動取最大 key time。tracks：
+  - `{ type: 'translation' | 'rotation' | 'scale', target: Object3D | string, times, values, interpolation: 'LINEAR' | 'STEP' | 'CUBICSPLINE' }`；rotation 為 `[x, y, z, w]` 四元數；CUBICSPLINE 每 key 為 `[inTangent, value, outTangent]`。
+  - `{ type: 'weights', target: Mesh | string, times, values, interpolation }` → 寫入 `target.morphWeights`。
+- `new AnimationMixer(root)`：`clipAction(clip) -> action`（同 clip 快取；字串 target 於此解析，找不到 throw）、`update(dt) -> boolean`、`stopAllAction()`。action：`{ clip, time, timeScale, paused, loop = true, enabled, weight, play(), stop() }`。
+- 每幀：`const changed = mixer.update(dt);` →（有蒙皮）`root.updateMatrixWorld(); skinnedMesh.updateSkin();` → `if (changed) renderer.markDirty();`。mixer 不會自動重傳 GPU。
+
+### skinning.js
+- `new Bone(name?)`（extends `Object3D`，`isBone = true`）。
+- `new SkinnedMesh(geometry, material, { name, bones, inverseBindMatrices, skinIndices, skinWeights, bindMatrixInverse, morphTargets, morphWeights })`：CPU LBS（每頂點 4 關節權重）；`updateSkin()` 依 `bone.matrixWorld` 更新 `geometry.positions/normals` 並重算 bounds（呼叫前先 `root.updateMatrixWorld()`）；可同時套用 morph targets。
+- `applyMorphTargets(mesh)`：對一般 `Mesh`（`morphTargets: { positions?, normals? }[]`、`morphWeights`）套用 morph 並寫回 geometry（首次呼叫時保存 `restPositions/restNormals`）。
+- 匯出：`AnimationClip, AnimationMixer, Bone, SkinnedMesh, applyMorphTargets, exportGLB`（皆由 `src/index.js` 具名匯出）。
 
 ---
 

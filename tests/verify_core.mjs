@@ -25,6 +25,9 @@ import * as BOT from '../src/builders/botany_builder.js';
 import * as ENV from '../src/builders/env_builder.js';
 import * as OBJ from '../src/importers/obj_loader.js';
 import * as GLB from '../src/importers/glb_loader.js';
+import * as ANIM from '../src/core/animation.js';
+import * as SKIN from '../src/core/skinning.js';
+import * as EXPORT from '../src/exporters/glb_exporter.js';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -1396,7 +1399,10 @@ test('importers: OBJ（多邊形三角化、負索引、MTL、分組、warnings�
   assertClose(blue.roughness, 0.3, 1e-6, 'Pr overrides Ns'); assertClose(blue.metallic, 0.25, 1e-6, 'Pm');
   assertClose(blue.emissive.x, 1, 1e-6); assertClose(blue.emissive.y, 0.5, 1e-6); assertClose(blue.emissiveStrength, 1, 1e-6, 'Ke strength');
   assert(qa.material === red, 'Red mesh material identity');
-  assert(res.warnings.some((w) => /map_Kd/.test(w)), 'map_Kd warning');
+  // M9：map_Kd 已支援 → 不發 warning，改為 albedo textureRequest（見 M9 OBJ 貼圖測試）
+  assert(!res.warnings.some((w) => /map_Kd/.test(w)), `map_Kd supported (no warning), got: ${res.warnings.join(' | ')}`);
+  assert(res.textureRequests.length === 1 && res.textureRequests[0].kind === 'albedo' && res.textureRequests[0].path === 'red.png' && res.textureRequests[0].material === red, 'map_Kd yields albedo textureRequest');
+  assert(res.root.userData.textureRequests === res.textureRequests, 'userData.textureRequests');
   // 多材質同物件 / 同一材質跨群組共用實例
   const res2 = OBJ.parseOBJ('v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nusemtl M\nf 1 2 3\nusemtl M\nf 2 4 3\ng Other\nusemtl M\nf 1 2 3', { mtlText: 'newmtl M\nKd 0.5 0.5 0.5' });
   assert(res2.materials.length === 1, 'material reused');
@@ -1694,8 +1700,8 @@ test('zero-ui: src/ 無 DOM 污染、shader_loader 僅開發模式 fetch', () =>
     { re: /\balert\s*\(/, allow: () => false, what: 'alert(' },
     { re: /\bwindow\s*[.[]/, allow: (rel) => rel === 'src/core/controls.js', what: 'window' },
     { re: /\bnavigator\b/, allow: (rel) => rel === 'src/renderer/renderer.js', what: 'navigator' },
-    { re: /\bcreateImageBitmap\b/, allow: (rel) => rel === 'src/importers/glb_loader.js', what: 'createImageBitmap' },
-    { re: /\bnew\s+OffscreenCanvas\b/, allow: (rel) => rel === 'src/importers/glb_loader.js', what: 'new OffscreenCanvas' },
+    { re: /\bcreateImageBitmap\b/, allow: (rel) => rel === 'src/importers/glb_loader.js' || rel === 'src/importers/obj_loader.js', what: 'createImageBitmap' },
+    { re: /\bnew\s+OffscreenCanvas\b/, allow: (rel) => rel === 'src/importers/glb_loader.js' || rel === 'src/importers/obj_loader.js', what: 'new OffscreenCanvas' },
   ];
   for (const file of srcFiles) {
     const rel = relative(ROOT, file).split('\\').join('/');
@@ -1834,6 +1840,1337 @@ window.__ok = [typeof PrismRT, typeof Vec3];
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// ============ 16. M9：動畫、蒙皮、glTF 擴充、OBJ 貼圖、GLB 匯出 ============
+
+/** 合成 KTX2 容器：12-byte identifier + 80-byte header + level 索引 + level 0 資料（預設為未壓縮 RGBA8） */
+function makeKTX2({ width, height, vkFormat = 37, pixels = null, supercompression = 0, levelCount = 1 }) {
+  const levelEntries = Math.max(1, levelCount === 0 ? 1 : levelCount);
+  const levelOffset = 80 + 24 * levelEntries;
+  const data = pixels ?? new Uint8Array(width * height * 4);
+  const buf = new Uint8Array(levelOffset + data.length);
+  const dv = new DataView(buf.buffer);
+  buf.set([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  dv.setUint32(12, vkFormat, true);      // vkFormat
+  dv.setUint32(16, 1, true);             // typeSize
+  dv.setUint32(20, width, true);         // pixelWidth
+  dv.setUint32(24, height, true);        // pixelHeight
+  dv.setUint32(40, levelCount, true);    // levelCount
+  dv.setUint32(44, supercompression, true);
+  dv.setUint32(80, levelOffset, true);   // level 0 byteOffset (u64 lo)
+  dv.setUint32(88, data.length, true);   // level 0 byteLength (u64 lo)
+  dv.setUint32(96, data.length, true);   // level 0 uncompressedByteLength (u64 lo)
+  buf.set(data, levelOffset);
+  return buf;
+}
+
+/** 收集 BIN parts / accessors 並組出 GLB（bufferView 與 part 一一對應，自動填 offsets） */
+function createGLBPartBuilder() {
+  const parts = [];
+  const accessors = [];
+  const addPart = (bytes) => {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    parts.push(view);
+    return parts.length - 1;
+  };
+  const addAccessor = (typed, componentType, type, count, extra = {}) => {
+    const bufferView = addPart(typed);
+    accessors.push({ bufferView, componentType, type, count, ...extra });
+    return accessors.length - 1;
+  };
+  return { parts, accessors, addPart, addAccessor };
+}
+
+function makePartGLB(json, parts) {
+  let off = 0;
+  const offs = [];
+  for (const part of parts) { offs.push(off); off += part.byteLength; off = (off + 3) & ~3; }
+  json.bufferViews = parts.map((part, i) => ({ buffer: 0, byteOffset: offs[i], byteLength: part.byteLength }));
+  json.buffers = [{ byteLength: off }];
+  return makeGLB(json, parts).buffer;
+}
+
+/** M9 合成 GLB：2 joints + skinned mesh + morph mesh + lights + KTX2 albedo + KHR_materials_* + 動畫 */
+function buildM9SceneGLB(ktxPixels) {
+  const parts = createGLBPartBuilder();
+  const acc = parts.addAccessor;
+  const FLOAT = 5126, U16 = 5123, U8 = 5121;
+  const f32 = (arr) => new Float32Array(arr);
+
+  // mesh 0：蒙皮三角形（3 頂點）
+  const aPosS = acc(f32([0, 0, 0, 1, 0, 0, 0, 1, 0]), FLOAT, 'VEC3', 3, { min: [0, 0, 0], max: [1, 1, 0] });
+  const aNrmS = acc(f32([0, 0, 1, 0, 0, 1, 0, 0, 1]), FLOAT, 'VEC3', 3);
+  const aUvS = acc(f32([0, 0, 1, 0, 0, 1]), FLOAT, 'VEC2', 3);
+  const aIdxS = acc(new Uint16Array([0, 1, 2]), U16, 'SCALAR', 3);
+  const aJoints = acc(new Uint8Array([0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]), U8, 'VEC4', 3);
+  // normalized ubyte：255→1、128/255、127/255
+  const aWeights = acc(new Uint8Array([255, 0, 0, 0, 255, 0, 0, 0, 128, 127, 0, 0]), U8, 'VEC4', 3, { normalized: true });
+  // 綁定姿勢 IBM：Joint0 world = (1,0,0)、Joint1 world = (3,0,0) 的反矩陣
+  const aIbm = acc(f32([
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 1,
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -3, 0, 0, 1,
+  ]), FLOAT, 'MAT4', 2);
+
+  // mesh 1：morph 三角形（2 個 target：POSITION；target 1 另有 NORMAL delta）
+  const aPosM = acc(f32([0, 0, 0, 1, 0, 0, 0, 1, 0]), FLOAT, 'VEC3', 3, { min: [0, 0, 0], max: [1, 1, 0] });
+  const aNrmM = acc(f32([0, 0, 1, 0, 0, 1, 0, 0, 1]), FLOAT, 'VEC3', 3);
+  const aIdxM = acc(new Uint16Array([0, 1, 2]), U16, 'SCALAR', 3);
+  const aMorph0 = acc(f32([0, 0, 1, 0, 0, 1, 0, 0, 1]), FLOAT, 'VEC3', 3);
+  const aMorph1 = acc(f32([0, 2, 0, 0, 2, 0, 0, 2, 0]), FLOAT, 'VEC3', 3);
+  const aMorphN1 = acc(f32([0, 1, 0, 0, 1, 0, 0, 1, 0]), FLOAT, 'VEC3', 3);
+
+  // mesh 2：unlit 材質用三角形
+  const aPosU = acc(f32([0, 0, 0, 0.5, 0, 0, 0, 0.5, 0]), FLOAT, 'VEC3', 3, { min: [0, 0, 0], max: [0.5, 0.5, 0] });
+  const aNrmU = acc(f32([0, 0, 1, 0, 0, 1, 0, 0, 1]), FLOAT, 'VEC3', 3);
+  const aIdxU = acc(new Uint16Array([0, 1, 2]), U16, 'SCALAR', 3);
+
+  // KTX2 RGBA8 2×2（vkFormat 37、supercompression 0）
+  const ktxPart = parts.addPart(makeKTX2({ width: 2, height: 2, vkFormat: 37, pixels: ktxPixels }));
+
+  // 動畫取樣資料（times 皆 [0, 2] → clip.duration = 2）
+  const aTime = acc(f32([0, 2]), FLOAT, 'SCALAR', 2, { min: [0], max: [2] });
+  const aJoint0T = acc(f32([1, 0, 0, 2, 0, 0]), FLOAT, 'VEC3', 2);
+  const aJoint1T = acc(f32([2, 0, 0, 2, 4, 0]), FLOAT, 'VEC3', 2);
+  // key0: in [0,0,0] value [0,1,0] out [1,0,0]；key1: in [0,0,0] value [4,1,0] out [0,0,0]
+  const aMorphCubic = acc(f32([
+    0, 0, 0, 0, 1, 0, 1, 0, 0,
+    0, 0, 0, 4, 1, 0, 0, 0, 0,
+  ]), FLOAT, 'VEC3', 6);
+  const aMorphW = acc(f32([0.25, 0.75, 0.5, 0.0]), FLOAT, 'SCALAR', 4);
+
+  const json = {
+    asset: { version: '2.0', generator: 'PrismRT-M9-test' },
+    scene: 0,
+    scenes: [{ name: 'M9Scene', nodes: [0, 2, 3, 4, 5, 6] }],
+    nodes: [
+      { name: 'Joint0', translation: [1, 0, 0], children: [1] },
+      { name: 'Joint1', translation: [2, 0, 0] },
+      // 依 glTF 規範 skinned mesh 節點自身變換被忽略（[5,6,7] 不應套用）
+      { name: 'Skinned', mesh: 0, skin: 0, translation: [5, 6, 7] },
+      { name: 'MorphMesh', mesh: 1, translation: [0, 1, 0], weights: [0.25, 0.75] },
+      // -90° 繞 X → 世界 -Z = (0,-1,0)
+      { name: 'SunNode', rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], extensions: { KHR_lights_punctual: { light: 0 } } },
+      // +90° 繞 Y → 世界 -Z = (-1,0,0)
+      { name: 'SpotNode', translation: [2, 3, 1], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2], extensions: { KHR_lights_punctual: { light: 1 } } },
+      { name: 'UnlitQuad', mesh: 2 },
+    ],
+    meshes: [
+      { name: 'SkinnedMeshData', primitives: [{ attributes: { POSITION: aPosS, NORMAL: aNrmS, TEXCOORD_0: aUvS, JOINTS_0: aJoints, WEIGHTS_0: aWeights }, indices: aIdxS, material: 0 }] },
+      { name: 'MorphMeshData', weights: [0.5, 0.5], primitives: [{ attributes: { POSITION: aPosM, NORMAL: aNrmM }, indices: aIdxM, material: 2, targets: [{ POSITION: aMorph0 }, { POSITION: aMorph1, NORMAL: aMorphN1 }] }] },
+      { name: 'UnlitMeshData', primitives: [{ attributes: { POSITION: aPosU, NORMAL: aNrmU }, indices: aIdxU, material: 1 }] },
+    ],
+    materials: [
+      {
+        name: 'GlassExt', doubleSided: true,
+        pbrMetallicRoughness: { baseColorFactor: [0.9, 0.95, 1, 1], baseColorTexture: { index: 0 }, metallicFactor: 0.1, roughnessFactor: 0.2 },
+        emissiveFactor: [1, 0.5, 0.25],
+        extensions: {
+          KHR_materials_transmission: { transmissionFactor: 0.85 },
+          KHR_materials_volume: { thicknessFactor: 0.02, attenuationColor: [0.6, 0.9, 0.8], attenuationDistance: 0.5 },
+          KHR_materials_ior: { ior: 1.33 },
+          KHR_materials_clearcoat: { clearcoatFactor: 0.7, clearcoatRoughnessFactor: 0.1 },
+          KHR_materials_sheen: { sheenColorFactor: [0.3, 0.2, 0.1], sheenRoughnessFactor: 0.4 },
+          KHR_materials_emissive_strength: { emissiveStrength: 2.5 },
+        },
+      },
+      {
+        name: 'Unlit',
+        pbrMetallicRoughness: { baseColorFactor: [0.2, 0.4, 0.6, 1], metallicFactor: 0.5, roughnessFactor: 0.3 },
+        extensions: { KHR_materials_unlit: {} },
+      },
+      {
+        name: 'Glow',
+        pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 0.8 },
+        emissiveFactor: [1, 0.25, 0.5],
+        extensions: { KHR_materials_emissive_strength: { emissiveStrength: 3 } },
+      },
+    ],
+    textures: [{ extensions: { KHR_texture_basisu: { source: 0 } } }],
+    images: [{ bufferView: ktxPart, mimeType: 'image/ktx2' }],
+    skins: [{ name: 'Rig', joints: [0, 1], inverseBindMatrices: aIbm }],
+    animations: [{
+      name: 'Take',
+      channels: [
+        { sampler: 0, target: { node: 0, path: 'translation' } },
+        { sampler: 1, target: { node: 1, path: 'translation' } },
+        { sampler: 2, target: { node: 3, path: 'translation' } },
+        { sampler: 3, target: { node: 3, path: 'weights' } },
+      ],
+      samplers: [
+        { input: aTime, output: aJoint0T, interpolation: 'LINEAR' },
+        { input: aTime, output: aJoint1T, interpolation: 'LINEAR' },
+        { input: aTime, output: aMorphCubic, interpolation: 'CUBICSPLINE' },
+        { input: aTime, output: aMorphW, interpolation: 'LINEAR' },
+      ],
+    }],
+    extensions: {
+      KHR_lights_punctual: {
+        lights: [
+          { name: 'Sun', type: 'directional', color: [1, 0.95, 0.9], intensity: 3 },
+          { name: 'Spot', type: 'spot', color: [0.2, 0.4, 1], intensity: 10, range: 8, spot: { innerConeAngle: Math.PI / 12, outerConeAngle: Math.PI / 6 } },
+        ],
+      },
+    },
+    extensionsUsed: [
+      'KHR_materials_transmission', 'KHR_materials_volume', 'KHR_materials_ior', 'KHR_materials_clearcoat',
+      'KHR_materials_sheen', 'KHR_materials_unlit', 'KHR_materials_emissive_strength', 'KHR_lights_punctual',
+      'KHR_texture_basisu', 'EXT_mystery_unknown',
+    ],
+    accessors: parts.accessors,
+  };
+  return makePartGLB(json, parts.parts);
+}
+
+/** 最小 GLB：單一三角形 + baseColorTexture(KTX2)，用於不支援格式 / decodeKtx2 hook 測試 */
+function buildMinimalKtxGLB(ktxBytes) {
+  const builder = createGLBPartBuilder();
+  const aPos = builder.addAccessor(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 5126, 'VEC3', 3, { min: [0, 0, 0], max: [1, 1, 0] });
+  const aIdx = builder.addAccessor(new Uint16Array([0, 1, 2]), 5123, 'SCALAR', 3);
+  const ktxPart = builder.addPart(ktxBytes);
+  const json = {
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ name: 'Quad', mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: aPos }, indices: aIdx, material: 0 }] }],
+    materials: [{ name: 'Tex', pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+    textures: [{ extensions: { KHR_texture_basisu: { source: 0 } } }],
+    images: [{ bufferView: ktxPart, mimeType: 'image/ktx2' }],
+    extensionsUsed: ['KHR_texture_basisu'],
+    accessors: builder.accessors,
+  };
+  return makePartGLB(json, builder.parts);
+}
+
+test('M9: animation（LINEAR/STEP/CUBICSPLINE、slerp、weights、loop/timeScale/paused、target 解析）', () => {
+  const root = new S.Group('anim_root');
+  const mover = new S.Group('mover'); root.add(mover);
+  const spinner = new S.Group('spinner'); root.add(spinner);
+  const sizer = new S.Group('sizer'); root.add(sizer);
+
+  // --- LINEAR translation / scale / quaternion slerp ---
+  const qY90 = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
+  const basicClip = new ANIM.AnimationClip({
+    name: 'Basic',
+    tracks: [
+      { type: 'translation', target: mover, times: [0, 2], values: [0, 0, 0, 4, 8, -12], interpolation: 'LINEAR' },
+      { type: 'scale', target: sizer, times: [0, 2], values: [1, 1, 1, 3, 5, 7], interpolation: 'LINEAR' },
+      { type: 'rotation', target: spinner, times: [0, 2], values: [0, 0, 0, 1, ...qY90], interpolation: 'LINEAR' },
+    ],
+  });
+  assert(basicClip.name === 'Basic' && basicClip.duration === 2 && basicClip.tracks.length === 3, 'clip metadata');
+  const mixer = new ANIM.AnimationMixer(root);
+  const action = mixer.clipAction(basicClip);
+  assert(mixer.clipAction(basicClip) === action, 'clipAction caches action for same clip');
+  assert(action.clip === basicClip && action.time === 0 && action.timeScale === 1 && action.paused === false && action.loop === true && action.enabled === true && action.weight === 1, 'action defaults');
+  assert(mixer.update(1) === true, 'update returns true when tracks applied');
+  assertClose(mover.position.x, 2, 1e-6, 'translation mid x');
+  assertClose(mover.position.y, 4, 1e-6, 'translation mid y');
+  assertClose(mover.position.z, -6, 1e-6, 'translation mid z');
+  assertClose(sizer.scale.x, 2, 1e-6, 'scale mid x');
+  assertClose(sizer.scale.y, 3, 1e-6, 'scale mid y');
+  assertClose(sizer.scale.z, 4, 1e-6, 'scale mid z');
+  // 中點 = 45° 繞 Y
+  assertClose(spinner.quaternion.x, 0, 1e-6, 'slerp mid x');
+  assertClose(spinner.quaternion.y, Math.sin(Math.PI / 8), 1e-6, 'slerp mid y');
+  assertClose(spinner.quaternion.z, 0, 1e-6, 'slerp mid z');
+  assertClose(spinner.quaternion.w, Math.cos(Math.PI / 8), 1e-6, 'slerp mid w');
+  assertClose(Math.hypot(spinner.quaternion.x, spinner.quaternion.y, spinner.quaternion.z, spinner.quaternion.w), 1, 1e-6, 'slerp mid normalized');
+  const v45 = new M.Vec3(1, 0, 0).transformQuat(spinner.quaternion);
+  assertClose(v45.x, Math.SQRT1_2, 1e-6, '45° +X → x');
+  assertClose(v45.y, 0, 1e-6, '45° +X → y');
+  assertClose(v45.z, -Math.SQRT1_2, 1e-6, '45° +X → z');
+  // 90° 端點（loop=false 使 time 停在 duration = 2）
+  action.loop = false;
+  action.time = 1;
+  assert(mixer.update(1) === true, 'update to end');
+  assertClose(action.time, 2, 1e-9, 'clamped at duration');
+  assertClose(mover.position.x, 4, 1e-6); assertClose(mover.position.y, 8, 1e-6); assertClose(mover.position.z, -12, 1e-6);
+  assertClose(sizer.scale.x, 3, 1e-6); assertClose(sizer.scale.y, 5, 1e-6); assertClose(sizer.scale.z, 7, 1e-6);
+  assertClose(spinner.quaternion.y, Math.SQRT1_2, 1e-6, '90° y');
+  assertClose(spinner.quaternion.w, Math.SQRT1_2, 1e-6, '90° w');
+  assertClose(Math.hypot(spinner.quaternion.x, spinner.quaternion.y, spinner.quaternion.z, spinner.quaternion.w), 1, 1e-6, '90° normalized');
+  const v90 = new M.Vec3(1, 0, 0).transformQuat(spinner.quaternion);
+  assertClose(v90.x, 0, 1e-6, '90° +X → x');
+  assertClose(v90.y, 0, 1e-6, '90° +X → y');
+  assertClose(v90.z, -1, 1e-6, '90° +X → -Z');
+  // slerp 最短路徑：q 與 -q 等價 → 中點仍為 +45°（y、w 與 +q90 相同）
+  const negSpinner = new S.Group('neg_spinner'); root.add(negSpinner);
+  const negClip = new ANIM.AnimationClip({
+    tracks: [{ type: 'rotation', target: negSpinner, times: [0, 2], values: [0, 0, 0, 1, 0, -Math.SQRT1_2, 0, -Math.SQRT1_2] }],
+  });
+  const negMixer = new ANIM.AnimationMixer(root);
+  negMixer.clipAction(negClip);
+  negMixer.update(1);
+  assert(negClip.duration === 2, 'neg clip duration');
+  assertClose(negSpinner.quaternion.y, Math.sin(Math.PI / 8), 1e-6, 'shortest-path slerp y');
+  assertClose(negSpinner.quaternion.w, Math.cos(Math.PI / 8), 1e-6, 'shortest-path slerp w');
+
+  // --- STEP 保持前一 key；CUBICSPLINE Hermite 手算 ---
+  const stepper = new S.Group('stepper'); stepper.position.set(9, 9, 9); root.add(stepper);
+  const hermit = new S.Group('hermite'); hermit.position.set(9, 9, 9); root.add(hermit);
+  const cubicRot = new S.Group('cubicRot'); root.add(cubicRot);
+  // Hermite（times [0,2]，dt = 2）：
+  //   key0 = (in [100,100,100], value [0,0,0], out [4,-2,1])
+  //   key1 = (in [0,4,2], value [2,6,-4], out [-50,0,50])
+  // t=0.5 → s=0.25：h00=0.84375、h10=0.140625、h01=0.15625、h11=-0.046875 → (1.4375, 0, -0.53125)
+  // t=1   → s=0.5 ：h00=0.5、h10=0.125、h01=0.5、h11=-0.125 → 0.25·out0 + 0.5·v1 − 0.25·in1 = (2, 1.5, -2.25)
+  const cubicClip = new ANIM.AnimationClip({
+    name: 'Curves',
+    tracks: [
+      { type: 'translation', target: stepper, times: [0, 1, 3], values: [0, 0, 0, 5, 5, 5, 9, 9, 9], interpolation: 'STEP' },
+      {
+        type: 'translation', target: hermit, times: [0, 2], interpolation: 'CUBICSPLINE',
+        values: [
+          100, 100, 100, 0, 0, 0, 4, -2, 1,
+          0, 4, 2, 2, 6, -4, -50, 0, 50,
+        ],
+      },
+      {
+        type: 'rotation', target: cubicRot, times: [0, 2], interpolation: 'CUBICSPLINE',
+        values: [
+          0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+          0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0,
+        ],
+      },
+    ],
+  });
+  assert(cubicClip.duration === 3, `auto duration from max key time (got ${cubicClip.duration})`);
+  const curveMixer = new ANIM.AnimationMixer(root);
+  const curveAction = curveMixer.clipAction(cubicClip);
+  assert(curveMixer.update(0.5) === true, 'curves update 0.5');
+  // STEP 在 key0..key1 之間保持 key0
+  assertClose(stepper.position.x, 0, 1e-6, 'STEP holds key 0 x');
+  assertClose(stepper.position.y, 0, 1e-6, 'STEP holds key 0 y');
+  assertClose(stepper.position.z, 0, 1e-6, 'STEP holds key 0 z');
+  assertClose(hermit.position.x, 1.4375, 1e-6, 'Hermite t=0.5 x');
+  assertClose(hermit.position.y, 0, 1e-6, 'Hermite t=0.5 y');
+  assertClose(hermit.position.z, -0.53125, 1e-6, 'Hermite t=0.5 z');
+  // CUBICSPLINE rotation：(0, 0.3125, 0, 1.15625) 正規化
+  const hypA = Math.hypot(0.3125, 1.15625);
+  assertClose(Math.hypot(cubicRot.quaternion.x, cubicRot.quaternion.y, cubicRot.quaternion.z, cubicRot.quaternion.w), 1, 1e-6, 'CUBICSPLINE rotation normalized');
+  assertClose(cubicRot.quaternion.y, 0.3125 / hypA, 1e-6, 'CUBICSPLINE rotation y');
+  assertClose(cubicRot.quaternion.w, 1.15625 / hypA, 1e-6, 'CUBICSPLINE rotation w');
+  curveMixer.update(0.5); // t = 1
+  assertClose(hermit.position.x, 2, 1e-6, 'Hermite midpoint x');
+  assertClose(hermit.position.y, 1.5, 1e-6, 'Hermite midpoint y');
+  assertClose(hermit.position.z, -2.25, 1e-6, 'Hermite midpoint z');
+  curveMixer.update(1.0); // t = 2
+  // STEP 在 key1..key2 之間保持 key1（(5,5,5)，非 (9,9,9) 亦非插值）
+  assertClose(stepper.position.x, 5, 1e-6, 'STEP holds key 1 at t=2 x');
+  assertClose(stepper.position.y, 5, 1e-6, 'STEP holds key 1 at t=2 y');
+  assertClose(stepper.position.z, 5, 1e-6, 'STEP holds key 1 at t=2 z');
+  assertClose(hermit.position.x, 2, 1e-6, 'Hermite endpoint value x (not tangent)');
+  assertClose(hermit.position.y, 6, 1e-6, 'Hermite endpoint value y');
+  assertClose(hermit.position.z, -4, 1e-6, 'Hermite endpoint value z');
+  // loop=false：clamp 至 duration = 3
+  curveAction.loop = false;
+  curveMixer.update(5);
+  assertClose(curveAction.time, 3, 1e-9, 'clamp to clip duration');
+  assertClose(stepper.position.x, 9, 1e-6, 'STEP last key after clamp');
+  assertClose(hermit.position.x, 2, 1e-6, 'Hermite clamped at last key x');
+  assertClose(hermit.position.z, -4, 1e-6, 'Hermite clamped at last key z');
+  curveMixer.update(-10);
+  assertClose(curveAction.time, 0, 1e-9, 'clamp low to 0');
+  assertClose(stepper.position.x, 0, 1e-6, 'STEP key 0 at t=0');
+  // t=0 取 value（[0,0,0]）而非 in-tangent（[100,100,100]）
+  assertClose(hermit.position.x, 0, 1e-6, 'Hermite t=0 value (not in-tangent 100)');
+  assertClose(hermit.position.y, 0, 1e-6);
+  assertClose(hermit.position.z, 0, 1e-6);
+
+  // --- weights track：建立 / 寫入 morphWeights ---
+  const triGeo = () => new GEO.Geometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] });
+  const morphMesh = new S.Mesh(triGeo(), null, { name: 'morph_anim' });
+  assert(morphMesh.morphWeights === undefined, 'morphWeights initially absent');
+  const morphMesh2 = new S.Mesh(triGeo(), null, { name: 'morph_anim2' });
+  const presetWeights = new Float32Array([9, 9, 9]);
+  morphMesh2.morphWeights = presetWeights;
+  const weightsClip = new ANIM.AnimationClip({
+    name: 'Weights',
+    duration: 4,
+    tracks: [
+      { type: 'weights', target: morphMesh, times: [0, 2], values: [0, 1, 1, 0], interpolation: 'LINEAR', weightCount: 2 },
+      { type: 'weights', target: morphMesh2, times: [0, 2], values: [1, 0, 0, 1], interpolation: 'STEP' },
+    ],
+  });
+  assert(weightsClip.duration === 4, 'explicit duration retained');
+  const wMixer = new ANIM.AnimationMixer(root);
+  wMixer.clipAction(weightsClip);
+  assert(wMixer.update(1) === true, 'weights update');
+  assert(morphMesh.morphWeights instanceof Float32Array && morphMesh.morphWeights.length === 2, 'weights track creates Float32Array morphWeights');
+  assertClose(morphMesh.morphWeights[0], 0.5, 1e-6, 'linear weight 0');
+  assertClose(morphMesh.morphWeights[1], 0.5, 1e-6, 'linear weight 1');
+  assert(morphMesh2.morphWeights === presetWeights, 'existing morphWeights reused');
+  assertClose(morphMesh2.morphWeights[0], 1, 1e-6, 'STEP weight 0 holds key 0');
+  assertClose(morphMesh2.morphWeights[1], 0, 1e-6, 'STEP weight 1 holds key 0');
+  const shortMesh = new S.Mesh(triGeo(), null);
+  shortMesh.morphWeights = new Float32Array(1);
+  const shortMixer = new ANIM.AnimationMixer(root);
+  shortMixer.clipAction(new ANIM.AnimationClip({ tracks: [{ type: 'weights', target: shortMesh, times: [0, 1], values: [0.5, 0.5, 1, 1] }] }));
+  assertThrows(() => shortMixer.update(0.5), /PrismRT/, 'morphWeights too short throws');
+
+  // --- loop wrap / loop=false clamp / timeScale / paused / play / stop ---
+  const looper = new S.Group('looper'); root.add(looper);
+  const moveClip = new ANIM.AnimationClip({
+    name: 'Move', duration: 2,
+    tracks: [{ type: 'translation', target: looper, times: [0, 2], values: [0, 0, 0, 10, 0, 0], interpolation: 'LINEAR' }],
+  });
+  const lMixer = new ANIM.AnimationMixer(root);
+  const lAction = lMixer.clipAction(moveClip);
+  lMixer.update(2.5); // loop → 0.5
+  assertClose(lAction.time, 0.5, 1e-9, 'loop wraps 2.5 → 0.5');
+  assertClose(looper.position.x, 2.5, 1e-5, 'loop sample at 0.5');
+  lMixer.update(-1.0); // 0.5 − 1 = −0.5 → wrap 1.5
+  assertClose(lAction.time, 1.5, 1e-9, 'negative time wraps → 1.5');
+  assertClose(looper.position.x, 7.5, 1e-5, 'negative wrap sample');
+  lAction.loop = false;
+  lAction.time = 0;
+  lAction.timeScale = 2;
+  lMixer.update(0.25); // += 0.25 × 2 = 0.5
+  assertClose(lAction.time, 0.5, 1e-9, 'timeScale advances 2×');
+  assertClose(looper.position.x, 2.5, 1e-5, 'timeScale sample');
+  lMixer.update(5); // loop=false → clamp 至 duration = 2
+  assertClose(lAction.time, 2, 1e-9, 'loop=false clamps high');
+  assertClose(looper.position.x, 10, 1e-5, 'loop=false high sample');
+  lMixer.update(-10);
+  assertClose(lAction.time, 0, 1e-9, 'loop=false clamps low');
+  assertClose(looper.position.x, 0, 1e-5, 'loop=false low sample');
+  // paused：不推進、不套用
+  lAction.time = 1;
+  assert(lMixer.update(0) === true, 'update(0) samples current time');
+  assertClose(looper.position.x, 5, 1e-5, 'sample at t=1');
+  lAction.paused = true;
+  assert(lMixer.update(1) === false, 'paused action not applied');
+  assertClose(lAction.time, 1, 1e-9, 'paused time unchanged');
+  assertClose(looper.position.x, 5, 1e-5, 'paused sample unchanged');
+  lAction.paused = false;
+  // stop / play / stopAllAction
+  lAction.stop();
+  assert(lAction.enabled === false && lAction.time === 0, 'stop() disables and resets time');
+  assert(lMixer.update(1) === false, 'disabled action not applied');
+  assertClose(looper.position.x, 5, 1e-5, 'position untouched while stopped');
+  lAction.timeScale = 1;
+  lAction.play();
+  assert(lAction.enabled === true && lAction.time === 0, 'play() re-enables and resets time');
+  assert(lMixer.update(0.5) === true, 're-enabled action applies');
+  assertClose(looper.position.x, 2.5, 1e-5, 're-enabled sample');
+  lMixer.stopAllAction();
+  assert(lAction.enabled === false && lAction.time === 0, 'stopAllAction stops every action');
+  // duration = 0 的 clip 不可對 0 取模
+  const emptyMixer = new ANIM.AnimationMixer(root);
+  const emptyClip = new ANIM.AnimationClip({ name: 'Empty' });
+  const emptyAction = emptyMixer.clipAction(emptyClip);
+  assert(emptyClip.duration === 0 && emptyClip.tracks.length === 0, 'empty clip');
+  assert(emptyMixer.update(0.5) === false && emptyAction.time === 0, 'duration 0 stays at t=0 without NaN');
+
+  // --- 字串 target 以 root.getObjectByName 解析 ---
+  const named = new S.Group('NamedTarget'); root.add(named);
+  const strClip = new ANIM.AnimationClip({
+    name: 'ByName',
+    tracks: [{ type: 'translation', target: 'NamedTarget', times: [0, 1], values: [1, 2, 3, 4, 5, 6] }],
+  });
+  assert(strClip.duration === 1, 'duration inferred from key times');
+  const strMixer = new ANIM.AnimationMixer(root);
+  strMixer.clipAction(strClip);
+  strMixer.update(0.5);
+  assertClose(named.position.x, 2.5, 1e-6, 'string target x');
+  assertClose(named.position.y, 3.5, 1e-6, 'string target y');
+  assertClose(named.position.z, 4.5, 1e-6, 'string target z');
+  const missingClip = new ANIM.AnimationClip({
+    tracks: [{ type: 'translation', target: 'NoSuchNode', times: [0, 1], values: [0, 0, 0, 1, 1, 1] }],
+  });
+  assertThrows(() => new ANIM.AnimationMixer(root).clipAction(missingClip), /PrismRT: animation target not found "NoSuchNode"/, 'missing string target throws at clipAction');
+  assertThrows(
+    () => new ANIM.AnimationMixer(root).clipAction(new ANIM.AnimationClip({ tracks: [{ type: 'scale', target: {}, times: [0, 1], values: [1, 1, 1, 2, 2, 2] }] })),
+    /PrismRT/, 'target missing scale.set() throws',
+  );
+
+  // --- 非法輸入大聲失敗 ---
+  assertThrows(() => new ANIM.AnimationClip('nope'), /PrismRT/, 'clip options must be object');
+  assertThrows(() => new ANIM.AnimationClip({ duration: NaN }), /PrismRT/, 'duration finite');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: 'x' }), /PrismRT/, 'tracks array');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [null] }), /PrismRT/, 'track must be object');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'bogus', target: mover, times: [0, 1], values: [0, 0, 0, 1, 1, 1] }] }), /PrismRT/, 'invalid track type');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'translation', target: null, times: [0, 1], values: [0, 0, 0, 1, 1, 1] }] }), /PrismRT/, 'invalid target');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'translation', target: mover, times: [], values: [] }] }), /PrismRT/, 'empty times');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'translation', target: mover, times: [0, 0], values: [0, 0, 0, 1, 1, 1] }] }), /PrismRT/, 'non-ascending times');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'translation', target: mover, times: [1, 0], values: [0, 0, 0, 1, 1, 1] }] }), /PrismRT/, 'descending times');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'translation', target: mover, times: [0, 1], values: [0, 0, 0, 1, 1] }] }), /PrismRT/, 'values length mismatch');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'translation', target: mover, times: [0, 1], values: [0, 0, 0, 1, 1, Infinity] }] }), /PrismRT/, 'non-finite value');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'translation', target: mover, times: [0, 1], values: [0, 0, 0, 1, 1, 1], interpolation: 'BEZIER' }] }), /PrismRT/, 'invalid interpolation');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'rotation', target: spinner, times: [0, 1], values: [0, 0, 0, 0, 0, 0, 0, 1] }] }), /PrismRT/, 'zero quaternion key');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'weights', target: morphMesh, times: [0, 1], values: [1, 2, 3] }] }), /PrismRT/, 'weights values length');
+  assertThrows(() => new ANIM.AnimationClip({ tracks: [{ type: 'weights', target: morphMesh, times: [0, 1], values: [1, 2, 3, 4], weightCount: 3 }] }), /PrismRT/, 'weightCount mismatch');
+  assertThrows(() => new ANIM.AnimationMixer(null), /PrismRT/, 'mixer requires root');
+  assertThrows(() => new ANIM.AnimationMixer(root).clipAction({}), /PrismRT/, 'clipAction requires AnimationClip');
+  assertThrows(() => new ANIM.AnimationMixer(root).update(NaN), /PrismRT/, 'update dt must be finite');
+});
+
+test('M9: skinning（LBS、bindMatrixInverse、morph target、bounds、輸入驗證）', () => {
+  const IDENTITY = () => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const triGeo = (positions = [0, 0, 0, 1, 0, 0, 0, 1, 0], normals = [0, 0, 1, 0, 0, 1, 0, 0, 1]) =>
+    new GEO.Geometry({ positions, normals, indices: [0, 1, 2] });
+  const singleWeights = (boneIdx = 0, count = 3) => {
+    const out = new Float32Array(count * 4);
+    for (let i = 0; i < count; i++) out[i * 4 + boneIdx] = 1;
+    return out;
+  };
+  const indicesAll = (joints, count = 3) => {
+    const out = new Uint16Array(count * 4);
+    for (let i = 0; i < count; i++) for (let j = 0; j < 4; j++) out[i * 4 + j] = joints[j] ?? 0;
+    return out;
+  };
+  const inv5 = 1 / Math.sqrt(5);
+
+  // --- 恆等：幾何不變 ---
+  {
+    const root = new S.Group('skin_identity');
+    const bone = new SKIN.Bone('root_bone');
+    root.add(bone);
+    const geo = triGeo([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 0, 1, 0, 1, 0, 1, 0, 0]);
+    geo.computeBounds();
+    const sm = new SKIN.SkinnedMesh(geo, MAT.Material.fromPreset('default'), {
+      name: 'IdentitySkin', bones: [bone], inverseBindMatrices: IDENTITY(),
+      skinIndices: new Uint16Array(12), skinWeights: singleWeights(0),
+    });
+    root.add(sm);
+    assert(sm.isSkinnedMesh === true && sm instanceof SKIN.SkinnedMesh && sm instanceof S.Mesh, 'SkinnedMesh extends Mesh + isSkinnedMesh');
+    assert(bone.isBone === true && bone instanceof SKIN.Bone && bone instanceof S.Object3D, 'Bone extends Object3D');
+    assert(sm.bones.length === 1 && sm.bones[0] === bone, 'bones stored');
+    assert(sm.inverseBindMatrices instanceof Float32Array && sm.inverseBindMatrices.length === 16, 'inverseBindMatrices copied');
+    assert(sm.skinIndices instanceof Uint16Array && sm.skinIndices.length === 12, 'skinIndices');
+    assert(sm.skinWeights instanceof Float32Array && sm.skinWeights.length === 12, 'skinWeights');
+    assert(sm.bindMatrixInverse instanceof M.Mat4 && sm.bindMatrixInverse.equalsApprox(new M.Mat4(), 1e-6), 'default bindMatrixInverse identity');
+    assert(sm.restPositions instanceof Float32Array && sm.restNormals instanceof Float32Array, 'rest snapshots');
+    const restPos = Float32Array.from(geo.positions), restNrm = Float32Array.from(geo.normals);
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    for (let i = 0; i < restPos.length; i++) assertClose(geo.positions[i], restPos[i], 1e-6, `identity position[${i}]`);
+    for (let i = 0; i < restNrm.length; i++) assertClose(geo.normals[i], restNrm[i], 1e-6, `identity normal[${i}]`);
+    assert(sm.geometry === geo && sm.geometry.positions === geo.positions, 'in-place geometry update');
+  }
+
+  // --- 骨骼平移移動頂點、重算 bounds；旋轉連同法線一起轉換 ---
+  {
+    const root = new S.Group('skin_move');
+    const bone = new SKIN.Bone('b0'); root.add(bone);
+    const geo = triGeo([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 0, 1, 1, 0, 0, 0, 1, 0]);
+    geo.computeBounds();
+    const sm = new SKIN.SkinnedMesh(geo, null, {
+      bones: [bone], inverseBindMatrices: IDENTITY(),
+      skinIndices: indicesAll([0, 0, 0, 0]), skinWeights: singleWeights(0),
+    });
+    root.add(sm);
+    bone.position.set(2, 3, 4);
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    assertClose(geo.positions[0], 2, 1e-6, 'v0 x'); assertClose(geo.positions[1], 3, 1e-6, 'v0 y'); assertClose(geo.positions[2], 4, 1e-6, 'v0 z');
+    assertClose(geo.positions[3], 3, 1e-6, 'v1 x'); assertClose(geo.positions[4], 3, 1e-6, 'v1 y'); assertClose(geo.positions[5], 4, 1e-6, 'v1 z');
+    assertClose(geo.positions[6], 2, 1e-6, 'v2 x'); assertClose(geo.positions[7], 4, 1e-6, 'v2 y'); assertClose(geo.positions[8], 4, 1e-6, 'v2 z');
+    // 平移不改法線
+    assertClose(geo.normals[2], 1, 1e-6, 'translation keeps normal v0');
+    assertClose(geo.normals[3], 1, 1e-6, 'translation keeps normal v1');
+    assertClose(geo.normals[7], 1, 1e-6, 'translation keeps normal v2');
+    assert(geo.bounds && geo.bounds.min.x === 2 && geo.bounds.min.y === 3 && geo.bounds.min.z === 4
+      && geo.bounds.max.x === 3 && geo.bounds.max.y === 4 && geo.bounds.max.z === 4,
+      `bounds after translation: ${JSON.stringify({ min: geo.bounds && geo.bounds.min.toArray(), max: geo.bounds && geo.bounds.max.toArray() })}`);
+    // 90° 繞 Z
+    bone.position.set(0, 0, 0);
+    bone.quaternion.setFromAxisAngle(new M.Vec3(0, 0, 1), Math.PI / 2);
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    assertClose(geo.positions[3], 0, 1e-6, 'v1 rotated x'); assertClose(geo.positions[4], 1, 1e-6, 'v1 rotated y');
+    assertClose(geo.positions[6], -1, 1e-6, 'v2 rotated x'); assertClose(geo.positions[7], 0, 1e-6, 'v2 rotated y');
+    assertClose(geo.normals[3], 0, 1e-6, 'normal +X → +Y x'); assertClose(geo.normals[4], 1, 1e-6, 'normal +X → +Y y');
+    assertClose(geo.normals[6], -1, 1e-6, 'normal +Y → -X x'); assertClose(geo.normals[7], 0, 1e-6, 'normal +Y → -X y');
+    assertClose(geo.normals[2], 1, 1e-6, 'normal +Z unchanged');
+    assert(geo.bounds && Math.abs(geo.bounds.min.x + 1) < 1e-6 && Math.abs(geo.bounds.max.x) < 1e-6
+      && Math.abs(geo.bounds.min.y) < 1e-6 && Math.abs(geo.bounds.max.y - 1) < 1e-6,
+      `bounds after rotation: min=(${geo.bounds && geo.bounds.min.toArray()}) max=(${geo.bounds && geo.bounds.max.toArray()})`);
+  }
+
+  // --- 雙骨 0.5/0.5 中點混合 ---
+  {
+    const root = new S.Group('skin_blend');
+    const b0 = new SKIN.Bone('b0'), b1 = new SKIN.Bone('b1');
+    b1.position.set(4, 0, 0);
+    root.add(b0, b1);
+    const geo = new GEO.Geometry({ positions: [0, 0, 0, 2, 0, 0, 0, 2, 0], normals: [0, 0, 1, 0, 0, 1, 0, 0, 1], indices: [0, 1, 2] });
+    const sm = new SKIN.SkinnedMesh(geo, null, {
+      bones: [b0, b1],
+      inverseBindMatrices: new Float32Array([
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+      ]),
+      skinIndices: new Uint16Array([0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0]),
+      skinWeights: new Float32Array([0.5, 0.5, 0, 0, 0.5, 0.5, 0, 0, 1, 0, 0, 0]),
+    });
+    root.add(sm);
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    assertClose(geo.positions[0], 2, 1e-6, 'blend v0 x'); assertClose(geo.positions[1], 0, 1e-6, 'blend v0 y');
+    assertClose(geo.positions[3], 4, 1e-6, 'blend v1 x');
+    assertClose(geo.positions[6], 4, 1e-6, 'blend v2 x'); assertClose(geo.positions[7], 2, 1e-6, 'blend v2 y');
+    b1.position.set(6, 0, 0);
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    assertClose(geo.positions[0], 3, 1e-6, 'blend v0 x after b1 move');
+    assertClose(geo.positions[3], 5, 1e-6, 'blend v1 x after b1 move');
+    assertClose(geo.positions[6], 6, 1e-6, 'blend v2 x after b1 move'); assertClose(geo.positions[7], 2, 1e-6);
+  }
+
+  // --- 權重正規化與全 0 權重 → (1,0,0,0) ---
+  {
+    const root = new S.Group('skin_weights');
+    const bone = new SKIN.Bone('w'); root.add(bone);
+    const sm = new SKIN.SkinnedMesh(triGeo(), null, {
+      bones: [bone], inverseBindMatrices: IDENTITY(),
+      skinIndices: new Uint16Array(12),
+      skinWeights: new Float32Array([1, 3, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]),
+    });
+    assertClose(sm.skinWeights[0], 0.25, 1e-6, 'normalized w0');
+    assertClose(sm.skinWeights[1], 0.75, 1e-6, 'normalized w1');
+    assert(sm.skinWeights[4] === 1 && sm.skinWeights[5] === 0 && sm.skinWeights[6] === 0 && sm.skinWeights[7] === 0, 'all-zero weights → (1,0,0,0)');
+    assertClose(sm.skinWeights[8], 1, 1e-6, 'normalized (2,0,0,0)');
+    for (let v = 0; v < 3; v++) {
+      const sum = sm.skinWeights[v * 4] + sm.skinWeights[v * 4 + 1] + sm.skinWeights[v * 4 + 2] + sm.skinWeights[v * 4 + 3];
+      assertClose(sum, 1, 1e-6, `weights sum vertex ${v}`);
+    }
+  }
+
+  // --- 非 identity bindMatrixInverse 抵銷 mesh 世界變換 ---
+  {
+    const root = new S.Group('skin_world');
+    root.position.set(10, 5, -3);
+    const bone = new SKIN.Bone('wBone'); root.add(bone);
+    const geo = triGeo();
+    const bindInv = new M.Mat4().makeTranslation(10, 5, -3).invert();
+    const bindInvCopy = bindInv.clone();
+    const sm = new SKIN.SkinnedMesh(geo, null, {
+      bones: [bone], inverseBindMatrices: IDENTITY(),
+      skinIndices: new Uint16Array(12), skinWeights: singleWeights(0),
+      bindMatrixInverse: bindInv,
+    });
+    root.add(sm);
+    assert(sm.bindMatrixInverse !== bindInv && sm.bindMatrixInverse.equalsApprox(bindInvCopy, 1e-6), 'bindMatrixInverse cloned');
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    // 綁定姿勢：J = inv(W) · W · I = I → geometry 為 rest；經 root.matrixWorld 後落在世界 rest 位置
+    assertClose(geo.positions[0], 0, 1e-6, 'bind pose local x0');
+    assertClose(geo.positions[3], 1, 1e-6, 'bind pose local x1');
+    assertClose(geo.positions[7], 1, 1e-6, 'bind pose local y2');
+    const restWorld = new M.Vec3(geo.positions[3], geo.positions[4], geo.positions[5]).applyMat4(root.matrixWorld);
+    assertClose(restWorld.x, 11, 1e-5, 'rest world x'); assertClose(restWorld.y, 5, 1e-5, 'rest world y'); assertClose(restWorld.z, -3, 1e-5, 'rest world z');
+    // 骨骼 local (+1,+2,+3)：J = inv(W) · W·T = T(1,2,3)；套用 root 後 = 骨骼世界位置 + rest 偏移
+    bone.position.set(1, 2, 3);
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    assertClose(geo.positions[0], 1, 1e-5, 'bone move local x'); assertClose(geo.positions[1], 2, 1e-5, 'bone move local y'); assertClose(geo.positions[2], 3, 1e-5, 'bone move local z');
+    const movedWorld = new M.Vec3(geo.positions[0], geo.positions[1], geo.positions[2]).applyMat4(root.matrixWorld);
+    assertClose(movedWorld.x, 11, 1e-5, 'moved world x'); assertClose(movedWorld.y, 7, 1e-5, 'moved world y'); assertClose(movedWorld.z, 0, 1e-5, 'moved world z');
+    assertClose(geo.positions[3], 2, 1e-5, 'v1 local x'); assertClose(geo.positions[4], 2, 1e-5, 'v1 local y'); assertClose(geo.positions[5], 3, 1e-5, 'v1 local z');
+  }
+
+  // --- 一般 Mesh 的 applyMorphTargets ---
+  {
+    const geo = triGeo([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 0, 1, 1, 0, 0, 0, 1, 0]);
+    geo.computeBounds();
+    const mesh = new S.Mesh(geo, null, { name: 'morph_only' });
+    mesh.morphTargets = [
+      { positions: new Float32Array([0, 0, 2, 0, 0, 2, 0, 0, 2]), normals: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]) },
+      { positions: new Float32Array([0, 4, 0, 0, 4, 0, 0, 4, 0]) },
+    ];
+    mesh.morphWeights = new Float32Array([0.5, 0.25]);
+    assertClose(geo.bounds.max.y, 1, 1e-6, 'bounds before morph');
+    SKIN.applyMorphTargets(mesh);
+    // v0: rest + 0.5·(0,0,2) + 0.25·(0,4,0) = (0,1,1)
+    assertClose(geo.positions[0], 0, 1e-6, 'morph v0 x'); assertClose(geo.positions[1], 1, 1e-6, 'morph v0 y'); assertClose(geo.positions[2], 1, 1e-6, 'morph v0 z');
+    assertClose(geo.positions[3], 1, 1e-6, 'morph v1 x'); assertClose(geo.positions[4], 1, 1e-6, 'morph v1 y'); assertClose(geo.positions[5], 1, 1e-6, 'morph v1 z');
+    assertClose(geo.positions[6], 0, 1e-6, 'morph v2 x'); assertClose(geo.positions[7], 2, 1e-6, 'morph v2 y'); assertClose(geo.positions[8], 1, 1e-6, 'morph v2 z');
+    // 法線：rest + 0.5·deltaN 後 normalize
+    assertClose(geo.normals[0], inv5, 1e-5, 'morph normal v0 x'); assertClose(geo.normals[1], 0, 1e-6); assertClose(geo.normals[2], 2 * inv5, 1e-5, 'morph normal v0 z');
+    const hyp15 = Math.hypot(1, 0.5);
+    assertClose(geo.normals[3], 1 / hyp15, 1e-5, 'morph normal v1 x'); assertClose(geo.normals[4], 0.5 / hyp15, 1e-5, 'morph normal v1 y');
+    assertClose(geo.normals[8], 0.5 / hyp15, 1e-5, 'morph normal v2 z');
+    assert(geo.bounds.min.x === 0 && geo.bounds.min.y === 1 && geo.bounds.min.z === 1 && geo.bounds.max.x === 1 && geo.bounds.max.y === 2 && geo.bounds.max.z === 1,
+      `morph bounds ${JSON.stringify({ min: geo.bounds.min.toArray(), max: geo.bounds.max.toArray() })}`);
+    assert(mesh.restPositions instanceof Float32Array && mesh.restPositions[7] === 1, 'restPositions captured on first call');
+    // 再套用（權重改變）由 rest 重算，不累積；缺少的權重視為 0
+    mesh.morphWeights = new Float32Array([0.5]);
+    SKIN.applyMorphTargets(mesh);
+    assertClose(geo.positions[1], 0, 1e-6, 'morph reapply y (missing weight = 0)');
+    assertClose(geo.positions[2], 1, 1e-6, 'morph reapply z');
+    assertClose(geo.positions[7], 1, 1e-6, 'morph reapply v2 y');
+    assert(geo.bounds.min.y === 0 && geo.bounds.max.y === 1, 'bounds updated on reapply');
+    // 權重歸零 → 回到 rest
+    mesh.morphWeights = new Float32Array([0, 0]);
+    SKIN.applyMorphTargets(mesh);
+    assertClose(geo.positions[2], 0, 1e-6, 'morph zero → rest z');
+    assertClose(geo.positions[7], 1, 1e-6, 'morph zero → rest y');
+    assertClose(geo.normals[0], 0, 1e-6, 'morph zero → rest normal x');
+    assertClose(geo.normals[2], 1, 1e-6, 'morph zero → rest normal z');
+  }
+
+  // --- morph + skin 合併 ---
+  {
+    const root = new S.Group('skin_morph');
+    const bone = new SKIN.Bone('mb'); bone.position.set(0, 0, 5); root.add(bone);
+    const geo = triGeo();
+    const sm = new SKIN.SkinnedMesh(geo, null, {
+      bones: [bone], inverseBindMatrices: IDENTITY(),
+      skinIndices: new Uint16Array(12), skinWeights: singleWeights(0),
+      morphTargets: [
+        { positions: new Float32Array([0, 2, 0, 0, 2, 0, 0, 2, 0]), normals: new Float32Array([1, 0, 0, 0, 0, 0, 0, 0, 0]) },
+      ],
+      morphWeights: [0.5],
+    });
+    root.add(sm);
+    assert(sm.morphTargets.length === 1 && sm.morphWeights instanceof Float32Array, 'SkinnedMesh morph fields');
+    root.updateMatrixWorld();
+    sm.updateSkin();
+    // base = rest + 0.5·(0,2,0)，再套 bone T(0,0,5)
+    assertClose(geo.positions[0], 0, 1e-6); assertClose(geo.positions[1], 1, 1e-6, 'morph+skin base y'); assertClose(geo.positions[2], 5, 1e-6, 'morph+skin bone z');
+    assertClose(geo.positions[3], 1, 1e-6); assertClose(geo.positions[4], 1, 1e-6); assertClose(geo.positions[5], 5, 1e-6);
+    assertClose(geo.positions[6], 0, 1e-6); assertClose(geo.positions[7], 2, 1e-6, 'morph+skin v2 y'); assertClose(geo.positions[8], 5, 1e-6);
+    // 法線：rest (0,0,1) + 0.5·(1,0,0) → normalize
+    assertClose(geo.normals[0], inv5, 1e-5, 'morph+skin normal v0 x');
+    assertClose(geo.normals[2], 2 * inv5, 1e-5, 'morph+skin normal v0 z');
+    // 重複 updateSkin 冪等（由 rest 重算）
+    sm.updateSkin();
+    assertClose(geo.positions[1], 1, 1e-6, 'updateSkin idempotent y'); assertClose(geo.positions[2], 5, 1e-6, 'updateSkin idempotent z');
+  }
+
+  // --- 非法輸入大聲失敗 ---
+  const okBone = new SKIN.Bone('ok');
+  const mkSkin = (opts = {}) => new SKIN.SkinnedMesh(triGeo(), null, {
+    bones: [okBone], inverseBindMatrices: IDENTITY(),
+    skinIndices: new Uint16Array(12), skinWeights: singleWeights(0),
+    ...opts,
+  });
+  assertThrows(() => new SKIN.Bone(123), /PrismRT/, 'Bone name must be string');
+  assertThrows(() => new SKIN.SkinnedMesh(null, null, {}), /PrismRT/, 'geometry required');
+  assertThrows(() => mkSkin({ bones: [] }), /PrismRT/, 'at least one bone');
+  assertThrows(() => mkSkin({ bones: 'nope' }), /PrismRT/, 'bones array');
+  assertThrows(() => mkSkin({ bones: [{}] }), /PrismRT/, 'bone must be Object3D');
+  assertThrows(() => mkSkin({ inverseBindMatrices: undefined }), /PrismRT/, 'inverseBindMatrices required');
+  assertThrows(() => mkSkin({ inverseBindMatrices: new Float32Array(15) }), /PrismRT/, 'inverseBindMatrices too short');
+  assertThrows(() => mkSkin({ skinIndices: new Uint16Array(8) }), /PrismRT/, 'skinIndices length');
+  assertThrows(() => mkSkin({ skinIndices: new Uint16Array([0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]) }), /PrismRT/, 'joint index out of range');
+  assertThrows(() => mkSkin({ skinWeights: new Float32Array(11) }), /PrismRT/, 'skinWeights length');
+  assertThrows(() => mkSkin({ skinWeights: new Float32Array([1, 0, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0]) }), /PrismRT/, 'negative weight');
+  assertThrows(() => mkSkin({ bindMatrixInverse: {} }), /PrismRT/, 'bindMatrixInverse must be Mat4');
+  assertThrows(() => mkSkin({ morphTargets: [{ positions: new Float32Array(3) }] }), /PrismRT/, 'morph target delta length');
+  assertThrows(() => mkSkin({ morphWeights: [NaN] }), /PrismRT/, 'morphWeights finite');
+  const badSkin = mkSkin();
+  badSkin.skinIndices = new Uint16Array(4);
+  assertThrows(() => badSkin.updateSkin(), /PrismRT/, 'updateSkin validates skinIndices length');
+  assertThrows(() => SKIN.applyMorphTargets(null), /PrismRT/, 'applyMorphTargets requires mesh');
+  const noTargets = new S.Mesh(triGeo(), null);
+  assertThrows(() => SKIN.applyMorphTargets(noTargets), /PrismRT/, 'applyMorphTargets requires morphTargets array');
+  const badMorph = new S.Mesh(triGeo(), null);
+  badMorph.morphTargets = [{ positions: new Float32Array(3) }];
+  badMorph.morphWeights = [1];
+  assertThrows(() => SKIN.applyMorphTargets(badMorph), /PrismRT/, 'applyMorphTargets delta length');
+});
+
+test('M9: glTF（skin/morph/animation、KTX2 RGBA8、KHR_materials_*、KHR_lights_punctual、未知擴充）', async () => {
+  const ktxPixels = new Uint8Array([
+    255, 10, 20, 255, 30, 220, 40, 255,
+    50, 60, 230, 255, 240, 230, 20, 255,
+  ]);
+  const glb = buildM9SceneGLB(ktxPixels);
+
+  // --- readKtx2 直接呼叫 ---
+  const ktxInfo = GLB.readKtx2(makeKTX2({ width: 2, height: 2, vkFormat: 37, pixels: ktxPixels }));
+  assert(ktxInfo.width === 2 && ktxInfo.height === 2 && ktxInfo.vkFormat === 37 && ktxInfo.supercompression === 0 && ktxInfo.levelCount === 1 && ktxInfo.error === null, 'readKtx2 header');
+  assert(ktxInfo.data instanceof Uint8Array && ktxInfo.data.length === 16 && ktxInfo.data[0] === 255 && ktxInfo.data[5] === 220 && ktxInfo.data[15] === 255, 'readKtx2 RGBA8 level 0 data');
+  assertThrows(() => GLB.readKtx2(new Uint8Array(5)), /PrismRT/, 'readKtx2 short data');
+  assertThrows(() => GLB.readKtx2(new Uint8Array(104)), /PrismRT/, 'readKtx2 bad identifier');
+
+  // --- 主 GLB 解析（vkFormat 37 直讀，decodeKtx2 不被呼叫）---
+  let directHookCalled = false;
+  const res = await GLB.parseGLB(glb, {
+    decodeKtx2: async () => { directHookCalled = true; return { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 255]) }; },
+  });
+  assert(!directHookCalled, 'uncompressed RGBA8 KTX2 decoded directly (decodeKtx2 not called)');
+  const { root, atlases, materials, warnings, animations, skins, lights } = res;
+  assert(root instanceof S.Group && root.name === 'M9Scene', `root group/name (${root.name})`);
+  assert(root.userData.prismAtlases === atlases && root.userData.materials === materials && root.userData.animations === animations
+    && root.userData.skins === skins && root.userData.lights === lights && root.userData.warnings === warnings, 'root.userData references');
+
+  // 未知擴充 warning；已支援擴充不 warn
+  assert(warnings.some((w) => /EXT_mystery_unknown/.test(w) && /Unsupported|ignored/i.test(w)), `unknown extension warning: ${warnings.join(' | ')}`);
+  assert(!warnings.some((w) => /KHR_materials_|KHR_lights_punctual|KHR_texture_basisu|KTX2/.test(w)), `supported extensions must not warn: ${warnings.join(' | ')}`);
+
+  // --- 材質（KHR_materials_*）---
+  assert(materials.length === 3 && materials.map((m) => m.name).join(',') === 'GlassExt,Unlit,Glow', `materials ${materials.map((m) => m.name)}`);
+  const glass = materials[0], unlit = materials[1], glow = materials[2];
+  assert(glass instanceof MAT.Material && glass.doubleSided === true, 'GlassExt doubleSided');
+  assertClose(glass.baseColor.x, 0.9, 1e-6, 'Glass base x'); assertClose(glass.baseColor.y, 0.95, 1e-6, 'Glass base y'); assertClose(glass.baseColor.z, 1, 1e-6, 'Glass base z');
+  assertClose(glass.opacity, 1, 1e-6, 'Glass opacity'); assertClose(glass.metallic, 0.1, 1e-6, 'Glass metallic'); assertClose(glass.roughness, 0.2, 1e-6, 'Glass roughness');
+  assertClose(glass.transmission, 0.85, 1e-6, 'KHR_materials_transmission');
+  assertClose(glass.thickness, 0.02, 1e-6, 'KHR_materials_volume thickness');
+  assertClose(glass.attenuationColor.x, 0.6, 1e-6, 'attenuationColor x'); assertClose(glass.attenuationColor.y, 0.9, 1e-6, 'attenuationColor y'); assertClose(glass.attenuationColor.z, 0.8, 1e-6, 'attenuationColor z');
+  assertClose(glass.attenuationDistance, 0.5, 1e-6, 'attenuationDistance');
+  assertClose(glass.ior, 1.33, 1e-6, 'KHR_materials_ior');
+  assertClose(glass.clearcoat, 0.7, 1e-6, 'KHR_materials_clearcoat'); assertClose(glass.clearcoatRoughness, 0.1, 1e-6, 'clearcoatRoughness');
+  assert(glass.sheen === 1, 'KHR_materials_sheen enables sheen when color non-zero');
+  assertClose(glass.sheenColor.x, 0.3, 1e-6, 'sheenColor x'); assertClose(glass.sheenColor.y, 0.2, 1e-6, 'sheenColor y'); assertClose(glass.sheenColor.z, 0.1, 1e-6, 'sheenColor z');
+  assertClose(glass.sheenRoughness, 0.4, 1e-6, 'sheenRoughness');
+  assertClose(glass.emissiveStrength, 2.5, 1e-6, 'KHR_materials_emissive_strength');
+  assertClose(glass.emissive.x, 1, 1e-6, 'emissive x'); assertClose(glass.emissive.y, 0.5, 1e-6, 'emissive y'); assertClose(glass.emissive.z, 0.25, 1e-6, 'emissive z');
+  // KHR_materials_unlit → baseColor 移至 emissive、baseColor 黑、roughness 1、metallic 0
+  assert(unlit.baseColor.x === 0 && unlit.baseColor.y === 0 && unlit.baseColor.z === 0, 'unlit baseColor black');
+  assertClose(unlit.emissive.x, 0.2, 1e-6, 'unlit emissive x'); assertClose(unlit.emissive.y, 0.4, 1e-6, 'unlit emissive y'); assertClose(unlit.emissive.z, 0.6, 1e-6, 'unlit emissive z');
+  assert(unlit.emissive.x === 0.2 && unlit.emissive.y === 0.4 && unlit.emissive.z === 0.6, 'unlit emissive == baseColorFactor');
+  assertClose(unlit.roughness, 1, 1e-6, 'unlit roughness 1'); assert(unlit.metallic === 0, 'unlit metallic 0'); assertClose(unlit.emissiveStrength, 1, 1e-6, 'unlit emissiveStrength 1');
+  assert(unlit.maps.albedo === null && unlit.maps.emissive === null, 'unlit has no maps');
+  assertClose(glow.metallic, 0, 1e-6, 'Glow metallic'); assertClose(glow.roughness, 0.8, 1e-6, 'Glow roughness');
+  assertClose(glow.emissiveStrength, 3, 1e-6, 'Glow emissiveStrength'); assertClose(glow.emissive.x, 1, 1e-6); assertClose(glow.emissive.y, 0.25, 1e-6); assertClose(glow.emissive.z, 0.5, 1e-6);
+
+  // --- KTX2 albedo → atlas 像素逐一比對 ---
+  assert(atlases && atlases.albedo, 'albedo atlas present');
+  assert(atlases.normal === null && atlases.orm === null, 'unused atlases null');
+  assert(glass.maps.albedo && glass.maps.albedo.tile === true, 'Glass albedo map tile=true');
+  const ap = atlases.albedo.pixels;
+  assert(ap && ap.data instanceof Uint8ClampedArray && ap.width > 0 && ap.height > 0, 'albedo atlas built with pixels');
+  const rect = glass.maps.albedo.rect;
+  assert(Array.isArray(rect) && rect.length === 4 && rect.every((v) => v >= 0 && v <= 1), `albedo rect normalized ${JSON.stringify(rect)}`);
+  const ax0 = Math.round(rect[0] * ap.width), ay0 = Math.round(rect[1] * ap.height);
+  const ax1 = Math.round(rect[2] * ap.width), ay1 = Math.round(rect[3] * ap.height);
+  assert(ax1 - ax0 === 2 && ay1 - ay0 === 2, `KTX2 tile rect must be 2×2 (${ax1 - ax0}×${ay1 - ay0})`);
+  for (let dy = 0; dy < 2; dy++) {
+    for (let dx = 0; dx < 2; dx++) {
+      const i = ((ay0 + dy) * ap.width + (ax0 + dx)) * 4;
+      const o = (dy * 2 + dx) * 4;
+      assert(ap.data[i] === ktxPixels[o] && ap.data[i + 1] === ktxPixels[o + 1] && ap.data[i + 2] === ktxPixels[o + 2] && ap.data[i + 3] === ktxPixels[o + 3],
+        `KTX2 albedo pixel (${dx},${dy}) = [${ap.data[i]},${ap.data[i + 1]},${ap.data[i + 2]},${ap.data[i + 3]}] expected [${ktxPixels[o]},${ktxPixels[o + 1]},${ktxPixels[o + 2]},${ktxPixels[o + 3]}]`);
+    }
+  }
+
+  // --- morph mesh 與 unlit mesh ---
+  const morph = root.getObjectByName('MorphMesh');
+  assert(morph instanceof S.Mesh && !(morph instanceof SKIN.SkinnedMesh), 'MorphMesh is regular Mesh');
+  assert(morph.material === glow, 'MorphMesh material Glow');
+  assertClose(morph.position.x, 0, 1e-6); assertClose(morph.position.y, 1, 1e-6, 'MorphMesh node translation y'); assertClose(morph.position.z, 0, 1e-6);
+  assert(morph.morphTargets.length === 2, `morphTargets length ${morph.morphTargets.length}`);
+  assert(Array.from(morph.morphTargets[0].positions).join(',') === '0,0,1,0,0,1,0,0,1', 'morph target 0 POSITION delta');
+  assert(morph.morphTargets[0].normals === undefined, 'morph target 0 has no NORMAL delta');
+  assert(Array.from(morph.morphTargets[1].positions).join(',') === '0,2,0,0,2,0,0,2,0', 'morph target 1 POSITION delta');
+  assert(Array.from(morph.morphTargets[1].normals).join(',') === '0,1,0,0,1,0,0,1,0', 'morph target 1 NORMAL delta');
+  assert(morph.morphWeights instanceof Float32Array && morph.morphWeights.length === 2, 'morphWeights Float32Array(2)');
+  // node.weights [0.25, 0.75] 覆蓋 mesh.weights [0.5, 0.5]
+  assertClose(morph.morphWeights[0], 0.25, 1e-6, 'morphWeights[0] from node.weights'); assertClose(morph.morphWeights[1], 0.75, 1e-6, 'morphWeights[1] from node.weights');
+  const unlitMesh = root.getObjectByName('UnlitQuad');
+  assert(unlitMesh instanceof S.Mesh && unlitMesh.material === unlit && unlitMesh.geometry.triangleCount === 1, 'UnlitQuad mesh + material');
+
+  // --- skin：SkinnedMesh + Bone + 忽略自身變換 + ubyte/normalized 屬性 ---
+  assert(skins.length === 1 && skins[0] instanceof SKIN.SkinnedMesh, 'skins[0] is SkinnedMesh');
+  const skinned = skins[0];
+  const joint0 = root.getObjectByName('Joint0'), joint1 = root.getObjectByName('Joint1');
+  assert(skinned.name === 'Skinned' && skinned.parent === root, 'SkinnedMesh attached directly under root');
+  assert(skinned.position.x === 0 && skinned.position.y === 0 && skinned.position.z === 0 && skinned.scale.x === 1 && skinned.scale.y === 1 && skinned.scale.z === 1, 'skinned mesh node transform ignored');
+  assertClose(skinned.quaternion.w, 1, 1e-6, 'skinned mesh local identity quaternion');
+  assert(skinned.bindMatrixInverse.equalsApprox(new M.Mat4(), 1e-6), 'bindMatrixInverse = invert(root.matrixWorld)');
+  assert(skinned.bones.length === 2 && skinned.bones.every((b) => b instanceof SKIN.Bone), 'bones are Bone instances');
+  assert(joint0 instanceof SKIN.Bone && joint1 instanceof SKIN.Bone, 'joint nodes created as Bone');
+  assert(skinned.bones[0] === joint0 && skinned.bones[1] === joint1, 'bones reference hierarchy joints');
+  assert(joint0.children.includes(joint1), 'Joint1 child of Joint0');
+  assertClose(joint0.position.x, 1, 1e-6, 'Joint0 rest x'); assertClose(joint1.position.x, 2, 1e-6, 'Joint1 rest x');
+  assert(skinned.inverseBindMatrices.length === 32 && skinned.inverseBindMatrices[12] === -1 && skinned.inverseBindMatrices[28] === -3, 'inverseBindMatrices loaded');
+  assert(skinned.skinIndices instanceof Uint32Array && Array.from(skinned.skinIndices).join(',') === '0,0,0,0,1,0,0,0,0,1,0,0', 'JOINTS_0 ubyte → Uint32Array');
+  assert(skinned.skinWeights instanceof Float32Array && skinned.skinWeights.length === 12, 'skinWeights Float32Array');
+  assertClose(skinned.skinWeights[0], 1, 1e-6, 'normalized ubyte weight 255 → 1');
+  assertClose(skinned.skinWeights[8], 128 / 255, 1e-6, 'normalized ubyte weight 128'); assertClose(skinned.skinWeights[9], 127 / 255, 1e-6, 'normalized ubyte weight 127');
+  // rest pose（綁定姿勢）：updateSkin 後幾何不變
+  root.updateMatrixWorld();
+  skinned.updateSkin();
+  assert(Array.from(skinned.geometry.positions).every((v, i) => Math.abs(v - [0, 0, 0, 1, 0, 0, 0, 1, 0][i]) < 1e-6), `rest pose skin unchanged: ${Array.from(skinned.geometry.positions)}`);
+
+  // --- 動畫 clip ---
+  assert(animations.length === 1 && animations[0] instanceof ANIM.AnimationClip, 'animations[0] is AnimationClip');
+  const clip = animations[0];
+  assert(clip.name === 'Take' && clip.duration === 2 && clip.tracks.length === 4, `clip ${clip.name} dur ${clip.duration} tracks ${clip.tracks.length}`);
+  const sigs = clip.tracks.map((t) => `${t.type}:${t.interpolation}:${t.target.name}`).sort().join('|');
+  assert(sigs === 'translation:CUBICSPLINE:MorphMesh|translation:LINEAR:Joint0|translation:LINEAR:Joint1|weights:LINEAR:MorphMesh', `track targets/interpolations: ${sigs}`);
+  const trackCubic = clip.tracks.find((t) => t.type === 'translation' && t.interpolation === 'CUBICSPLINE');
+  assert(trackCubic.target === morph && trackCubic.values.length === 18, 'CUBICSPLINE track values 3× per key');
+
+  // --- AnimationMixer 播放 → 骨骼/網格行動 + updateSkin 改變幾何 ---
+  const mixer = new ANIM.AnimationMixer(root);
+  const action = mixer.clipAction(clip);
+  assert(mixer.update(1) === true && action.time === 1, 'mixer update(1)');
+  // LINEAR：Joint0 x 1→2 中點 1.5；Joint1 (2,0)→(2,4) 中點 (2,2)
+  assertClose(joint0.position.x, 1.5, 1e-6, 'Joint0 animated x'); assertClose(joint0.position.y, 0, 1e-6, 'Joint0 animated y');
+  assertClose(joint1.position.x, 2, 1e-6, 'Joint1 animated x'); assertClose(joint1.position.y, 2, 1e-6, 'Joint1 animated y');
+  // CUBICSPLINE：0.5·(0,1,0) + 0.25·(1,0,0) + 0.5·(4,1,0) = (2.25, 1, 0)
+  assertClose(morph.position.x, 2.25, 1e-5, 'MorphMesh Hermite x'); assertClose(morph.position.y, 1, 1e-6, 'MorphMesh Hermite y'); assertClose(morph.position.z, 0, 1e-6, 'MorphMesh Hermite z');
+  // weights LINEAR：[0.25,0.75] → [0.5,0] 中點 [0.375,0.375]
+  assertClose(morph.morphWeights[0], 0.375, 1e-6, 'animated morphWeight 0'); assertClose(morph.morphWeights[1], 0.375, 1e-6, 'animated morphWeight 1');
+  root.updateMatrixWorld();
+  skinned.updateSkin();
+  // J0 = T(1.5,0,0)·T(-1,0,0) = T(0.5,0,0)；J1 = T(3.5,2,0)·T(-3,0,0) = T(0.5,2,0)
+  const w1 = 127 / 255;
+  assertClose(skinned.geometry.positions[0], 0.5, 1e-5, 'skinned v0 x moved from 0'); assertClose(skinned.geometry.positions[1], 0, 1e-5, 'skinned v0 y'); assertClose(skinned.geometry.positions[2], 0, 1e-5, 'skinned v0 z');
+  assertClose(skinned.geometry.positions[3], 1.5, 1e-5, 'skinned v1 x'); assertClose(skinned.geometry.positions[4], 2, 1e-5, 'skinned v1 y'); assertClose(skinned.geometry.positions[5], 0, 1e-5, 'skinned v1 z');
+  assertClose(skinned.geometry.positions[6], 0.5, 1e-5, 'skinned v2 x'); assertClose(skinned.geometry.positions[7], 1 + 2 * w1, 1e-5, 'skinned v2 blended y'); assertClose(skinned.geometry.positions[8], 0, 1e-5, 'skinned v2 z');
+  // 對 morph mesh 套用 morph target（weights 0.375/0.375）
+  SKIN.applyMorphTargets(morph);
+  assertClose(morph.geometry.positions[1], 0.75, 1e-5, 'Morphed Geometry v0 y'); assertClose(morph.geometry.positions[2], 0.375, 1e-5, 'Morphed Geometry v0 z');
+  assertClose(morph.geometry.positions[7], 1.75, 1e-5, 'Morphed Geometry v2 y');
+  assert(morph.geometry.bounds && Math.abs(morph.geometry.bounds.min.z - 0.375) < 1e-5 && Math.abs(morph.geometry.bounds.max.y - 1.75) < 1e-5, 'morphed bounds recomputed');
+
+  // --- KHR_lights_punctual：方向沿節點世界 -Z ---
+  assert(lights.length === 2 && lights.every((l) => l instanceof S.Light), 'lights are Light instances');
+  const sun = lights.find((l) => l.type === 'directional'), spot = lights.find((l) => l.type === 'spot');
+  assert(sun && spot, 'directional + spot lights');
+  const sunNode = root.getObjectByName('SunNode'), spotNode = root.getObjectByName('SpotNode');
+  assert(sunNode && sunNode.children.includes(sun), 'directional light attached to SunNode');
+  assert(spotNode && spotNode.children.includes(spot), 'spot light attached to SpotNode');
+  root.updateMatrixWorld();
+  assert(sun.name === 'Sun' && Math.abs(sun.intensity - 3) < 1e-6, 'sun name/intensity');
+  assertClose(sun.color.x, 1, 1e-6); assertClose(sun.color.y, 0.95, 1e-6); assertClose(sun.color.z, 0.9, 1e-6);
+  const sunDir = sun.getDirection(new M.Vec3());
+  assertClose(sunDir.x, 0, 1e-5, 'sun dir x'); assertClose(sunDir.y, -1, 1e-5, 'sun dir y (node world -Z)'); assertClose(sunDir.z, 0, 1e-5, 'sun dir z');
+  assertClose(sun.direction.y, -1, 1e-5, 'sun.direction cached world -Z');
+  assert(spot.name === 'Spot' && Math.abs(spot.intensity - 10) < 1e-6 && Math.abs(spot.range - 8) < 1e-6, 'spot name/intensity/range');
+  assertClose(spot.color.x, 0.2, 1e-6); assertClose(spot.color.y, 0.4, 1e-6); assertClose(spot.color.z, 1, 1e-6);
+  assertClose(spot.angle, 30, 1e-4, 'spot angle = outerConeAngle rad → deg');
+  assertClose(spot.penumbra, 0.5, 1e-6, 'spot penumbra = 1 − inner/outer');
+  const spotDir = spot.getDirection(new M.Vec3());
+  assertClose(spotDir.x, -1, 1e-5, 'spot dir x (node world -Z)'); assertClose(spotDir.y, 0, 1e-5, 'spot dir y'); assertClose(spotDir.z, 0, 1e-5, 'spot dir z');
+
+  // --- 不支援的 KTX2（vkFormat 0 + supercompression 1）：無 hook → warning；有 hook → 委派 ---
+  const badKtx = makeKTX2({ width: 2, height: 2, vkFormat: 0, pixels: new Uint8Array(16), supercompression: 1 });
+  const badInfo = GLB.readKtx2(badKtx);
+  assert(badInfo.data === null && badInfo.error === null && badInfo.vkFormat === 0 && badInfo.supercompression === 1 && badInfo.levelByteLength === 16, 'readKtx2 unsupported format → data null');
+  const badGlb = buildMinimalKtxGLB(badKtx);
+  const badNoHook = await GLB.parseGLB(badGlb);
+  assert(badNoHook.warnings.length >= 1 && badNoHook.warnings.some((w) => /KTX2/.test(w) && /vkFormat 0/.test(w) && /skipped/.test(w)), `KTX2 unsupported warning: ${badNoHook.warnings.join(' | ')}`);
+  assert(badNoHook.atlases === null && badNoHook.materials[0].maps.albedo === null, 'unsupported KTX2 skipped without hook');
+  assert(badNoHook.root.getObjectByName('Quad') instanceof S.Mesh, 'geometry still parsed without KTX2');
+  const hookPixels = new Uint8Array([9, 8, 7, 255, 6, 5, 4, 255, 3, 2, 1, 255, 200, 150, 100, 255]);
+  const hookCalls = [];
+  const badHooked = await GLB.parseGLB(badGlb, {
+    decodeKtx2: async (bytes, info) => {
+      hookCalls.push({ bytes, info });
+      return { width: 2, height: 2, data: hookPixels };
+    },
+  });
+  assert(hookCalls.length === 1, `decodeKtx2 called once (got ${hookCalls.length})`);
+  assert(hookCalls[0].bytes instanceof Uint8Array && hookCalls[0].bytes.length === badKtx.length && hookCalls[0].bytes[0] === 0xab && hookCalls[0].bytes[1] === 0x4b, 'decodeKtx2 receives raw KTX2 bytes');
+  assert(hookCalls[0].info.width === 2 && hookCalls[0].info.height === 2 && hookCalls[0].info.vkFormat === 0, `decodeKtx2 info ${JSON.stringify(hookCalls[0].info)}`);
+  assert(badHooked.warnings.length === 0, `no warnings with decodeKtx2 hook: ${badHooked.warnings.join(' | ')}`);
+  assert(badHooked.materials[0].maps.albedo && badHooked.atlases && badHooked.atlases.albedo, 'decodeKtx2 result packed into albedo atlas');
+  const hp = badHooked.atlases.albedo.pixels, hr = badHooked.materials[0].maps.albedo.rect;
+  const hx = Math.round(hr[0] * hp.width), hy = Math.round(hr[1] * hp.height);
+  const hookOut = [];
+  for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+    const i = ((hy + dy) * hp.width + (hx + dx)) * 4;
+    hookOut.push(hp.data[i], hp.data[i + 1], hp.data[i + 2], hp.data[i + 3]);
+  }
+  assert(hookOut.join(',') === Array.from(hookPixels).join(','), 'decodeKtx2 pixels copied to atlas');
+  // vkFormat 37 但 supercompression ≠ 0 → 亦無法直讀（warning）
+  const scKtx = makeKTX2({ width: 2, height: 2, vkFormat: 37, pixels: new Uint8Array(16), supercompression: 2 });
+  const scRes = await GLB.parseGLB(buildMinimalKtxGLB(scKtx));
+  assert(scRes.atlases === null && scRes.warnings.some((w) => /supercompressionScheme 2/.test(w) && /KTX2/.test(w)), `supercompressed KTX2 warning: ${scRes.warnings.join(' | ')}`);
+
+  // --- loadGLB：root.userData 掛載 M9 欄位（animations / skins / lights / atlases / warnings）---
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => glb.slice(0) });
+  try {
+    const g = await GLB.loadGLB('http://example.test/m9.glb');
+    assert(g instanceof S.Group, 'loadGLB returns root Group');
+    assert(Array.isArray(g.userData.animations) && g.userData.animations.length === 1 && g.userData.animations[0] instanceof ANIM.AnimationClip, 'loadGLB userData.animations');
+    assert(Array.isArray(g.userData.skins) && g.userData.skins.length === 1 && g.userData.skins[0] instanceof SKIN.SkinnedMesh, 'loadGLB userData.skins');
+    assert(Array.isArray(g.userData.lights) && g.userData.lights.length === 2 && g.userData.lights.every((l) => l instanceof S.Light), 'loadGLB userData.lights');
+    assert(g.userData.prismAtlases && g.userData.prismAtlases.albedo && g.userData.prismAtlases.albedo.pixels, 'loadGLB userData.prismAtlases');
+    assert(Array.isArray(g.userData.warnings) && g.userData.warnings.some((w) => /EXT_mystery_unknown/.test(w)), 'loadGLB userData.warnings');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('M9: OBJ 貼圖（map_Kd/Ke/Bump/Ns、textureRequests、loadTexture、無解碼器 warning）', async () => {
+  const objText = [
+    '# textured panel',
+    'mtllib materials/panel.mtl',
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    'vt 0 0', 'vt 1 0', 'vt 0 1',
+    'vn 0 0 1',
+    'o Panel', 'usemtl Textured',
+    'f 1/1/1 2/2/1 3/3/1',
+  ].join('\n');
+  const mtlText = [
+    'newmtl Textured',
+    'Kd 0.8 0.2 0.1',
+    'map_Kd -s 1 1 1 -o 0 0 0 textures/color.png',
+    'map_Ke glow.png',
+    'map_Bump -bm 2.0 textures/bump.png',
+    'map_Ns -s 1 1 1 textures/rough.png',
+    'map_d alpha.png',
+    'strange_option 1',
+  ].join('\n');
+
+  // --- parseMTL：4 個支援的 map → textures；map_d / 未知指令 → warnings ---
+  const mtlRes = OBJ.parseMTL(mtlText);
+  const tex = mtlRes.textures.get('Textured');
+  assert(tex && tex.albedo === 'textures/color.png' && tex.emissive === 'glow.png' && tex.normal === 'textures/bump.png' && tex.roughness === 'textures/rough.png',
+    `parseMTL textures: ${JSON.stringify(tex)}`);
+  assert(mtlRes.warnings.some((w) => /unsupported MTL texture map "map_d"/.test(w)), `map_d warning: ${mtlRes.warnings.join(' | ')}`);
+  assert(mtlRes.warnings.some((w) => /strange_option/.test(w)), 'unknown MTL directive warning');
+  assert(!mtlRes.warnings.some((w) => /map_Kd|map_Ke|map_Bump|map_Ns/.test(w)), 'supported maps must not warn');
+  const aliasRes = OBJ.parseMTL('newmtl Alt\nmap_Pr pr.png\nbump b.png\nmap_Kd -clamp on color.png');
+  assert(aliasRes.textures.get('Alt').roughness === 'pr.png' && aliasRes.textures.get('Alt').normal === 'b.png' && aliasRes.textures.get('Alt').albedo === 'color.png', 'map_Pr / bump / map_Kd options parsing');
+  assert(OBJ.parseMTL('newmtl Plain\nKd 0.5 0.5 0.5').textures.size === 0, 'no textures when no map directive');
+  assertThrows(() => OBJ.parseMTL('newmtl X\nmap_Kd -s 1 1 1'), /PrismRT/, 'map directive with only options throws');
+  assertThrows(() => OBJ.parseMTL('map_Kd orphan.png'), /PrismRT/, 'directive before newmtl throws');
+
+  // --- parseOBJ：textureRequests 4 筆（僅使用到的材質），warnings 含不支援 map ---
+  const parsed = OBJ.parseOBJ(objText, { mtlText });
+  assert(parsed.root instanceof S.Group && parsed.root.children.length === 1, 'one mesh bucket');
+  const panel = parsed.root.children[0];
+  assert(panel.name === 'Panel' && panel.material === parsed.materials[0] && panel.geometry.triangleCount === 1, 'panel mesh + material');
+  assert(parsed.textureRequests.length === 4, `textureRequests ${parsed.textureRequests.length}`);
+  const byKind = Object.fromEntries(parsed.textureRequests.map((r) => [r.kind, r]));
+  assert(byKind.albedo && byKind.albedo.path === 'textures/color.png', 'albedo request path');
+  assert(byKind.emissive && byKind.emissive.path === 'glow.png', 'emissive request path');
+  assert(byKind.normal && byKind.normal.path === 'textures/bump.png', 'normal request path');
+  assert(byKind.roughness && byKind.roughness.path === 'textures/rough.png', 'roughness request path');
+  assert(parsed.textureRequests.every((r) => r.material === parsed.materials[0]), 'requests reference used material instance');
+  assert(parsed.root.userData.textureRequests === parsed.textureRequests, 'root.userData.textureRequests');
+  assert(parsed.warnings.some((w) => /map_d/.test(w) && /unsupported MTL texture map/.test(w)), `unsupported map warning in parseOBJ: ${parsed.warnings.join(' | ')}`);
+  assert(parsed.materials[0].maps.albedo === null && parsed.materials[0].maps.emissive === null && parsed.materials[0].maps.normal === null && parsed.materials[0].maps.orm === null, 'parseOBJ does not decode textures');
+  // 未被 usemtl 使用的材質不產生貼圖請求
+  const unused = OBJ.parseOBJ(objText, { mtlText: `${mtlText}\nnewmtl Unused\nmap_Kd unused.png\nmap_Ke unused_e.png` });
+  assert(unused.textureRequests.length === 4, `unused material maps must not be requested (${unused.textureRequests.length})`);
+
+  // --- loadOBJ：loadTexture stub（不網路抓貼圖）+ 相對 URL 解析 ---
+  const images = {
+    'textures/color.png': new Uint8Array([200, 10, 20, 255, 30, 40, 210, 255, 60, 70, 80, 255, 250, 240, 230, 255]),
+    'glow.png': new Uint8Array([10, 220, 30, 255, 20, 210, 40, 255, 30, 200, 50, 255, 40, 190, 60, 255]),
+    'textures/bump.png': new Uint8Array([128, 128, 255, 255, 120, 130, 250, 255, 130, 120, 240, 255, 100, 140, 220, 255]),
+    'textures/rough.png': new Uint8Array([102, 102, 102, 255, 153, 153, 153, 255, 51, 51, 51, 255, 204, 204, 204, 255]),
+  };
+  const tilePixels = (atlasInst, mapRect) => {
+    const px = atlasInst.pixels;
+    const x0 = Math.round(mapRect[0] * px.width), y0 = Math.round(mapRect[1] * px.height);
+    const w = Math.round((mapRect[2] - mapRect[0]) * px.width), h = Math.round((mapRect[3] - mapRect[1]) * px.height);
+    assert(w === 2 && h === 2, `tile size ${w}×${h} (expected 2×2)`);
+    const out = [];
+    for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) {
+      const i = ((y0 + dy) * px.width + (x0 + dx)) * 4;
+      out.push(px.data[i], px.data[i + 1], px.data[i + 2], px.data[i + 3]);
+    }
+    return out;
+  };
+  const origFetch = globalThis.fetch;
+  const fetched = [];
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    if (u.endsWith('.mtl')) return { ok: true, status: 200, text: async () => mtlText };
+    if (u.endsWith('.png')) throw new Error(`unexpected network texture fetch: ${u}`);
+    return { ok: true, status: 200, text: async () => objText };
+  };
+  try {
+    const loadCalls = [];
+    const root = await OBJ.loadOBJ('models/panel.obj', {
+      loadTexture: async (path, kind) => {
+        loadCalls.push([path, kind]);
+        return { width: 2, height: 2, data: images[path] };
+      },
+    });
+    // 相對 URL 以 http://localhost/（Node 無 location）為基準解析；貼圖不經 fetch
+    assert(fetched.length === 2 && fetched[0] === 'http://localhost/models/panel.obj' && fetched[1] === 'http://localhost/models/materials/panel.mtl', `resolved fetch URLs: ${JSON.stringify(fetched)}`);
+    assert(!fetched.some((u) => /\.png$/.test(u)), 'loadTexture stub bypasses texture fetch');
+    assert(loadCalls.length === 4, `loadTexture called 4 times (got ${loadCalls.length})`);
+    for (const [p, k] of [['textures/color.png', 'albedo'], ['glow.png', 'emissive'], ['textures/bump.png', 'normal'], ['textures/rough.png', 'roughness']]) {
+      assert(loadCalls.some(([cp, ck]) => cp === p && ck === k), `loadTexture(${p}, ${k}) called`);
+    }
+    assert(root instanceof S.Group && root.children[0].material === root.userData.materials[0], 'loadOBJ root/material');
+    const mat = root.userData.materials[0];
+    // albedo / emissive / normal / orm（map_Ns → ORM）皆有 rect 與 tile 旗標
+    for (const key of ['albedo', 'emissive', 'normal', 'orm']) {
+      const m = mat.maps[key];
+      assert(m && Array.isArray(m.rect) && m.rect.length === 4 && m.rect.every((v) => Number.isFinite(v) && v >= 0 && v <= 1), `${key} map rect ${JSON.stringify(m)}`);
+      assert(m.rect[2] > m.rect[0] && m.rect[3] > m.rect[1], `${key} rect non-empty`);
+      assert(m.tile === true, `${key} tile=true`);
+    }
+    assert(mat.maps.roughness === undefined, 'map_Ns stored as orm (Material maps keys: albedo/normal/orm/emissive)');
+    const atl = root.userData.prismAtlases;
+    assert(atl && atl.albedo && atl.normal && atl.orm, 'root.userData.prismAtlases has albedo/normal/orm');
+    for (const role of ['albedo', 'normal', 'orm']) {
+      assert(atl[role].isBuilt && atl[role].pixels && atl[role].pixels.width > 0 && atl[role].pixels.height > 0 && atl[role].pixels.data instanceof Uint8ClampedArray, `${role} atlas built with pixels`);
+    }
+    assert(tilePixels(atl.albedo, mat.maps.albedo.rect).join(',') === Array.from(images['textures/color.png']).join(','), 'albedo tile pixels');
+    assert(tilePixels(atl.albedo, mat.maps.emissive.rect).join(',') === Array.from(images['glow.png']).join(','), 'emissive tile pixels (packed in albedo atlas)');
+    assert(tilePixels(atl.normal, mat.maps.normal.rect).join(',') === Array.from(images['textures/bump.png']).join(','), 'normal tile pixels');
+    // roughness → ORM：R=255（無 AO）、G=亮度、B=0（無金屬）、A=255
+    const ormPx = tilePixels(atl.orm, mat.maps.orm.rect);
+    const lum = [102, 153, 51, 204];
+    for (let p = 0; p < 4; p++) {
+      assert(ormPx[p * 4] === 255 && ormPx[p * 4 + 1] === lum[p] && ormPx[p * 4 + 2] === 0 && ormPx[p * 4 + 3] === 255,
+        `ORM pixel ${p} = [${ormPx.slice(p * 4, p * 4 + 4)}] expected [255,${lum[p]},0,255]`);
+    }
+    assert(root.userData.warnings.some((w) => /map_d/.test(w)), 'loadOBJ keeps MTL warnings');
+    assert(!root.userData.warnings.some((w) => /decode|skipped|failed/i.test(w)), `no texture failure warnings: ${root.userData.warnings.join(' | ')}`);
+
+    // --- Node 無解碼器（無 loadTexture / decodeImage）→ warning + maps 缺席 ---
+    fetched.length = 0;
+    const rootNoDec = await OBJ.loadOBJ('models/panel.obj');
+    assert(rootNoDec.userData.prismAtlases === null, 'no atlases without decoder');
+    const matNoDec = rootNoDec.userData.materials[0];
+    assert(matNoDec.maps.albedo === null && matNoDec.maps.emissive === null && matNoDec.maps.normal === null && matNoDec.maps.orm === null, 'maps absent without decoder');
+    const noDecWarnings = rootNoDec.userData.warnings.filter((w) => /no decoder/i.test(w));
+    assert(noDecWarnings.length === 4 && noDecWarnings.some((w) => /textures\/color\.png/.test(w)), `no decoder warnings: ${rootNoDec.userData.warnings.join(' | ')}`);
+    assert(!fetched.some((u) => /\.png$/.test(u)), 'no texture fetch when decoder unavailable');
+    assert(fetched.length === 2, `only OBJ + MTL fetched (got ${JSON.stringify(fetched)})`);
+
+    // --- 非法 options 大聲失敗 ---
+    const rejects = async (fn, pattern, msg) => {
+      let err = null;
+      try { await fn(); } catch (e) { err = e; }
+      assert(err && pattern.test(String(err.message)), `${msg}: expected reject ${pattern}, got ${err ? err.message : 'resolved'}`);
+    };
+    await rejects(() => OBJ.loadOBJ('models/panel.obj', { loadTexture: 'nope' }), /PrismRT/, 'invalid loadTexture option');
+    await rejects(() => OBJ.loadOBJ('models/panel.obj', { decodeImage: 42 }), /PrismRT/, 'invalid decodeImage option');
+    await rejects(() => OBJ.loadOBJ(''), /PrismRT/, 'empty url');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('M9: exportGLB round-trip（TRS 階層、材質擴充、KHR 燈光、InstancedMesh、動畫）', async () => {
+  // --- 建構來源場景 ---
+  const root = new S.Group('export_root');
+  const pivot = new S.Group('Pivot');
+  pivot.position.set(1.5, -2, 3);
+  pivot.quaternion.setFromEuler(0.3, 0.7, -0.2, 'XYZ').normalize();
+  pivot.scale.set(1.5, 2, 0.5);
+  root.add(pivot);
+
+  const geo = new GEO.Geometry({
+    name: 'UniqueQuad',
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0.5]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    uvs: new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
+    indices: new Uint32Array([0, 1, 2, 2, 1, 3]),
+  });
+  const fancy = new MAT.Material({
+    name: 'Fancy', baseColor: [0.2, 0.4, 0.6], opacity: 1, metallic: 0.7, roughness: 0.3,
+    emissive: [0.1, 0.2, 0.3], emissiveStrength: 2.0,
+    transmission: 0.6, thickness: 0.05, attenuationColor: [0.7, 0.8, 0.9], attenuationDistance: 0.4,
+    ior: 1.33, clearcoat: 0.8, clearcoatRoughness: 0.15,
+    sheen: 0.4, sheenColor: [0.5, 0.6, 0.7], sheenRoughness: 0.25, doubleSided: true,
+  });
+  const childMesh = new S.Mesh(geo, fancy, { name: 'ChildMesh' });
+  childMesh.position.set(0, 0.5, 0);
+  pivot.add(childMesh);
+
+  const sun = new S.Light('directional', { name: 'Sun', color: [1, 0.9, 0.8], intensity: 2.5 });
+  sun.setDirection(new M.Vec3(0.3, -0.8, -0.5));
+  root.add(sun);
+
+  const instGeo = new GEO.Geometry({
+    name: 'InstTri',
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+    indices: new Uint32Array([0, 1, 2]),
+  });
+  const blendMat = new MAT.Material({ name: 'BlendMat', baseColor: [0.1, 0.9, 0.8], opacity: 0.5, metallic: 0, roughness: 0.25, doubleSided: false });
+  const q90y = new M.Quat(0, Math.SQRT1_2, 0, Math.SQRT1_2);
+  const inst = new S.InstancedMesh(instGeo, blendMat, [
+    { position: new M.Vec3(2, 0, 0), quaternion: new M.Quat(), scale: new M.Vec3(1, 1, 1) },
+    { position: new M.Vec3(-1, 4, 1), quaternion: q90y, scale: new M.Vec3(2, 2, 2) },
+  ], { name: 'Instances' });
+  root.add(inst);
+
+  const clip = new ANIM.AnimationClip({
+    name: 'Take',
+    tracks: [
+      { type: 'translation', target: childMesh, times: [0, 1], values: [0, 0, 0, 1, 2, 3], interpolation: 'LINEAR' },
+      { type: 'rotation', target: 'Pivot', times: [0, 1], values: [0, 0, 0, 1, 0, Math.SQRT1_2, 0, Math.SQRT1_2], interpolation: 'LINEAR' },
+    ],
+  });
+
+  root.updateMatrixWorld();
+  const origPivotWorld = pivot.matrixWorld.clone();
+  const origChildWorld = childMesh.matrixWorld.clone();
+  const origInstMats = [inst.getMatrixAt(0), inst.getMatrixAt(1)];
+  const origSunDir = sun.getDirection(new M.Vec3());
+
+  // --- 匯出：GLB 標頭 / chunk 對齊 / JSON 內容 ---
+  const buf = EXPORT.exportGLB(root, { animations: [clip] });
+  assert(buf instanceof ArrayBuffer, 'exportGLB returns ArrayBuffer');
+  assert(buf.byteLength % 4 === 0, `GLB byteLength ${buf.byteLength} must be 4-byte aligned`);
+  const dv = new DataView(buf);
+  assert(dv.getUint32(0, true) === 0x46546C67, 'GLB magic glTF');
+  assert(dv.getUint32(4, true) === 2, 'GLB version 2');
+  assert(dv.getUint32(8, true) === buf.byteLength, 'GLB total length field');
+  const jsonLen = dv.getUint32(12, true);
+  assert(jsonLen % 4 === 0 && dv.getUint32(16, true) === 0x4E4F534A, 'JSON chunk type + 4-byte alignment');
+  const binHeader = 20 + jsonLen;
+  const binLen = dv.getUint32(binHeader, true);
+  assert(binLen % 4 === 0 && dv.getUint32(binHeader + 4, true) === 0x004E4942, 'BIN chunk type + 4-byte alignment');
+  assert(binHeader + 8 + binLen === buf.byteLength, 'chunk lengths sum to file length');
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
+  assert(json.asset && json.asset.version === '2.0' && json.asset.generator === 'PrismRT', 'asset metadata');
+  assert(json.buffers.length === 1 && json.buffers[0].byteLength === binLen, 'buffer byteLength === BIN chunk length');
+  for (const bv of json.bufferViews) {
+    assert(bv.byteOffset % 4 === 0, `bufferView offset ${bv.byteOffset} 4-byte aligned`);
+    assert(bv.byteOffset + bv.byteLength <= binLen, `bufferView [${bv.byteOffset},${bv.byteOffset + bv.byteLength}) in BIN range`);
+  }
+  const childMeshJson = json.meshes.find((m) => m.name === 'ChildMesh');
+  assert(childMeshJson && childMeshJson.primitives.length === 1, 'exported ChildMesh');
+  const primJson = childMeshJson.primitives[0];
+  assert(primJson.attributes.POSITION !== undefined && primJson.attributes.NORMAL !== undefined && primJson.attributes.TEXCOORD_0 !== undefined && primJson.indices !== undefined, 'primitive attributes');
+  const posAccJson = json.accessors[primJson.attributes.POSITION];
+  assert(Array.isArray(posAccJson.min) && posAccJson.min.length === 3 && Array.isArray(posAccJson.max) && posAccJson.max.length === 3, 'POSITION accessor min/max');
+  assert(posAccJson.min.join(',') === '0,0,0' && posAccJson.max.join(',') === '1,1,0.5', `POSITION min/max ${posAccJson.min} / ${posAccJson.max}`);
+  for (const ext of ['KHR_lights_punctual', 'KHR_materials_transmission', 'KHR_materials_volume', 'KHR_materials_ior', 'KHR_materials_clearcoat', 'KHR_materials_sheen', 'KHR_materials_emissive_strength']) {
+    assert(Array.isArray(json.extensionsUsed) && json.extensionsUsed.includes(ext), `extensionsUsed includes ${ext}`);
+  }
+  const fancyJson = json.materials.find((m) => m.name === 'Fancy');
+  assert(fancyJson && fancyJson.alphaMode === 'OPAQUE' && fancyJson.doubleSided === true, 'Fancy JSON alphaMode/doubleSided');
+  assertClose(fancyJson.extensions.KHR_materials_transmission.transmissionFactor, 0.6, 1e-6, 'JSON transmissionFactor');
+  assertClose(fancyJson.extensions.KHR_materials_volume.thicknessFactor, 0.05, 1e-6, 'JSON thicknessFactor');
+  assertClose(fancyJson.extensions.KHR_materials_ior.ior, 1.33, 1e-6, 'JSON ior');
+  assertClose(fancyJson.extensions.KHR_materials_clearcoat.clearcoatFactor, 0.8, 1e-6, 'JSON clearcoatFactor');
+  assertClose(fancyJson.extensions.KHR_materials_sheen.sheenRoughnessFactor, 0.25, 1e-6, 'JSON sheenRoughnessFactor');
+  assert(fancyJson.extensions.KHR_materials_emissive_strength.emissiveStrength === 2, 'JSON emissiveStrength');
+  const blendJson = json.materials.find((m) => m.name === 'BlendMat');
+  assert(blendJson && blendJson.alphaMode === 'BLEND' && blendJson.pbrMetallicRoughness.baseColorFactor[3] === 0.5, 'BlendMat JSON alphaMode BLEND');
+  assert(json.extensions && json.extensions.KHR_lights_punctual && json.extensions.KHR_lights_punctual.lights.length === 1, 'JSON KHR_lights_punctual');
+  const lightJson = json.extensions.KHR_lights_punctual.lights[0];
+  assert(lightJson.type === 'directional' && lightJson.intensity === 2.5, 'JSON light entry');
+  const childNodeIdx = json.nodes.findIndex((n) => n.name === 'ChildMesh');
+  assert(childNodeIdx >= 0, 'ChildMesh node exported');
+  assert(json.animations && json.animations.length === 1 && json.animations[0].name === 'Take', 'JSON animations');
+  assert(json.animations[0].channels.some((ch) => ch.target.node === childNodeIdx && ch.target.path === 'translation'), 'JSON channel targets ChildMesh node');
+
+  // --- parseGLB 回讀 ---
+  const res = await GLB.parseGLB(buf);
+  assert(res.warnings.length === 0, `round-trip warnings must be empty: ${res.warnings.join(' | ')}`);
+  const pr = res.root;
+  pr.updateMatrixWorld();
+  assert(pr instanceof S.Group, 'parsed root Group');
+  const parsedPivot = pr.getObjectByName('Pivot');
+  const parsedChild = pr.getObjectByName('ChildMesh');
+  assert(parsedPivot instanceof S.Group && parsedPivot.name === 'Pivot', 'Pivot Group restored');
+  assert(parsedChild instanceof S.Mesh && parsedChild.name === 'ChildMesh', 'ChildMesh Mesh restored');
+  assert(parsedPivot.parent && parsedPivot.parent.name === 'export_root' && parsedChild.parent === parsedPivot, 'hierarchy restored (export_root → Pivot → ChildMesh)');
+  // TRS 階層
+  assertClose(parsedPivot.position.x, 1.5, 1e-5, 'Pivot x'); assertClose(parsedPivot.position.y, -2, 1e-5, 'Pivot y'); assertClose(parsedPivot.position.z, 3, 1e-5, 'Pivot z');
+  assert(parsedPivot.quaternion.equals(pivot.quaternion, 1e-5), `Pivot quaternion ${parsedPivot.quaternion.toArray()} vs ${pivot.quaternion.toArray()}`);
+  assertClose(parsedPivot.scale.x, 1.5, 1e-5, 'Pivot scale x'); assertClose(parsedPivot.scale.y, 2, 1e-5, 'Pivot scale y'); assertClose(parsedPivot.scale.z, 0.5, 1e-5, 'Pivot scale z');
+  assertClose(parsedChild.position.x, 0, 1e-6, 'ChildMesh x'); assertClose(parsedChild.position.y, 0.5, 1e-6, 'ChildMesh y'); assertClose(parsedChild.position.z, 0, 1e-6, 'ChildMesh z');
+  assert(parsedPivot.matrixWorld.equalsApprox(origPivotWorld, 1e-4), 'Pivot world matrix matches original');
+  assert(parsedChild.matrixWorld.equalsApprox(origChildWorld, 1e-4), 'ChildMesh world matrix matches original');
+  // 幾何
+  assert(parsedChild.geometry.vertexCount === 4 && parsedChild.geometry.triangleCount === 2, `vertex/triangle counts ${parsedChild.geometry.vertexCount}/${parsedChild.geometry.triangleCount}`);
+  for (let i = 0; i < geo.positions.length; i++) assertClose(parsedChild.geometry.positions[i], geo.positions[i], 1e-6, `position[${i}]`);
+  for (let i = 0; i < geo.normals.length; i++) assertClose(parsedChild.geometry.normals[i], geo.normals[i], 1e-6, `normal[${i}]`);
+  for (let i = 0; i < geo.uvs.length; i++) assertClose(parsedChild.geometry.uvs[i], geo.uvs[i], 1e-6, `uv[${i}]`);
+  assert(Array.from(parsedChild.geometry.indices).join(',') === '0,1,2,2,1,3', 'indices restored');
+  // 材質參數
+  assert(res.materials.length === 2, `materials ${res.materials.length}`);
+  const fancyP = res.materials.find((m) => m.name === 'Fancy'), blendP = res.materials.find((m) => m.name === 'BlendMat');
+  assert(fancyP && blendP && parsedChild.material === fancyP, 'materials restored + mesh material identity');
+  assertClose(fancyP.baseColor.x, 0.2, 1e-6, 'Fancy base x'); assertClose(fancyP.baseColor.y, 0.4, 1e-6, 'Fancy base y'); assertClose(fancyP.baseColor.z, 0.6, 1e-6, 'Fancy base z');
+  assertClose(fancyP.opacity, 1, 1e-6, 'Fancy opacity'); assertClose(fancyP.metallic, 0.7, 1e-6, 'Fancy metallic'); assertClose(fancyP.roughness, 0.3, 1e-6, 'Fancy roughness');
+  assertClose(fancyP.emissive.x, 0.1, 1e-6, 'Fancy emissive x'); assertClose(fancyP.emissive.y, 0.2, 1e-6, 'Fancy emissive y'); assertClose(fancyP.emissive.z, 0.3, 1e-6, 'Fancy emissive z');
+  assertClose(fancyP.emissiveStrength, 2, 1e-6, 'Fancy emissiveStrength');
+  assertClose(fancyP.transmission, 0.6, 1e-6, 'Fancy transmission'); assertClose(fancyP.thickness, 0.05, 1e-6, 'Fancy thickness');
+  assertClose(fancyP.attenuationColor.x, 0.7, 1e-6, 'Fancy attenuationColor x'); assertClose(fancyP.attenuationColor.y, 0.8, 1e-6, 'Fancy attenuationColor y'); assertClose(fancyP.attenuationColor.z, 0.9, 1e-6, 'Fancy attenuationColor z');
+  assertClose(fancyP.attenuationDistance, 0.4, 1e-6, 'Fancy attenuationDistance'); assertClose(fancyP.ior, 1.33, 1e-6, 'Fancy ior');
+  assertClose(fancyP.clearcoat, 0.8, 1e-6, 'Fancy clearcoat'); assertClose(fancyP.clearcoatRoughness, 0.15, 1e-6, 'Fancy clearcoatRoughness');
+  assert(fancyP.sheen === 1, 'sheen enabled on import (KHR_materials_sheen has no scalar weight)');
+  assertClose(fancyP.sheenColor.x, 0.5, 1e-6, 'Fancy sheenColor x'); assertClose(fancyP.sheenColor.y, 0.6, 1e-6, 'Fancy sheenColor y'); assertClose(fancyP.sheenColor.z, 0.7, 1e-6, 'Fancy sheenColor z');
+  assertClose(fancyP.sheenRoughness, 0.25, 1e-6, 'Fancy sheenRoughness');
+  assert(fancyP.doubleSided === true, 'Fancy doubleSided');
+  assertClose(blendP.baseColor.x, 0.1, 1e-6, 'Blend base x'); assertClose(blendP.baseColor.y, 0.9, 1e-6, 'Blend base y'); assertClose(blendP.baseColor.z, 0.8, 1e-6, 'Blend base z');
+  assertClose(blendP.opacity, 0.5, 1e-6, 'Blend opacity (BLEND alphaMode)'); assertClose(blendP.metallic, 0, 1e-6, 'Blend metallic'); assertClose(blendP.roughness, 0.25, 1e-6, 'Blend roughness');
+  assert(blendP.doubleSided === false && blendP.transmission === 0 && blendP.clearcoat === 0 && blendP.sheen === 0, 'Blend defaults preserved');
+  assertClose(blendP.emissiveStrength, 0, 1e-6, 'Blend emissiveStrength default 0 preserved');
+  // InstancedMesh → 2 個實例 node（matrix），共用同一 mesh
+  const parsedInst = pr.getObjectByName('Instances');
+  assert(parsedInst instanceof S.Group && parsedInst.children.length === 2, 'Instances container with 2 instance nodes');
+  const inst0 = pr.getObjectByName('Instances_0'), inst1 = pr.getObjectByName('Instances_1');
+  assert(inst0 instanceof S.Mesh && inst1 instanceof S.Mesh, 'instances expanded to Mesh nodes');
+  assert(inst0.parent === parsedInst && inst1.parent === parsedInst, 'instance nodes under Instances container');
+  assert(inst0.geometry.vertexCount === 3 && inst0.geometry.triangleCount === 1 && inst1.geometry.vertexCount === 3, 'instance geometry counts');
+  assert(inst0.material === blendP && inst1.material === blendP, 'instance material restored');
+  assert(inst0.matrixWorld.equalsApprox(origInstMats[0], 1e-4), 'instance 0 world matrix matches original');
+  assert(inst1.matrixWorld.equalsApprox(origInstMats[1], 1e-4), 'instance 1 world matrix matches original');
+  assertClose(inst1.matrixWorld.elements[12], -1, 1e-5, 'instance 1 world x'); assertClose(inst1.matrixWorld.elements[13], 4, 1e-5, 'instance 1 world y'); assertClose(inst1.matrixWorld.elements[14], 1, 1e-5, 'instance 1 world z');
+  let meshCount = 0;
+  pr.traverse((o) => { if (o instanceof S.Mesh && !(o instanceof S.InstancedMesh)) meshCount++; });
+  assert(meshCount === 3, `parsed mesh count ${meshCount} (ChildMesh + 2 instances)`);
+  // 燈光
+  assert(res.lights.length === 1 && res.lights[0] instanceof S.Light, 'parsed light');
+  const parsedSun = res.lights[0];
+  assert(parsedSun.type === 'directional' && parsedSun.name === 'Sun', 'light type/name');
+  assertClose(parsedSun.intensity, 2.5, 1e-6, 'light intensity');
+  assertClose(parsedSun.color.x, 1, 1e-6, 'light color x'); assertClose(parsedSun.color.y, 0.9, 1e-6, 'light color y'); assertClose(parsedSun.color.z, 0.8, 1e-6, 'light color z');
+  const sunNodeP = pr.getObjectByName('Sun');
+  assert(sunNodeP && sunNodeP.children.includes(parsedSun), 'light attached to Sun node');
+  const parsedDir = parsedSun.getDirection(new M.Vec3());
+  assert(parsedDir.equals(origSunDir, 1e-5), `light direction ${parsedDir.toArray()} vs ${origSunDir.toArray()}`);
+  // 動畫
+  assert(res.animations.length === 1 && res.animations[0] instanceof ANIM.AnimationClip, 'parsed clip is AnimationClip');
+  const clipP = res.animations[0];
+  assert(clipP.name === 'Take' && Math.abs(clipP.duration - 1) < 1e-6 && clipP.tracks.length === 2, `clip ${clipP.name} dur ${clipP.duration} tracks ${clipP.tracks.length}`);
+  const tTrans = clipP.tracks.find((t) => t.type === 'translation'), tRot = clipP.tracks.find((t) => t.type === 'rotation');
+  assert(tTrans && tTrans.target === parsedChild && tTrans.interpolation === 'LINEAR', 'translation track targets parsed ChildMesh');
+  assert(Array.from(tTrans.times).join(',') === '0,1' && Array.from(tTrans.values).join(',') === '0,0,0,1,2,3', 'translation track times/values');
+  assert(tRot && tRot.target === parsedPivot && tRot.interpolation === 'LINEAR', 'rotation track string target resolved to parsed Pivot');
+  assertClose(tRot.values[5], Math.SQRT1_2, 1e-6, 'rotation track value y'); assertClose(tRot.values[7], Math.SQRT1_2, 1e-6, 'rotation track value w');
+  // 對回讀後的場景實際播放動畫
+  const mixerP = new ANIM.AnimationMixer(pr);
+  const actionP = mixerP.clipAction(clipP);
+  assert(mixerP.update(0.5) === true && actionP.time === 0.5, 'parsed mixer update');
+  assertClose(parsedChild.position.x, 0.5, 1e-5, 'animated ChildMesh x'); assertClose(parsedChild.position.y, 1, 1e-5, 'animated ChildMesh y'); assertClose(parsedChild.position.z, 1.5, 1e-5, 'animated ChildMesh z');
+  assertClose(parsedPivot.quaternion.y, Math.sin(Math.PI / 8), 1e-5, 'animated Pivot 45° y'); assertClose(parsedPivot.quaternion.w, Math.cos(Math.PI / 8), 1e-5, 'animated Pivot 45° w');
+
+  // --- includeMaterials: false ---
+  const noMatBuf = EXPORT.exportGLB(root, { includeMaterials: false });
+  const noMatJson = JSON.parse(new TextDecoder().decode(new Uint8Array(noMatBuf, 20, new DataView(noMatBuf).getUint32(12, true))));
+  assert(noMatJson.materials.length === 0, 'includeMaterials=false → no materials');
+  assert(noMatJson.meshes.every((m) => m.primitives.every((p) => p.material === undefined)), 'includeMaterials=false → no primitive.material');
+  const noMatRes = await GLB.parseGLB(noMatBuf);
+  assert(noMatRes.materials.length === 1 && noMatRes.materials[0].name === 'default', 'importer falls back to default material');
+
+  // --- SkinnedMesh 匯出當前變形後的靜態網格（不匯出 skin）---
+  {
+    const skinRoot = new S.Group('skin_export_root');
+    const sBone = new SKIN.Bone('sb'); sBone.position.set(0, 2, 0); skinRoot.add(sBone);
+    const sGeo = new GEO.Geometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], normals: [0, 0, 1, 0, 0, 1, 0, 0, 1], indices: [0, 1, 2] });
+    const sMesh = new SKIN.SkinnedMesh(sGeo, MAT.Material.fromPreset('default'), {
+      name: 'Deformed', bones: [sBone],
+      inverseBindMatrices: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      skinIndices: new Uint16Array(12), skinWeights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+    });
+    skinRoot.add(sMesh);
+    skinRoot.updateMatrixWorld();
+    sMesh.updateSkin();
+    const sRes = await GLB.parseGLB(EXPORT.exportGLB(skinRoot));
+    assert(sRes.warnings.length === 0 && sRes.skins.length === 0, 'SkinnedMesh exported as static mesh (no skin, no warnings)');
+    const sParsed = sRes.root.getObjectByName('Deformed');
+    assert(sParsed instanceof S.Mesh && !(sParsed instanceof SKIN.SkinnedMesh) && sParsed.geometry.vertexCount === 3, 'deformed mesh re-imported as regular Mesh');
+    for (let i = 0; i < 9; i++) assertClose(sParsed.geometry.positions[i], sGeo.positions[i], 1e-5, `deformed position[${i}]`);
+  }
+
+  // --- 錯誤大聲失敗 ---
+  assertThrows(() => EXPORT.exportGLB(null), /PrismRT/, 'root null');
+  assertThrows(() => EXPORT.exportGLB({}), /PrismRT/, 'root must be Object3D');
+  assertThrows(() => EXPORT.exportGLB(root, { animations: [{}] }), /PrismRT/, 'animations entries must be AnimationClip');
+  assertThrows(() => EXPORT.exportGLB(root, { includeMaterials: 'yes' }), /PrismRT/, 'includeMaterials must be boolean');
+  const missingTargetClip = new ANIM.AnimationClip({ name: 'Bad', tracks: [{ type: 'translation', target: 'MissingNode', times: [0, 1], values: [0, 0, 0, 1, 1, 1] }] });
+  assertThrows(() => EXPORT.exportGLB(root, { animations: [missingTargetClip] }), /PrismRT: exportGLB animation target not found/, 'string target not found throws');
+  const outsideMesh = new S.Mesh(instGeo, blendMat, { name: 'Outside' });
+  const outsideClip = new ANIM.AnimationClip({ name: 'Bad2', tracks: [{ type: 'translation', target: outsideMesh, times: [0, 1], values: [0, 0, 0, 1, 1, 1] }] });
+  assertThrows(() => EXPORT.exportGLB(root, { animations: [outsideClip] }), /PrismRT/, 'object target outside root throws');
 });
 
 // ============ 主執行器 ============
