@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismRT — 零依賴 WebGPU 路徑追蹤 + 即時光柵 3D 渲染函式庫</title>
+<meta name="description" content="PrismRT：零依賴、零 UI、純 ES Modules 的 WebGPU 3D 渲染函式庫（漸進累積路徑追蹤 + 即時混合光柵）。">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Segoe UI", "Microsoft JhengHei", sans-serif; background: #0e1013; color: #e6e8ec; line-height: 1.65; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 36px 20px 64px; }
+  h1 { font-size: 34px; margin: 0 0 6px; letter-spacing: .5px; }
+  .sub { color: #9aa3b2; margin: 0 0 24px; }
+  .hero { width: 100%; border-radius: 14px; display: block; border: 1px solid #262b33; background: #000; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 26px 0; }
+  .card { background: #161a20; border: 1px solid #262b33; border-radius: 12px; padding: 16px 18px; }
+  .card h3 { margin: 0 0 4px; font-size: 16px; }
+  .card p { margin: 0 0 10px; color: #9aa3b2; font-size: 13.5px; }
+  a.btn { display: inline-block; padding: 7px 12px; border-radius: 8px; background: #2a6df4; color: #fff; text-decoration: none; font-size: 13.5px; margin: 2px 4px 2px 0; }
+  a.btn.ghost { background: #232a33; color: #cfe0ff; }
+  h2 { font-size: 20px; margin: 34px 0 10px; }
+  pre { background: #13171d; border: 1px solid #262b33; border-radius: 10px; padding: 14px 16px; overflow-x: auto; font-size: 13px; }
+  code { font-family: ui-monospace, Consolas, monospace; }
+  .note { color: #9aa3b2; font-size: 13px; }
+  footer { margin-top: 40px; color: #6f7787; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>PrismRT</h1>
+  <p class="sub">零依賴、零 UI、純 ES Modules 的 WebGPU 3D 渲染函式庫：漸進累積路徑追蹤（Uber BSDF、NEE + MIS、À-Trous 降噪、物理天空、介質霧）＋ 即時混合光柵（spot／方向光陰影、SSAO、split-sum 天空 IBL、Bloom）。</p>
+
+  <img class="hero" src="docs/showcase_hybrid.jpg" alt="PrismRT showcase 即時混合模式預覽">
+
+  <h2>直接開啟（單一 HTML 檔，零外部依賴）</h2>
+  <div class="cards">
+    <div class="card">
+      <h3>Showcase Macro</h3>
+      <p>綜合微距收穫場景：建築、樹木、水池、金屬、玻璃器皿（路徑追蹤漸進累積）。</p>
+      <a class="btn" href="dist/showcase_macro.standalone.html" download>下載單檔 HTML</a>
+      <a class="btn ghost" href="dist/showcase_macro.standalone.html">直接開啟</a>
+    </div>
+    <div class="card">
+      <h3>Interior Skylight</h3>
+      <p>室內天窗美術館：木地板、SSS、吸收玻璃器皿、日光體積感。</p>
+      <a class="btn" href="dist/interior_skylight.standalone.html" download>下載單檔 HTML</a>
+      <a class="btn ghost" href="dist/interior_skylight.standalone.html">直接開啟</a>
+    </div>
+    <div class="card">
+      <h3>Minimal</h3>
+      <p>約 40 行的最小路徑追蹤場景：清水模、拉絲金屬、玉石、吸收玻璃球。</p>
+      <a class="btn" href="dist/minimal.standalone.html" download>下載單檔 HTML</a>
+      <a class="btn ghost" href="dist/minimal.standalone.html">直接開啟</a>
+    </div>
+  </div>
+  <p class="note">需要支援 WebGPU 的 Chrome／Edge（桌面版）。單檔 HTML 可直接以 <code>file://</code> 打開或傳給別人使用；原始開發版範例見 <a href="examples/showcase_macro.html">examples/</a>（需透過本機或 HTTPS 伺服器）。</p>
+
+  <h2>在你的專案中使用 PrismRT</h2>
+  <p class="note">零執行期依賴。複製 <code>dist/prismrt.js</code>（或透過 jsDelivr 載入公開倉庫版本），以具名匯入使用：</p>
+  <pre><code>import { PrismRT, Scene, Camera, Mesh, Light, Material, createSphere } from './prismrt.js';
+
+const canvas = document.getElementById('c');
+const scene = new Scene();
+const camera = new Camera({ fov: 45, position: [0, 1.2, 2.6], target: [0, 0.4, 0] });
+scene.add(camera);
+scene.add(new Light('directional', { position: [3, 5, 2], target: [0, 0, 0], intensity: 4 }));
+
+const ball = new Mesh(createSphere({ radius: 0.4 }), Material.fromPreset('brushedMetal'));
+ball.position.set(0, 0.4, 0);
+scene.add(ball);
+
+const renderer = new PrismRT({ canvas, scene, camera, mode: 'pathtrace' }); // 或 'hybrid'
+await renderer.init();
+renderer.start();</code></pre>
+  <p class="note">單檔 HTML 起點：<a href="dist/prismrt-standalone-template.html" download>prismrt-standalone-template.html</a>（把場景程式寫在底部標記區塊即可）。完整文件見倉庫的 <code>README.md</code>、<code>API.md</code>、<code>AGENTS.md</code>。</p>
+
+  <footer>PrismRT · zero-dependency WebGPU renderer · pathtrace + hybrid raster</footer>
+</div>
+</body>
+</html>

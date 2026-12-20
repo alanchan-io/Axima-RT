@@ -1,11 +1,21 @@
 # PrismRT
 
+![PrismRT showcase（hybrid 模式）](docs/showcase_hybrid.jpg)
+
 零依賴、零 UI 的純 ES Modules WebGPU 3D 渲染函式庫。內建漸進累積 Compute Shader 路徑追蹤（PBR + NEE/MIS + G-Buffer À-Trous 降噪 + 物理天空 + 薄透鏡景深）與即時混合光柵模式（GPU Instancing + 陰影貼圖 + 共用 Uber BSDF）。
 
 - 不依賴 Three.js / Babylon.js / gl-matrix / CDN / 任何 runtime npm 套件（`package.json` dependencies 為空）
 - `src/` 內不建立任何 DOM、控制面板或按鈕；範例頁面自行處理鍵盤快捷鍵與提示文字
 - 所有幾何、材質、微表面紋理、舊化、植被與環境皆可程式化生成，無需外部資產
 - 所有 GPU struct byte layout、binding、材質語意以 [AGENTS.md](AGENTS.md) 為唯一事實來源；完整 API 見 [API.md](API.md)
+
+
+## 分享與使用（單檔 HTML／GitHub Pages／函式庫）
+
+- **單一 HTML 檔直接分享**：`dist/showcase_macro.standalone.html`、`dist/interior_skylight.standalone.html`、`dist/minimal.standalone.html` 皆零外部依賴，可直接傳給別人、用支援 WebGPU 的 Chrome／Edge 打開（`file://` 亦可）。空白起點：`dist/prismrt-standalone-template.html`。
+- **GitHub Pages**：倉庫根目錄的 `index.html` 為首頁（含預覽圖與單檔下載連結）；公開倉庫並啟用 Pages（main / root）後即可用 `https://<帳號>.github.io/PrismRT/` 分享。
+- **在自己的專案用 PrismRT**：複製 `dist/prismrt.js`（單檔 ESM，具名匯出全部 API）或發布為 npm 套件；公開倉庫亦可透過 jsDelivr 載入 `https://cdn.jsdelivr.net/gh/<帳號>/PrismRT@main/dist/prismrt.js`。
+- 備註：`http://127.0.0.1:8765` 只綁定本機；區網 IP 的 HTTP 不是安全來源，Chrome 不會提供 `navigator.gpu`，請改用單檔 HTML 或 HTTPS（Pages）。
 
 ## 快速開始
 
