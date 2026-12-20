@@ -16,7 +16,7 @@ import * as MAT from '../src/core/material.js';
 import * as S from '../src/core/scene.js';
 import * as GEO from '../src/core/geometry.js';
 import { TextureAtlas } from '../src/core/texture_atlas.js';
-import { BVH, TLAS } from '../src/core/bvh.js';
+import { BVH, TLAS, GPU_BVH_MAX_DEPTH } from '../src/core/bvh.js';
 import { generateNoiseVolume } from '../src/core/procedural_noise.js';
 import { OrbitControls } from '../src/core/controls.js';
 import * as ARCH from '../src/builders/arch_builder.js';
@@ -28,6 +28,7 @@ import * as CITY from '../src/builders/city_builder.js';
 import * as LAND from '../src/builders/landscape_builder.js';
 import * as OBJ from '../src/importers/obj_loader.js';
 import * as GLB from '../src/importers/glb_loader.js';
+import * as HDR from '../src/importers/hdr_loader.js';
 import * as ANIM from '../src/core/animation.js';
 import * as SKIN from '../src/core/skinning.js';
 import * as RAY from '../src/core/raycaster.js';
@@ -635,6 +636,18 @@ test('bvh: SAH build matches brute force', () => {
     }
   }
   assert(seenTris === triCount, 'all triangles in tree');
+  // P0-A4：maxDepth 與實際樹深一致，且不超過 GPU 走訪堆疊上限
+  {
+    let manualDepth = 0;
+    const ds = [0, 0];
+    while (ds.length) {
+      const dp = ds.pop(), n = ds.pop();
+      if (dp > manualDepth) manualDepth = dp;
+      if (u[n * 8 + 7] === 0) { const lf = u[n * 8 + 3]; ds.push(lf, dp + 1, lf + 1, dp + 1); }
+    }
+    assert(bvh.maxDepth === manualDepth, `BVH maxDepth ${bvh.maxDepth} !== ${manualDepth}`);
+    assert(bvh.maxDepth <= GPU_BVH_MAX_DEPTH, `BVH depth ${bvh.maxDepth} exceeds GPU stack limit ${GPU_BVH_MAX_DEPTH}`);
+  }
   // 射線對照
   let hits = 0;
   const rayO = new M.Vec3(), rayD = new M.Vec3();
@@ -695,6 +708,18 @@ test('bvh: TLAS build & boxes', () => {
     }
   }
   assert(leaves === boxes.length, `tlas leaves ${leaves}`);
+  // P0-A4：TLAS maxDepth 與樹深一致且在 GPU 走訪堆疊上限內
+  {
+    let md = 0;
+    const ds = [0, 0];
+    while (ds.length) {
+      const dp = ds.pop(), n = ds.pop();
+      if (dp > md) md = dp;
+      if (u[n * 8 + 7] === 0) { const lf = u[n * 8 + 3]; ds.push(lf, dp + 1, lf + 1, dp + 1); }
+    }
+    assert(tlas.maxDepth === md, `TLAS maxDepth ${tlas.maxDepth} !== ${md}`);
+    assert(tlas.maxDepth <= GPU_BVH_MAX_DEPTH, 'TLAS depth within GPU stack');
+  }
   assertThrows(() => new TLAS().build([]), /PrismRT/);
 });
 
@@ -3935,11 +3960,84 @@ test('M12: IBL 選項校驗、flag bit6、envParams 與 equirect 紋理建立', 
   assert(rsrc.includes('f32[56] = IBL_SPEC_SIZES'), 'renderer writes envParams');
   assert(rsrc.includes('mipLevelCount: IBL_MIP_LEVELS') && rsrc.includes('createComputePipeline'), 'renderer creates IBL mip texture + pipeline');
   assert(rsrc.includes('_iblDirty') && rsrc.includes('_encodeIBL'), 'renderer dirty recompute');
+  // P0-A2：IBL 資源建立不得因啟動模式是 pathtrace 而被跳過（執行期 setMode('hybrid') 才可即時啟用）
+  assert(!rsrc.includes("this.mode !== 'hybrid' || !ibl"), 'IBL resources must not be gated by startup mode');
+  assert(rsrc.includes('if (!ibl || !ibl.enabled || !this.options.sky)'), 'IBL guard only checks option/sky');
+  assert(rsrc.includes("if (mode === 'hybrid') this._iblDirty = true"), 'setMode marks IBL dirty when switching to hybrid');
   const hr = readFileSync(join(ROOT, 'src/renderer/realtime_hybrid.js'), 'utf8');
   assert(hr.includes("sampleType: 'unfilterable-float'") && hr.includes("type: 'non-filtering'"), 'hybrid env bindings');
   assert(hr.includes('refreshEnvBindGroup') && hr.includes('_computeEnvBindKey'), 'hybrid env bind cache key');
   const ar = readFileSync(join(ROOT, 'src/core/texture_atlas.js'), 'utf8');
   assert(ar.includes('mipLevels') && ar.includes('ATLAS_MAX_MIP_LEVELS'), 'atlas mipLevels');
+});
+
+test('M15: 發光體清單收錄 InstancedMesh（靜態契約）', () => {
+  const rsrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  assert(rsrc.includes('pushEmissiveTriangles'), 'renderer has emissive triangle helper');
+  assert(rsrc.includes('const emissiveListed = emissiveSampling && hasEmission && !transparent;'), 'emissiveListed no longer restricted to Mesh');
+  assert(/if \(emissiveListed\) pushEmissiveTriangles\(item\.geometry, M, mat\);/.test(rsrc), 'mesh emissive triangles use helper');
+  assert(/if \(emissiveListed\) pushEmissiveTriangles\(item\.geometry, worldM, mat\);/.test(rsrc), 'instanced emissive triangles expanded per instance');
+  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
+  assert(agents.includes('發光體清單（M15）') && agents.includes('InstancedMesh'), 'AGENTS.md documents M15 emissive listing');
+});
+
+test('M16: HDRI loader（Radiance RGBE 解碼、RLE、翻轉、half-float、Sky/IBL 接線）', () => {
+  assert(GB.FRAME_FLAG.HDRI === 128, 'FRAME_FLAG.HDRI bit7');
+  const enc = new TextEncoder();
+  const withHeader = (resLine, body) => {
+    const head = enc.encode(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n${resLine}\n`);
+    const out = new Uint8Array(head.length + body.length);
+    out.set(head, 0); out.set(body, head.length);
+    return out;
+  };
+  // 平坦 scanline：像素 (1,0,0) 與 (0,0,0)
+  {
+    const hdr = HDR.parseHDR(withHeader('-Y 1 +X 2', new Uint8Array([128, 0, 0, 129, 0, 0, 0, 0])));
+    assert(hdr.width === 2 && hdr.height === 1, 'flat dims');
+    assert(Math.abs(hdr.data[0] - 1) < 1e-6 && hdr.data[1] === 0 && hdr.data[2] === 0, 'flat pixel 0 = (1,0,0)');
+    assert(hdr.data[3] === 0 && hdr.data[4] === 0 && hdr.data[5] === 0, 'flat pixel 1 = 0');
+  }
+  // 新式 RLE：寬 8，全部 (128,128,128,129)=1.0
+  {
+    const body = new Uint8Array([2, 2, 0, 8, 136, 128, 136, 128, 136, 128, 136, 129]);
+    const hdr = HDR.parseHDR(withHeader('-Y 1 +X 8', body));
+    assert(hdr.width === 8 && hdr.height === 1, 'rle dims');
+    for (const i of [0, 7]) assert(Math.abs(hdr.data[i * 3] - 1) < 1e-6 && Math.abs(hdr.data[i * 3 + 2] - 1) < 1e-6, `rle pixel ${i} = 1`);
+  }
+  // +Y：檔案首行為底行 → 解出後垂直翻轉
+  {
+    // 每行 2 像素：檔案 row0 = [綠, 黑]、row1 = [紅, 黑]
+    const body = new Uint8Array([
+      0, 128, 0, 129, 0, 0, 0, 0,
+      128, 0, 0, 129, 0, 0, 0, 0,
+    ]);
+    const hdr = HDR.parseHDR(withHeader('+Y 2 +X 2', body));
+    assert(Math.abs(hdr.data[0] - 1) < 1e-6 && hdr.data[1] === 0, '+Y flip row0 = red');
+    assert(hdr.data[6] === 0 && Math.abs(hdr.data[7] - 1) < 1e-6, '+Y flip row1 = green');
+  }
+  // half-float 轉換（1.0=0x3c00、0.5=0x3800、alpha=1.0）
+  {
+    const out = HDR.hdrToRGBA16F({ width: 1, height: 1, data: new Float32Array([1, 0.5, 0]) });
+    assert(out[0] === 0x3c00 && out[1] === 0x3800 && out[2] === 0 && out[3] === 0x3c00, 'hdrToRGBA16F half values');
+    assert(HDR.floatToHalf(2.0) === 0x4000, 'floatToHalf 2.0');
+  }
+  assertThrows(() => HDR.parseHDR(new Uint8Array(4)), /PrismRT/);
+  assertThrows(() => HDR.parseHDR(enc.encode('not a hdr\n\n')), /PrismRT/);
+  // 靜態接線：shader 宣告 + renderer 資源 + 打包改寫
+  const bsdf = readFileSync(join(ROOT, 'src/shaders/bsdf.wgsl'), 'utf8');
+  assert(bsdf.includes('fn envHdrRadiance(') && bsdf.includes('fn hdriEnabled('), 'bsdf hdri helpers');
+  assert(bsdf.includes('if (hdriEnabled()) {'), 'skyRadiance branches to HDRI');
+  const ibl = readFileSync(join(ROOT, 'src/shaders/ibl_prefilter.wgsl'), 'utf8');
+  assert(ibl.includes('@binding(12) var envHdrTex') && ibl.includes('@binding(13) var envHdrSampler'), 'ibl hdri bindings');
+  const hy = readFileSync(join(ROOT, 'src/shaders/hybrid.wgsl'), 'utf8');
+  assert(hy.includes('@binding(18) var envHdrTex') && hy.includes('@binding(19) var envHdrSampler'), 'hybrid hdri bindings');
+  const pt = readFileSync(join(ROOT, 'src/shaders/pathtrace.wgsl'), 'utf8');
+  assert(pt.includes('@binding(19) var envHdrTex') && pt.includes('@binding(20) var envHdrSampler'), 'pt hdri bindings');
+  const rsrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  assert(rsrc.includes('_createHdriResources') && rsrc.includes('FRAME_FLAG.HDRI'), 'renderer hdri resources + flag');
+  assert(rsrc.includes('sky.hdri'), 'renderer sky.hdri option');
+  const bsrc = readFileSync(join(ROOT, 'scripts/bundle.mjs'), 'utf8');
+  assert(bsrc.includes("'importers/hdr_loader.js'"), 'bundle rewrites hdr_loader fetch in standalone');
 });
 
 // ============ 主執行器 ============

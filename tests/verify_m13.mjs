@@ -300,6 +300,15 @@ test('M13/KHR_texture_transform：offset/scale/rotation 寫入 material', async 
   assertClose(map.uvMatrix[1], -3, 1e-6, 'uvMatrix[1] = -sin*r*sy');
   assertClose(map.uvMatrix[2], 2, 1e-6, 'uvMatrix[2] = sin*r*sx');
   assertClose(map.uvMatrix[3], 0, 1e-6, 'uvMatrix[3] = cos*r*sy');
+  // P0-A1 回歸：clone 必須保留逐貼圖 KHR_texture_transform 欄位
+  const cloned = mat.clone();
+  const cmap = cloned.maps.albedo;
+  assert(cmap && cmap.hasTextureTransform === true, 'clone keeps hasTextureTransform');
+  assertClose(cmap.uvRotation, rotation, 1e-6, 'clone uvRotation');
+  assertClose(cmap.uvScale[0], 2, 1e-6, 'clone map uvScale[0]');
+  assertClose(cmap.uvOffset[1], 0.5, 1e-6, 'clone map uvOffset[1]');
+  assertClose(cmap.uvMatrix[1], -3, 1e-6, 'clone map uvMatrix[1]');
+  assert(cloned.uvMatrix && Math.abs(cloned.uvMatrix[2] - 2) < 1e-6, 'clone keeps material.uvMatrix');
 });
 
 test('M13/KHR_texture_transform：texCoord 覆蓋（非 0 則略過貼圖）', async () => {

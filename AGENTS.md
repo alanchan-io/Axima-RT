@@ -104,6 +104,8 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 
 法線轉換契約：`worldNormal = normalize( n.x·w2l0.xyz + n.y·w2l1.xyz + n.z·w2l2.xyz )`（= (M⁻¹)ᵀ n；因 `w2l0..2` 存的是反矩陣的「列」，故以 n 的分量對三列做線性組合，等價於 Wᵀ·n；不可寫成 `dot(w2l0.xyz, n)`，那會得到 W·n 而把旋轉實例的法線反向）；`worldTangent = normalize(L³ˣ³ · t_local)`（取 l2w 列的線性組合），手性乘 `sign(det(L³ˣ³))`。
 
+**發光體清單（M15）**：renderer 會把非透明（`transmission < 0.5 && opacity ≥ 0.999`）、`emissiveStrength > 0` 且有非零 `emissive`（或 emissive 貼圖）的 Mesh **與 InstancedMesh** 的世界空間發光三角形列入 `emissiveTris` 並依面積建立 CDF（供 NEE 取樣）；InstancedMesh 逐實例套用實例世界矩陣展開，該實例的 `instMeta.z` 設 `INSTANCE_FLAG.EMISSIVE_LISTED`（MIS 權重）。總數上限 `MAX_EMISSIVE_TRIS`（65536），超限大聲 throw；`emissiveSampling: false` 可停用整個清單。
+
 ### 4.4 Material（stride 320，20×vec4；最後兩個 vec4 為混合 u32/f32）
 | offset | 欄位 | 說明 |
 |---|---|---|
@@ -162,7 +164,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | offset | 欄位 | 說明 |
 |---|---|---|
 | 0 | info (vec4u)：sampleIndex, maxBounces, lightCount, emissiveCount | sampleIndex 從 0 起算 |
-| 16 | flags (vec4u)：flags, seed, rrStartBounce, pad | flags：bit0 windEnabled、bit1 skyEnabled、bit2 emissiveNEE、bit3 waterEnabled、bit4 fogEnabled（§7 介質霧）、bit5 sunShadowEnabled（hybrid 方向光陰影貼圖有效；關閉時 `sampleSunShadow` 回傳 1）、bit6 iblEnabled（M12 hybrid 真 IBL；PT 不套用） |
+| 16 | flags (vec4u)：flags, seed, rrStartBounce, pad | flags：bit0 windEnabled、bit1 skyEnabled、bit2 emissiveNEE、bit3 waterEnabled、bit4 fogEnabled（§7 介質霧）、bit5 sunShadowEnabled（hybrid 方向光陰影貼圖有效；關閉時 `sampleSunShadow` 回傳 1）、bit6 iblEnabled（M12 hybrid 真 IBL；PT 不套用）、bit7 hdriEnabled（M16：`skyRadiance` 改取 HDRI 環境圖 `envHdrTex`；`sunDiscRadiance` 不再另加） |
 | 32 | clamp (vec4f)：clampIndirect, clampRadiance, rrFactor, pad | ≤0 表示停用 |
 | 48 | skySun (vec4f)：sunDirToSun.xyz, sunAngularRadiusDeg | 指向太陽的單位向量 |
 | 64 | skyParams (vec4f)：rayleigh, mie, mieG, intensity | |
@@ -268,6 +270,8 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | 16 | `var accumOut: texture_storage_2d<rgba32float, write>` |
 | 17 | `var gbufNormalDepth: texture_storage_2d<rgba32float, write>` |
 | 18 | `var gbufAlbedo: texture_storage_2d<rgba32float, write>` |
+| 19 | `var envHdrTex: texture_2d<f32>`（M16：HDRI 環境圖 equirect；未啟用時綁 1×1 dummy、flags bit7=0 不取樣） |
+| 20 | `var envHdrSampler: sampler`（M16：HDRI 線性取樣器，U repeat / V clamp） |
 
 G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深度)`（線性深度 = 命中距離 × dot(rayDir, camForward)，天空 = 1e6；N 為降噪導引法線 `Surface.guideN`：geomN 經 normal map 後、未套 microBump／水面波紋，且面向相機側，避免高頻微凹凸阻斷 À-Trous 邊緣停止權重）；`gbufAlbedo = (最終 albedo.rgb, roughness)`（天空時 albedo = 天空輻射色、roughness = 1）。G-Buffer 為唯寫 storage texture，每個樣本直接覆寫（最新樣本值）；天空/未命中像素深度為 1e6、albedo 為天空色、roughness 為 1。
 
@@ -292,6 +296,8 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 | 15 | `var envSpec: texture_2d<f32>`（M12 IBL GGX 預濾波 cubemap atlas；未啟用時綁定 1×1 dummy，flag bit6=0） |
 | 16 | `var envIrr: texture_2d<f32>`（M12 IBL 餘弦半球 irradiance；未啟用時綁定 1×1 dummy） |
 | 17 | `var envSampler: sampler`（取樣 envSpec/envIrr，linear-clamp） |
+| 18 | `var envHdrTex: texture_2d<f32>`（M16：HDRI 環境圖 equirect，filterable rgba16float；未啟用時綁 1×1 dummy、flags bit7=0 不取樣） |
+| 19 | `var envHdrSampler: sampler`（M16：HDRI 線性取樣器） |
 
 > M12：bindings 15/16/17 僅主 pass 使用（陰影/spot/SSAO/composite layout 不含）。`IBL` 關閉時三者綁定 1×1 dummy、`params.flags` bit6=0，`hybrid.wgsl` 走 `skyPrefilterFallback` / `skyDiffuseFallback` 舊路徑。
 - 陰影 pass 專用 layout（`shadowLayout`）：bindings 0、1、11、12、14（vertex 可見）。`vsShadow` 為方向光正交陰影（讀 ShadowUBO）；`vsSpotShadow` 為 spot 透視陰影（以 `spotLayer.layer.x` 取 `SpotShadowUBO.m0..m3` 中對應矩陣，clip = matrix·worldPos）。
@@ -326,9 +332,9 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 ### 5.5 WGSL 技術規則
 - 有界迴圈（FBM octave ≤ 8、BVH stack `array<u32, 64>`、lights ≤ 64、自訂程序化固定運算量）；禁止遞迴（WGSL 也不支援）。
 - 所有除法、`normalize`、`sqrt` 需防呆（`max(x, 1e-8)`、`safeNormalize`）；最終顏色必須以 `sanitizeColor`（或 `select`/`isNan`/`isInf` 等價方式）清洗，嚴禁 NaN 污染累積。
-- `textureSampleLevel` 僅用於 `noiseTex`（含 sampler）；Atlas 一律 `textureLoad` + 手動 wrap/clamp（見 §6）。
+- `textureSampleLevel` 僅用於 `noiseTex` 與 M16 的 `envHdrTex`（各含 sampler）；Atlas 一律 `textureLoad` + 手動 wrap/clamp（見 §6）。
 - M12：`common.wgsl` 的 `atlasSample(tex, rect, uv, tile, lod: i32)` 第五參數為 mip 層；compute / ibl entry 補 `lod = 0`，hybrid fragment 改呼叫 `atlasSampleAuto`（以 `dpdx`/`dpdy` 計演 LOD 並轉整數 clamp 至 `[0, mipLevelCount-1]`）。
-- M12 WGSL entry `ibl`：`common.wgsl + procedural.wgsl + bsdf.wgsl + ibl_prefilter.wgsl`（需 `skyRadiance` 與 `buildSurface`），compute 8×8×1；specular 為 equirectangular 環境圖 GGX Hammersley 64 樣本多 mip，irradiance 為 32×16、9 樣本餘弦半球積分；輸出 `clamp(sanitizeColor(...), 0, 60000)`。
+- M12 WGSL entry `ibl`：`common.wgsl + procedural.wgsl + bsdf.wgsl + ibl_prefilter.wgsl`（需 `skyRadiance` 與 `buildSurface`），compute 8×8×1；specular 為 equirectangular 環境圖 GGX Hammersley 64 樣本多 mip，irradiance 為 32×16、9 樣本餘弦半球積分；輸出 `clamp(sanitizeColor(...), 0, 60000)`。M16：`ibl_prefilter.wgsl` 另宣告 binding 12 `envHdrTex: texture_2d<f32>`、binding 13 `envHdrSampler: sampler`（`bsdf.wgsl` 的 `skyRadiance` 於 `hdriEnabled()` 時改取 HDRI；flags bit7 由 renderer `sky.hdri` 設定）。
 - 不依賴任何 optional feature（float32-filterable、subgroups、f16 等）。
 
 ### 5.6 hybrid_ao.wgsl（compute 8×8×1，entry `main`；與 `common.wgsl` 拼接）
@@ -386,6 +392,7 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 
 - CPU `BVH`：`build(positions, indices)`，SAH（12 bins）葉節點 ≤ 4 三角形；節點輸出格式與 §4.2 相同；`triOrder` 為重排後三角形索引（renderer 上傳 `triIndices` 時依 `triOrder` 排列，使 leaf 的 `leftFirst..+count` 連續）。
 - `TLAS`：對 Instance 世界 AABB 建樹，葉節點 `leftFirst` = instance 起始索引。
+- **走訪堆疊上限（P0-A4）**：WGSL 走訪堆疊固定 `array<u32, 64>`；走訪最壞情況（一路向右）深度 d 的內部節點彈出後 `sp = d`，`if (sp < 62)` 才推入左右子節點，故葉節點深度上限為 62。`bvh.js` 匯出 `GPU_BVH_MAX_DEPTH = 62`；`buildNodes` 會回報 `maxDepth`，`BVH.build` / `TLAS.build` 存入 `this.maxDepth`。renderer 上傳 BLAS/TLAS 前若 `maxDepth > GPU_BVH_MAX_DEPTH` 立即 throw（不得靜默丟棄子樹）；CPU `Raycaster` 的 BVH 用動態堆疊，不受此限。任何新的 BVH 輸出都必須維持 `maxDepth <= GPU_BVH_MAX_DEPTH`。
 - `traceClosest`：先巡 TLAS（AABB 測試）；遇葉節點逐一巡其 BLAS（射線以 `w2l` 轉入 local 空間，**方向不重新正規化**，使 t 與世界空間一致）；命中用 Möller–Trumbore（`tMin` 自適應 epsilon）。取最近命中。
 - 距離自適應 epsilon：`eps(p, t) = max(1e-5, (|p.x|+|p.y|+|p.z| + t) * 2e-6)`；散射新射線原點沿幾何法線外移 `eps`。
 - **Wind（flag bit0）**：世界空間位移 `dW = windOffset(seed, time)`，公式不變（見下）。hybrid 頂點階段 `wp += dW`；PT 將世界位移換回 local 空間：`roL = roL − (dot(w2l0.xyz, dW), dot(w2l1.xyz, dW), dot(w2l2.xyz, dW))`（兩模式葉片位移方向與幅度一致）。`windOffset = vec3(sin(time*speed + φ)·s1, 0.35·sin(time*speed·1.7 + φ·1.3)·s1, cos(time*speed*0.8 + φ·0.7)·s1)`，`φ = hash(seed)`，`s1 = wind.strength·(0.6 + 0.4·sin(φ·5.1 + time·turbulence))`。CPU 建 TLAS 時對 wind instance 的 AABB 外擴 `wind.strength * 1.3`。
@@ -440,6 +447,13 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 - 雲層（`params.skyClouds = (coverage, density, scale, speed)`，`coverage > 0` 啟用）：將視線方向投影至雲平面 `uv = dir.xz / max(dir.y + 0.12, 0.06) · scale + vec2(camera.lens.z · speed, 0)`（或等效天穹投影），以 `noiseTex` 取 2–3 層 FBM（octave ≤ 5，time 漂移）得密度 `d`；`cover = smoothstep(1 - coverage - 0.15, 1 - coverage + 0.25, d) · smoothstep(0.02, 0.18, dir.y) · clamp(density, 0, 2)`；著色：`ambient` 取天空基部色（地平附近 `skyGround`/天頂平均），朝太陽方向取樣密度梯度或 `pow(max(dot(dir, sunDir), 0), 4)` 作前向散射亮邊；`lit = ambient + lights[0].color.rgb · 0.06 · sunTint`（`sunTint` 隨 `sunDir.y` 由暖橙轉白，太陽低於地平線時轉為暗藍灰）；`col = mix(col, cloudColor, clamp(cover, 0, 1))`。夜間（`sunDir.y < -0.05`）雲呈暗冷灰藍，不發光。
 - 星空（`params.skyStars = (intensity, density, twinkle, pad)`，`intensity > 0` 啟用）：以方向向量量化至 3D 細胞格（尺度 ~ density·160），每格以 hash 決定是否存在星點與亮度（`pow(hash, 6..10)`），距格中心角度小者形成星點（`smoothstep` 半徑 ~0.03 格），亮度 × `intensity` × `twinkle` 隨 `camera.lens.z` 閃爍；再乘 `nightFactor = smoothstep(0.05, -0.15, sunDir.y)`（太陽低於地平線才出現）與 `smoothstep(0.0, 0.12, dir.y)`（地平線以下淡出）；星色偏冷白/淡藍黃隨 hash 微調。
 - 使用處不變：PT 天空逃逸 `skyRadiance(rd)`（含雲/星）依 `lastSpecular` 加 `sunDiscRadiance`；hybrid `fsSky` = `skyRadiance(dir) + sunDiscRadiance(dir)`；`sky` 選項關閉（flags bit1 = 0）時雲與星皆不貢獻。renderer `sky.clouds = false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 }`（驗證：coverage ∈ [0,1]、density/speed finite ≥ 0、scale 為有限數且 > 0）、`sky.stars = false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 }`（intensity/density/twinkle finite ≥ 0）；未啟用時天空槽寫 0。使用處：PT 天空逃逸當 `lastSpecular`（primary 射線初始為 true＝相機直視；鏡面反射後仍為 true；漫反射彈跳或介質霧散射後為 false）時加上 `skyRadiance(rd) + sunDiscRadiance(rd)`，非鏡面逃逸只加 `skyRadiance`（G-Buffer 天空 albedo 仍只存 `skyRadiance`）；hybrid `fsSky` 加上 `sunDiscRadiance(dir)`。renderer 僅在存在有效方向光（`sunLight` 且 intensity > 0）時傳入 `sky.sunAngularRadius`，否則傳 0（天空以 `skyRadiance` 自身太陽輝光顯示，不挖黑盤）。同檔另提供介質霧相位函式：`phaseHG(cosTheta, g) -> f32 = (1−g²)/(4π·(1+g²−2g·cosθ)^1.5)`（`g` clamp 至 ±0.95）與 `sampleHG(g, u1, u2) -> vec3f`（回傳區域座標 +Z 為主軸的取樣方向，呼叫端以 `buildONB(rd)` 轉世界座標）。
+
+**M16 HDRI 環境圖（equirectangular）**：
+- `src/importers/hdr_loader.js`（`index.js` 匯出）：`parseHDR(bytes) -> { width, height, data: Float32Array(w·h·3 linear RGB), exposure }` 解 Radiance `.hdr` RGBE（`FORMAT=32-bit_rle_rgbe`；新式 scanline RLE、舊式 1,1,1,E、平坦 scanline、`±Y/±X` 方向；非法輸入 throw）；`loadHDR(source)`（URL 或位元組，回傳 parsed）；`hdrToRGBA16F(hdr) -> Uint16Array`（RGBA half，alpha=1）；`floatToHalf(v) -> uint16`。
+- renderer 選項 `sky.hdri`：URL 字串、`{ url }` 或 parsed HDR `{ width, height, data }`；`sky.intensity` 同時作為 HDRI 強度乘數（未指定 intensity 時預設改為 1.0）。`init()` 先呼叫 `await _createHdriResources()`（建立 1×1 dummy `envHdrView` + 線性 sampler `envHdrSampler`（U repeat / V clamp），有 hdri 時 `loadHDR` 後上傳 `rgba16float` equirect 紋理）；後續 `envHdrView`/`envHdrSampler` 綁到 PT（bindings 19/20）、hybrid（18/19）、ibl（12/13）。未設定時綁 dummy、`FRAME_FLAG.HDRI`（bit7）為 0。`dispose()` 會釋放 `_hdriTextures`。
+- shader（`bsdf.wgsl`）：`hdriEnabled() = (params.flags.x & 128u) != 0`；`hdriEquirectUV(dir) = vec2(atan2(d.z, d.x)/TWO_PI + 0.5, acos(clamp(d.y,-1,1))/PI)`；`envHdrRadiance(dir) = max(textureSampleLevel(envHdrTex, envHdrSampler, uv, 0).rgb, 0) * max(params.skyParams.w, 0)`。`skyRadiance` 在 `skyEnabled()` 後若 `hdriEnabled()` 直接回傳 `envHdrRadiance(dirIn)`（取代解析天空、雲、星）。
+- 太陽盤面：HDRI 模式視 HDRI 為完整天空（含太陽），PT 天際逃逸不再加 `sunDiscRadiance`（`lastSpecular && !hdriEnabled()`），hybrid `fsSky` 於 HDRI 時只取 `skyRadiance(dir)`。方向光 NEE / IBL 預濾波仍照常運作（`ibl_prefilter.wgsl` 的 `skyRadiance` 因而改取 HDRI）。單檔打包：`bundle.mjs` 的 `NET_FETCH_MODULES` 加入 `importers/hdr_loader.js`，standalone 模式下 `fetch` 改走 `__prismNetFetch`（只放行 data: URI）。
+- 用途：`sky: { hdri: 'studio.hdr', intensity: 1.0 }` 或 `sky: { hdri: parsedHdr }`；渲染端錯誤（404/解析）於 `init()` 大聲 throw。
 
 ### 8.6 Hybrid 環境光、陰影與 SSAO（`hybrid.wgsl` + `hybrid_ao.wgsl` + `hybrid_composite.wgsl`）
 - 環境光（M12 真 IBL，僅 hybrid，`params.flags` bit6=1）：renderer 以 `ibl_prefilter.wgsl` 從 `skyRadiance`（解析天空，靜態、時間排除於簽章外）預濾波出 equirectangular GGX 光譜（Hammersley 64 樣本、多 mip）與 32×16 irradiance（9 樣本餘弦半球），寫入 bindings 15/16；着色時 `sampleEnv(R, roughness)` 取 specular、`sampleIrradiance(N)` 取 diffuse，鏡面用 `fresnelSchlickRoughness` + Karis `envBRDFApprox` split-sum；整體乘 `ao · skyVis`。
@@ -636,3 +650,648 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 - Raycaster 為 CPU 射線拾取（BVH 快取；蒙皮/變形後需 geometry.version 失效）；Frustum culling 僅作用於 hybrid 逐 draw 世界 AABB（保守測試，無遮擋剔除）；`types/prismrt.d.ts` 為手動維護的型別宣告，需與 `src/index.js` 同步。
 - 程序化雲層／星空為 `skyRadiance` 內的解析疊加近似（非體積光線行進），雲不投射陰影、不遮蔽太陽盤面；flare 為螢幕空間星芒近似（非物理鏡頭模型）。
 - M11 新幾何 builders（五重塔／本堂／鳥居／拱橋／石燈籠／格構塔／樓宇／路燈／山體）為程序化精細模型，非掃描或手工美術資產，細節密度以程式參數控制。
+---
+
+# English Version (Translation of AGENTS.md)
+
+> Full English translation of the Chinese contract above. The Chinese original remains authoritative; code, identifiers, file names, constants and section numbers are kept unchanged.
+
+# AGENTS.md — PrismRT Engine Contract (All changes must keep this document in sync)
+
+> This document is the single source of truth (contract) for PrismRT. Any change to struct byte layout, binding numbers, material semantics, Atlas rules, or API naming must **update this document before changing the code**, and `tests/verify_core.mjs` must pass.
+
+## 1. Project Positioning and Boundaries
+
+PrismRT is a zero-dependency, zero-UI pure ES Modules WebGPU 3D rendering library, offering two modes:
+
+- `pathtrace` (default): Compute Shader progressively accumulated path tracing (Uber BSDF, NEE + MIS, G-Buffer, À-Trous denoising, physical sky, thin-lens depth of field) + `blit` tone mapping.
+- `hybrid`: GPU Instancing rasterization mode (PCF shadow maps, sharing the same material/procedural/BxDF shading functions) + the same `blit` tone mapping.
+
+### Zero-UI Boundary (Strict)
+- Inside `src/`, it is **forbidden** to create any DOM elements, control panels, buttons, CSS, `document.body` / `document.createElement` / `innerHTML` / `alert`.
+- `src/renderer/renderer.js` may only operate on the "passed-in canvas" and `navigator.gpu`, `requestAnimationFrame`.
+- `src/core/controls.js` may only register pointer/wheel events on the passed-in canvas, as well as `window` keydown/keyup events; it must provide `dispose()` to remove them completely.
+- All other `src/**` files are forbidden from touching `window` / `document` / `navigator` (the default image decoder in `glb_loader.js` is only allowed inside a function and guarded with `typeof createImageBitmap !== 'undefined'`).
+- Examples (`examples/`) are responsible for any keyboard shortcuts and text hints, and are not part of the library.
+
+### External Dependencies
+- Do not use Three.js, Babylon.js, gl-matrix, CDNs, or any runtime npm packages; `package.json` dependencies must be empty.
+- Node is used only for the dev server, bundling scripts (pure Node built-in modules), and CPU contract tests.
+
+## 2. Directory and File Responsibilities
+
+```
+AGENTS.md / API.md / README.md / package.json
+scripts/serve.mjs        Zero-dependency static server (127.0.0.1:8765)
+scripts/bundle.mjs       Zero-dependency bundler: dist/prismrt.js (single-file ESM), dist/prismrt-standalone-template.html (blank single-file template), dist/*.standalone.html (single-file HTML for examples), --html <in> --out <out> generic single-file HTML
+scripts/build.mjs        Compatibility entry point (delegates to scripts/bundle.mjs --lib-only)
+src/index.js             The only public entry point; named-exports all public APIs
+src/core/math.js         Vec2/Vec3/Vec4/Quat/Mat4/AABB/Ray/PRNG/computeTangents/computeNormals/computeCurvature
+src/core/scene.js        Object3D/Group/Mesh/InstancedMesh/Light/Camera/Scene/attachToSocket
+src/core/geometry.js     Geometry class, all procedural geometry generators, geometry registry, scatter/spacing/ground-snap utilities
+src/core/material.js     Material class, Preset registry, ProceduralTexture registry, material GPU packing
+src/core/texture_atlas.js TextureAtlas (RGBA8 Shelf-Packed)
+src/core/bvh.js          CPU BVH (SAH) and TLAS, node format identical to GPU
+src/core/gpu_buffer.js   All GPU stride/offset constants, BufferWriter, GPU buffer lifecycle utilities
+src/core/procedural_noise.js  Tileable 3D noise volume (RGBA8) generation
+src/core/controls.js     OrbitControls
+src/core/animation.js    AnimationClip / AnimationMixer (keyframe animation: translation/rotation/scale/weights, LINEAR/STEP/CUBICSPLINE)
+src/core/skinning.js     Bone / SkinnedMesh (CPU LBS) / applyMorphTargets (morph targets)
+src/core/raycaster.js    Raycaster (CPU ray picking, BVH cache, supports recursive Mesh/InstancedMesh/SkinnedMesh/Group)
+src/core/frustum.js      Frustum (6-plane view frustum culling test)
+types/prismrt.d.ts       TypeScript type declarations (cover all named exports of src/index.js)
+src/builders/arch_builder.js / hard_surface_builder.js / botany_builder.js / env_builder.js
+src/builders/east_asian_builder.js / city_builder.js / landscape_builder.js  (M11: five-story pagoda/temple/torii/arch bridge/stone lantern; lattice tower/buildings/street lamps; mountain)
+src/importers/obj_loader.js / glb_loader.js
+src/exporters/glb_exporter.js  exportGLB (scene → GLB 2.0)
+src/shaders/common.wgsl / procedural.wgsl / bsdf.wgsl / bvh.wgsl / pathtrace.wgsl / denoise_atrous.wgsl / blit.wgsl / bloom.wgsl / flare.wgsl / ibl_prefilter.wgsl / hybrid.wgsl / hybrid_ao.wgsl / hybrid_composite.wgsl
+src/renderer/renderer.js       PrismRT main class (device, swapchain, scene upload, dual-mode switching, hooks, dispose)
+src/renderer/shader_loader.js  WGSL import resolution, concatenation, custom procedural snippet injection
+src/renderer/path_tracer.js    PT compute, accumulation ping-pong, denoise chain, BlitPass
+src/renderer/realtime_hybrid.js Shadow maps, HDR forward rasterization pipelines, transparent blending
+src/shaders/common.wgsl / procedural.wgsl / bsdf.wgsl / bvh.wgsl / pathtrace.wgsl / denoise_atrous.wgsl / blit.wgsl / bloom.wgsl / hybrid.wgsl / hybrid_ao.wgsl / hybrid_composite.wgsl
+examples/minimal.html / showcase_macro.html / interior_skylight.html
+tests/verify_core.mjs     Node CPU contract tests
+tests/verify_gpu.html     Browser GPU contract tests (compile all WGSL, read back small image, numeric assertions)
+tests/webgpu_probe.html   WebGPU capability probe (diagnostics)
+```
+
+## 3. Global Conventions
+
+- Coordinate system: right-handed, Y-up, +X to the right, camera looks along -Z (same as glTF / three.js).
+- Units: meters. Angles: `Camera.fov`, `Light.angle` are in **degrees**; trigonometry functions in `math.js` and `anisotropyRotation` are in **radians**. `Mat4.perspective` uses radians internally.
+- Matrices: `Mat4.elements` is a column-major `Float32Array(16)`, matching WGSL `mat4x4f` memory layout.
+- Color: the Material `color` parameter accepts sRGB hex (`0xRRGGBB`); internal fields such as `baseColor` are always **linear RGB**.
+- All CPU TypedArray geometry data is packed little-endian (Windows/WebGPU standard).
+- Import style (bundler limitation): only single-line named imports `import { a, b as c } from './rel.js';`; only `export function/class/const/let` or single-line `export { a, b as c };`, `export { a } from './x.js';`, `export * from './x.js';`; **no default export, no `import * as`**. Relative paths must end with `.js`.
+- Exported symbols must not perform any DOM/GPU access at module top level (Node must be able to safely `import`).
+- Errors must be loud: no empty `catch {}`, silent skips, or placeholder stubs. Invalid parameters must `throw new Error('PrismRT: ...')`.
+- Comments concise; use Traditional Chinese where necessary; identifiers and technical terms in English.
+
+## 4. GPU Struct Byte Layout (one-to-one with `gpu_buffer.js` constants, asserted by tests)
+
+WGSL storage buffer element alignment is always 16 bytes. Offsets below are in bytes.
+
+### 4.1 Vertex (stride 64)
+| offset | Field | Type | Description |
+|---|---|---|---|
+| 0 | pos | vec4f | xyz position, w = 1 |
+| 16 | normal | vec4f | xyz smooth normal, w = curvature (+convex −concave, [-1,1]) |
+| 32 | tangent | vec4f | xyz tangent, w = handedness (±1) |
+| 48 | uv | vec4f | u, v, 0, 0 |
+
+### 4.2 BVHNode (size 32; u32 and f32 share memory)
+| offset | Field | Description |
+|---|---|---|
+| 0 | bmin.xyz (f32×3) | AABB minimum point |
+| 12 | leftFirst (u32) | Internal node: left child index (right child = left+1); leaf node: BLAS → start of global triangle indices; TLAS → start of global instance indices |
+| 16 | bmax.xyz (f32×3) | AABB maximum point |
+| 28 | count (u32) | Internal node = 0; leaf node = primitive count (>0) |
+
+### 4.3 Instance (stride 128, 8×vec4)
+| offset | Field | Description |
+|---|---|---|
+| 0 | l2w0 | local→world row 0: m00 m01 m02 tx |
+| 16 | l2w1 | row 1: m10 m11 m12 ty |
+| 32 | l2w2 | row 2: m20 m21 m22 tz |
+| 48 | w2l0 | world→local inverse matrix row 0 |
+| 64 | w2l1 | row 1 |
+| 80 | w2l2 | row 2 |
+| 96 | instMeta (vec4u) (WGSL reserved word `meta` forbidden) | x = materialId; y = blasRootNode (global node index); z = flags (bit0 windAffected, bit1 waterSurface, bit2 emissiveListed (`INSTANCE_FLAG.EMISSIVE_LISTED`, emissive mesh is listed in the EmissiveTri list for non-camera-ray MIS weights)); w = seed |
+| 112 | spare (vec4f) | Reserved as 0 |
+
+Normal transform contract: `worldNormal = normalize( n.x·w2l0.xyz + n.y·w2l1.xyz + n.z·w2l2.xyz )` (= (M⁻¹)ᵀ n; because `w2l0..2` store the "rows" of the inverse matrix, linearly combining the three rows with the components of n is equivalent to Wᵀ·n; must NOT write `dot(w2l0.xyz, n)`, which yields W·n and would reverse the normals of rotated instances); `worldTangent = normalize(L³ˣ³ · t_local)` (take the linear combination of the l2w rows), multiply handedness by `sign(det(L³ˣ³))`.
+
+**Emissive list (M15)**: the renderer collects world-space emissive triangles from Meshes **and InstancedMeshes** that are non-transparent (`transmission < 0.5 && opacity ≥ 0.999`), have `emissiveStrength > 0`, and have non-zero `emissive` (or an emissive texture) into `emissiveTris` and builds an area-weighted CDF (for NEE sampling); InstancedMesh expands each instance using its instance world matrix, and sets that instance's `instMeta.z` to `INSTANCE_FLAG.EMISSIVE_LISTED` (MIS weight). Total cap `MAX_EMISSIVE_TRIS` (65536), throws loudly if exceeded; `emissiveSampling: false` disables the entire list.
+
+### 4.4 Material (stride 320, 20×vec4; the last two vec4 are mixed u32/f32)
+| offset | Field | Description |
+|---|---|---|
+| 0 | baseColor.rgb, opacity | linear rgb; opacity retained (currently always 1) |
+| 16 | emissive.rgb, emissiveStrength | linear emissive color × multiplier |
+| 32 | attenuationColor.rgb, attenuationDistance | Beer-Lambert absorption; distance ≤ 0 → no absorption |
+| 48 | sheenColor.rgb, sheenRoughness | velvet layer |
+| 64 | subsurfaceColor.rgb, subsurface | 0..1 SSS approximation weight |
+| 80 | metallic, roughness, ior, normalScale | roughness is perceptual [0,1], α = roughness² |
+| 96 | clearcoat, clearcoatRoughness, sheen, transmission | each 0..1 |
+| 112 | anisotropy, anisotropyRotation(rad), thickness(m), dispersion | thickness>0 → thin-sheet glass (single-sided); =0 → solid interface tracking |
+| 128 | microBump, proceduralScale, proceduralDetail, proceduralStrength | micro-bump height multiplier, 3D texture scale (1/m), detail multiplier, strength |
+| 144 | cavity, edgeWear, edgeWearWidth(m), bottomWet | weathering: crevice dirt, edge wear, wear width, bottom wetness |
+| 160 | wetHeight(m, world Y), scratches, dirt, translucency | wetness height, scratches, dirt, thin-sheet transmission weight |
+| 176 | albedoRect (u0,v0,u1,v1) | Atlas normalized UV (v down, consistent with textureLoad coordinates) |
+| 192 | normalRect | same as above |
+| 208 | ormRect | R=AO, G=roughness, B=metallic |
+| 224 | emissiveRect | same as above |
+| 240 | uvScale.x, uvScale.y, uvOffset.x, uvOffset.y | texture coordinate transform |
+| 256 | translucencyColor.rgb, roughnessVariation | transmission color, roughness perturbation |
+| 272 | proceduralId(u32), texFlags(u32), flags(u32), seed(u32) | texFlags: bit0 albedo, bit1 normal, bit2 orm, bit3 emissive; bit4..7 are the respective tile (repeat) flags. flags: bit0 doubleSided. |
+| 288 | reserved0 (vec4f) | 0 |
+| 304 | reserved1 (vec4f) | 0 |
+
+### 4.5 Light (stride 64)
+| offset | Field | Description |
+|---|---|---|
+| 0 | position.xyz, type | type: 0=directional, 1=point, 2=spot |
+| 16 | direction.xyz, range | direction is the **light travel direction** (unit vector); range ≤ 0 means infinite |
+| 32 | color.rgb (intensity already multiplied), shadowLayer | directional: surface incident irradiance weight; point/spot: intensity. `shadowLayer` (float): hybrid spot shadow map layer index (0..3; -1 = no shadow); point/directional are -1, PT ignores this field. |
+| 48 | cosOuter, cosInner, sourceRadius, enabled | spot: cosOuter=cos(angle), cosInner=cos(angle·(1−penumbra)); sourceRadius reserved for softening (0=hard) |
+
+Attenuation contract: directional has no attenuation; point `E = color / max(d², 1e-4)`; spot additionally multiplies `smoothstep(cosOuter, cosInner, cosθ)` (cosOuter < cosInner).
+
+### 4.6 EmissiveTri (stride 64, 4×vec4; world space, for NEE)
+| offset | Field |
+|---|---|
+| 0 | p0.xyz, area |
+| 16 | p1.xyz, cdf (cumulative selection probability, the last one = 1) |
+| 32 | p2.xyz, pad |
+| 48 | emission.rgb (linear × strength), pad |
+
+### 4.7 CameraUBO (uniform, 128 bytes)
+| offset | Field | Description |
+|---|---|---|
+| 0 | camPos.xyz, tanHalfFovY | fovY is the vertical field of view |
+| 16 | camRight.xyz, aspect | |
+| 32 | camUp.xyz, near | |
+| 48 | camForward.xyz, far | unit vector, view direction |
+| 64 | apertureRadius, focusDistance, time, pad | aperture radius (m), focus distance (m), animation time (s) |
+| 80 | internalWidth, internalHeight, 1/internalWidth, 1/internalHeight | internal render resolution (may be < canvas) |
+| 96 | reserved (0,0,0,0) | |
+| 112 | reserved (0,0,0,0) | |
+
+### 4.8 FrameParams (uniform, 256 bytes, 16×vec4)
+| offset | Field | Description |
+|---|---|---|
+| 0 | info (vec4u): sampleIndex, maxBounces, lightCount, emissiveCount | sampleIndex starts from 0 |
+| 16 | flags (vec4u): flags, seed, rrStartBounce, pad | flags: bit0 windEnabled, bit1 skyEnabled, bit2 emissiveNEE, bit3 waterEnabled, bit4 fogEnabled (participating media fog, §7), bit5 sunShadowEnabled (hybrid directional light shadow map valid; when disabled `sampleSunShadow` returns 1), bit6 iblEnabled (M12 hybrid true IBL; not applied in PT), bit7 hdriEnabled (M16: `skyRadiance` samples the HDRI environment map `envHdrTex` instead; `sunDiscRadiance` is no longer added separately) |
+| 32 | clamp (vec4f): clampIndirect, clampRadiance, rrFactor, pad | ≤0 means disabled |
+| 48 | skySun (vec4f): sunDirToSun.xyz, sunAngularRadiusDeg | unit vector pointing toward the sun |
+| 64 | skyParams (vec4f): rayleigh, mie, mieG, intensity | |
+| 80 | skyGround (vec4f): groundColor.rgb, horizonBlend | approximate ground albedo below the horizon |
+| 96 | wind (vec4f): strength(m), speed, turbulence, pad | |
+| 112 | water (vec4f): rippleScale, rippleStrength, time, pad | |
+| 128 | viewport (vec4f): internalW, internalH, canvasW, canvasH | |
+| 144 | emissive (vec4f): totalArea, selectionProb, pad, pad | selectionProb = probability of choosing emissive NEE for each path |
+| 160 | misc (vec4f): fogDensity, fogHeightMin, fogHeightMax, fogAnisotropy | homogeneous participating media fog (horizontal slab y∈[heightMin, heightMax], σ_t = fogDensity; anisotropy = HG g); 0 when disabled |
+| 176 | fogAlbedo (vec4f): fogAlbedoColor.rgb, pad | medium scattering albedo (ω ∈ [0,1]³; 0 = pure absorption) |
+| 192 | skyClouds (vec4f): coverage, density, scale, speed | procedural clouds (`skyRadiance`; disabled when coverage ≤ 0; speed multiplied by `camera.lens.z`) |
+| 208 | skyStars (vec4f): intensity, density, twinkle, pad | stars (disabled when intensity ≤ 0; visible only when the sun is below the horizon) |
+| 224 | envParams (vec4f): faceSize, mipCount, intensity, pad | M12 IBL: prefiltered cubemap face size, mip count, intensity (used by hybrid) |
+| 240 | reserved3 (vec4f) | 0 |
+
+### 4.9 ShadowUBO (uniform, 64 bytes)
+| offset | Field |
+|---|---|
+| 0 | right.xyz, halfExtent (orthographic half-width) |
+| 16 | up.xyz, pad |
+| 32 | lightDir.xyz (travel direction), near |
+| 48 | origin.xyz (scene center), far |
+
+Orthographic projection: `cx = dot(p−origin, right)/halfExtent`; `cy = dot(p−origin, up)/halfExtent`; `depth = (dot(p−origin, lightDir) − near)/(far − near)`; WebGPU clip: `(cx, cy, depth, 1)`, depth ∈ [0,1] (smaller is nearer).
+
+### 4.10 DenoiseParams (uniform, 64 bytes)
+| offset | Field |
+|---|---|
+| 0 | info (vec4u): iteration (starts from 0), iterationCount, stepSize, pad |
+| 16 | res (vec4f): width, height, 1/width, 1/height |
+| 32 | sigmas (vec4f): sigmaNormal (exponential), sigmaDepth (relative), sigmaAlbedo (luminance difference), pad |
+| 48 | mix (vec4f): finalMix (0=fully filtered, 1=fully raw), pad×3 |
+
+### 4.11 BlitParams (uniform, 64 bytes)
+| offset | Field |
+|---|---|
+| 0 | resolution (vec4f): srcW, srcH, dstW, dstH |
+| 16 | output (vec4f): exposure (linear multiplier, already includes EV), tonemapMode (0=AgX, 1=Khronos Neutral), bloomStrength (0=disabled), pad |
+| 32 | reserved0 (vec4f): flareStrength (0=disabled), flareW, flareH, pad | flare composition (see §5.9); all 0 when not enabled |
+| 48 | reserved1 (0,0,0,0) | |
+
+### 4.12 SSAOParams (uniform, 64 bytes)
+| offset | Field |
+|---|---|
+| 0 | res (vec4f): width, height, 1/width, 1/height |
+| 16 | params (vec4f): radius(m), bias (relative depth), power (falloff exponent), intensity (composite strength 0..1) |
+| 32 | reserved (0,0,0,0) |
+| 48 | reserved (0,0,0,0) |
+
+### 4.13 SpotShadowUBO (uniform, 256 bytes, 4×mat4x4f) and SpotLayerUBO (uniform, 16 bytes)
+`SpotShadowUBO { m0, m1, m2, m3: mat4x4f }` (256 bytes; matrices indexed by `Light.color.w` = shadowLayer 0..3; each matrix is `projection(2·angle, aspect=1, near, far) × lookAt(lightPos, lightPos + dir)` for a spot light, WebGPU clip z ∈ [0,1]; the shader uses helper `select` to pick by layer index).
+`SpotLayerUBO { layer: vec4u }` (16 bytes, x = current shadow pass layer index; each spot shadow pass binds the corresponding 16-byte uniform buffer, and `vsSpotShadow` selects the matrix via `spotLayer.layer.x`).
+
+### 4.14 BloomParams (uniform, 64 bytes)
+| offset | Field | Description |
+|---|---|---|
+| 0 | res (vec4f): srcW, srcH, dstW, dstH | source and destination resolution |
+| 16 | params (vec4f): mode, threshold, spread, pad | mode: 0=extract+downsample (bright-pass extraction), 1=horizontal blur, 2=vertical blur; threshold is the HDR luminance threshold; spread is the blur sampling step multiplier |
+| 32 | reserved (0,0,0,0) | |
+| 48 | reserved (0,0,0,0) | |
+
+### 4.15 BloomParams struct (`common.wgsl`)
+`struct BloomParams { res: vec4f, params: vec4f, reserved0: vec4f, reserved1: vec4f };` (64 bytes).
+
+### 4.16 FlareParams (uniform, 64 bytes)
+| offset | Field | Description |
+|---|---|---|
+| 0 | res (vec4f): srcW, srcH, dstW, dstH | resolution of the source (HDR, may be rgba32float/rgba16float) and destination (half resolution `max(1, floor(src/2))`) |
+| 16 | params (vec4f): threshold, length, sharpness, halo | luminance threshold; starburst length (ratio relative to max(dstW,dstH), 0..0.6); falloff sharpness (larger = shorter/faster falloff); halo ring intensity 0..1 |
+| 32 | dir (vec4f): rotation(rad), arms, pad, pad | starburst rotation angle; number of starburst arms (even 2..12, default 6) |
+| 48 | color (vec4f): tint.rgb, pad | starburst tint (linear rgb) |
+
+### 4.15b FlareParams struct (`common.wgsl`)
+`struct FlareParams { res: vec4f, params: vec4f, dir: vec4f, color: vec4f };` (64 bytes).
+
+## 5. WGSL Assembly, Binding, and Global Symbol Contract
+
+- WGSL has no include: `shader_loader.js` **concatenates** in fixed order: `common.wgsl` → (custom procedural snippet injection point) → `procedural.wgsl` → `bsdf.wgsl` → (PT only) `bvh.wgsl` → entry file (`pathtrace.wgsl` / `hybrid.wgsl`); IBL entry is `common.wgsl` + `procedural.wgsl` + `bsdf.wgsl` + `ibl_prefilter.wgsl` (bsdf provides `skyRadiance`). `denoise_atrous.wgsl`, `blit.wgsl`, `bloom.wgsl`, `flare.wgsl`, `hybrid_ao.wgsl`, `hybrid_composite.wgsl` only concatenate `common.wgsl` + entry. `common.wgsl` must not reference entry globals such as `camera` / `params` (`skyRadiance` lives in `bsdf.wgsl`, `cameraRay` lives in `pathtrace.wgsl`).
+- WGSL module-level declaration order is irrelevant; shared functions (`common/procedural/bsdf.wgsl`) may only reference the following **same-named globals** (declared with each entry file's own binding numbers):
+  `camera: CameraUBO`, `params: FrameParams`, `materials: array<Material>`, `lights: array<Light>`, `atlasAlbedo/atlasNormal/atlasOrm: texture_2d<f32>`, `noiseTex: texture_3d<f32>`, `noiseSampler: sampler`.
+- Only `bvh.wgsl` may reference: `vertices: array<Vertex>`, `triIndices: array<u32>`, `blasNodes: array<BVHNode>`, `tlasNodes: array<BVHNode>`, `instances: array<Instance>`, `emissiveTris: array<EmissiveTri>`.
+- All struct definitions (Vertex, BVHNode, Instance, Material, Light, EmissiveTri, CameraUBO, FrameParams, ShadowUBO, DenoiseParams, BlitParams, SpotShadowUBO, SpotLayerUBO, SSAOParams, BloomParams, FlareParams, Surface, ProcSample, HitInfo, Rng) are centralized in `common.wgsl`.
+
+### 5.1 pathtrace.wgsl (compute, workgroup 8×8×1, entry `main`)
+| binding | Declaration |
+|---|---|
+| 0 | `var<uniform> camera: CameraUBO` |
+| 1 | `var<uniform> params: FrameParams` |
+| 2 | `var<storage, read> vertices: array<Vertex>` |
+| 3 | `var<storage, read> triIndices: array<u32>` |
+| 4 | `var<storage, read> blasNodes: array<BVHNode>` |
+| 5 | `var<storage, read> tlasNodes: array<BVHNode>` |
+| 6 | `var<storage, read> instances: array<Instance>` |
+| 7 | `var<storage, read> materials: array<Material>` |
+| 8 | `var<storage, read> lights: array<Light>` |
+| 9 | `var<storage, read> emissiveTris: array<EmissiveTri>` |
+| 10 | `var accumPrev: texture_2d<f32>` (previous frame accumulation, read with textureLoad) |
+| 11 | `var atlasAlbedo: texture_2d<f32>` |
+| 12 | `var atlasNormal: texture_2d<f32>` |
+| 13 | `var atlasOrm: texture_2d<f32>` |
+| 14 | `var noiseTex: texture_3d<f32>` |
+| 15 | `var noiseSampler: sampler` |
+| 16 | `var accumOut: texture_storage_2d<rgba32float, write>` |
+| 17 | `var gbufNormalDepth: texture_storage_2d<rgba32float, write>` |
+| 18 | `var gbufAlbedo: texture_storage_2d<rgba32float, write>` |
+| 19 | `var envHdrTex: texture_2d<f32>` (M16: HDRI environment map equirect; binds a 1×1 dummy when not enabled, flags bit7=0 so it is not sampled) |
+| 20 | `var envHdrSampler: sampler` (M16: HDRI linear sampler, U repeat / V clamp) |
+
+G-Buffer output: `gbufNormalDepth = (Nworld.x, Nworld.y, Nworld.z, linear depth)` (linear depth = hit distance × dot(rayDir, camForward), sky = 1e6; N is the denoising guide normal `Surface.guideN`: geomN after normal map, without microBump/water ripple, and facing the camera side, to avoid high-frequency micro-bumps breaking À-Trous edge-stopping weights); `gbufAlbedo = (final albedo.rgb, roughness)` (sky: albedo = sky radiance color, roughness = 1). The G-Buffer is a write-only storage texture, overwritten directly by each sample (latest sample value); sky/miss pixels have depth 1e6, albedo = sky color, roughness = 1.
+
+### 5.2 hybrid.wgsl (entries: `vsShadow`, `vsSpotShadow`, `vsDepth`, `vsMain`, `fsMain`, `vsSky`, `fsSky`; `vsSky/fsSky` is a full-screen sky background without depth writes, drawn first in the main pass)
+| binding | Declaration |
+|---|---|
+| 0 | `var<uniform> camera: CameraUBO` |
+| 1 | `var<uniform> params: FrameParams` |
+| 2 | `var<storage, read> materials: array<Material>` |
+| 3 | `var<storage, read> lights: array<Light>` |
+| 4 | `var atlasAlbedo: texture_2d<f32>` |
+| 5 | `var atlasNormal: texture_2d<f32>` |
+| 6 | `var atlasOrm: texture_2d<f32>` |
+| 7 | `var noiseTex: texture_3d<f32>` |
+| 8 | `var noiseSampler: sampler` |
+| 9 | `var shadowMap: texture_depth_2d` (main pass only; excluded from shadow pass) |
+| 10 | `var shadowSampler: sampler_comparison` (main pass only) |
+| 11 | `var<uniform> shadow: ShadowUBO` |
+| 12 | `var<uniform> spotShadow: SpotShadowUBO` (shared by main pass and spot shadow pass; `vsSpotShadow` selects the matrix via helper using `spotLayer.layer.x`; the main pass selects by `lights[i].color.w`) |
+| 13 | `var spotShadowMap: texture_depth_2d_array` (main pass only; sampled with `shadowSampler` comparison, up to 4 layers, per-layer size determined by option `spotShadowMapSize`) |
+| 14 | `var<uniform> spotLayer: SpotLayerUBO` (spot shadow pass only; main pass layout does not include it) |
+| 15 | `var envSpec: texture_2d<f32>` (M12 IBL GGX prefiltered cubemap atlas; binds a 1×1 dummy when not enabled, flag bit6=0) |
+| 16 | `var envIrr: texture_2d<f32>` (M12 IBL cosine-hemisphere irradiance; binds a 1×1 dummy when not enabled) |
+| 17 | `var envSampler: sampler` (samples envSpec/envIrr, linear-clamp) |
+| 18 | `var envHdrTex: texture_2d<f32>` (M16: HDRI environment map equirect, filterable rgba16float; binds a 1×1 dummy when not enabled, flags bit7=0 so it is not sampled) |
+| 19 | `var envHdrSampler: sampler` (M16: HDRI linear sampler) |
+
+> M12: bindings 15/16/17 are used only by the main pass (shadow/spot/SSAO/composite layouts do not include them). When `IBL` is off, the three bind a 1×1 dummy, `params.flags` bit6=0, and `hybrid.wgsl` takes the legacy `skyPrefilterFallback` / `skyDiffuseFallback` path.
+- Shadow pass dedicated layout (`shadowLayout`): bindings 0, 1, 11, 12, 14 (visible to vertex). `vsShadow` is the directional light orthographic shadow (reads ShadowUBO); `vsSpotShadow` is the spot perspective shadow (uses `spotLayer.layer.x` to pick the matrix from `SpotShadowUBO.m0..m3`, clip = matrix·worldPos).
+- `vsDepth`: same vertex displacement as `vsMain` (including windSway) and CameraUBO projection, outputs only `@builtin(position)`, used for SSAO depth preprocessing (1× depth32float).
+- The directional light shadow map corresponds only to `lights[0]` (the renderer guarantees `sunLight` is placed first), and is used only when `params.flags` bit5 is set; other directional lights cast no shadows. Spot lights are PCF-sampled from the corresponding layer when `color.w >= 0`.
+
+Vertex attributes (all pipelines share the same vertex/index/instance buffers):
+- Vertex buffer (stride 64): loc0 `pos: vec3f`(off 0), loc1 `nrmCurv: vec4f`(off 16), loc2 `tan: vec4f`(off 32), loc3 `uv: vec2f`(off 48).
+- Instance buffer (stride 128, stepMode instance): loc4 `l2w0: vec4f`(off 0), loc5 `l2w1`(16), loc6 `l2w2`(32), loc7 `w2l0: vec4f`(48), loc8 `w2l1`(64), loc9 `w2l2`(80), loc10 `instMeta: vec4u`(96).
+- Output HDR target format `rgba16float` (4x MSAA resolve supported); `blit.wgsl` shares the tone mapping.
+
+### 5.3 denoise_atrous.wgsl (compute 8×8×1, entry `main`)
+| binding | Declaration |
+|---|---|
+| 0 | `var<uniform> dp: DenoiseParams` |
+| 1 | `var colorIn: texture_2d<f32>` |
+| 2 | `var gbufNormalDepth: texture_2d<f32>` |
+| 3 | `var gbufAlbedo: texture_2d<f32>` |
+| 4 | `var colorOut: texture_storage_2d<rgba32float, write>` |
+| 5 | `var rawAccum: texture_2d<f32>` |
+
+### 5.4 blit.wgsl (`vsMain` full-screen triangle, `fsMain`)
+| binding | Declaration |
+|---|---|
+| 0 | `var<uniform> bp: BlitParams` |
+| 1 | `var srcTex: texture_2d<f32>` |
+| 2 | `var bloomTex: texture_2d<f32>` (bloom result; when disabled binds src itself and `bp.output.z = 0`) |
+| 3 | `var flareTex: texture_2d<f32>` (flare result; when disabled binds src itself and `bp.reserved0.x = 0`, `bp.reserved0.yz = 0`) |
+
+Manual bilinear scaling with `textureLoad` (supports resolutionScale), AgX / Khronos Neutral tone mapping followed by manual sRGB encoding (canvas format is typically non-sRGB bgra8unorm). Composition: `color = (bilinear(src) + bilinear(bloomTex, bp.resolution.xy) · max(bp.output.z, 0) + bilinear(flareTex, bp.reserved0.yz) · max(bp.reserved0.x, 0)) · exposure` (bloom / flare sampling also uses manual bilinear in each texture's own texel units, may be smaller than src; flare sampling resolution passed via `bp.reserved0.yz = (flareW, flareH)`).
+
+### 5.5 WGSL Technical Rules
+- Bounded loops (FBM octave ≤ 8, BVH stack `array<u32, 64>`, lights ≤ 64, custom procedural fixed operation count); recursion is forbidden (WGSL does not support it either).
+- All divisions, `normalize`, and `sqrt` must be guarded (`max(x, 1e-8)`, `safeNormalize`); final colors must be cleaned with `sanitizeColor` (or equivalent `select`/`isNan`/`isInf`), strictly no NaN pollution of accumulation.
+- `textureSampleLevel` is used only for `noiseTex` and M16's `envHdrTex` (each with its own sampler); Atlas always uses `textureLoad` + manual wrap/clamp (see §6).
+- M12: the fifth parameter of `atlasSample(tex, rect, uv, tile, lod: i32)` in `common.wgsl` is the mip level; compute / ibl entries pass `lod = 0`, hybrid fragment calls `atlasSampleAuto` instead (computes LOD from `dpdx`/`dpdy` and clamps the integer to `[0, mipLevelCount-1]`).
+- M12 WGSL entry `ibl`: `common.wgsl + procedural.wgsl + bsdf.wgsl + ibl_prefilter.wgsl` (requires `skyRadiance` and `buildSurface`), compute 8×8×1; specular is a GGX Hammersley 64-sample multi-mip prefilter of the equirectangular environment map, irradiance is 32×16 with 9-sample cosine-hemisphere integration; output `clamp(sanitizeColor(...), 0, 60000)`. M16: `ibl_prefilter.wgsl` additionally declares binding 12 `envHdrTex: texture_2d<f32>`, binding 13 `envHdrSampler: sampler` (`skyRadiance` in `bsdf.wgsl` samples HDRI when `hdriEnabled()`; flags bit7 set by renderer `sky.hdri`).
+- Do not rely on any optional feature (float32-filterable, subgroups, f16, etc.).
+
+### 5.6 hybrid_ao.wgsl (compute 8×8×1, entry `main`; concatenated with `common.wgsl`)
+| binding | Declaration |
+|---|---|
+| 0 | `var<uniform> camera: CameraUBO` |
+| 1 | `var depthTex: texture_depth_2d` (SSAO depth preprocessing, 1× depth32float, read with textureLoad) |
+| 2 | `var aoOut: texture_storage_2d<rgba16float, write>` (outputs `(visibility,0,0,1)` or a single-channel AO factor) |
+| 3 | `var<uniform> aoParams: SSAOParams` |
+
+Algorithm: reconstruct world positions and normals from depth (screen-space neighbor differences, facing the camera), project a fixed 12-sample hemisphere kernel (rotated by interleaved gradient noise) back to screen space and compare depths, return `clamp(pow(1 - occlusion, aoParams.params.z), 0, 1)`; sky pixels (depth ≥ 1) output 1; radius = `params.x`, depth bias = `params.y`.
+
+### 5.7 hybrid_composite.wgsl (`vsComposite` full-screen triangle, `fsComposite`; concatenated with `common.wgsl`)
+| binding | Declaration |
+|---|---|
+| 0 | `var colorIn: texture_2d<f32>` (hybrid HDR target) |
+| 1 | `var aoTex: texture_2d<f32>` (§5.6 output) |
+| 2 | `var<uniform> compParams: SSAOParams` (uses `res` and `params.w` = intensity) |
+
+`fsComposite = vec4(rgb(colorIn) · mix(1.0, ao, intensity), alpha(colorIn))`, output to the second HDR texture and then handed to `blit.wgsl`.
+
+### 5.8 bloom.wgsl (compute 8×8×1, entry `main`; concatenated with `common.wgsl`; encoded by BlitPass before each final blit, shared by PT and hybrid)
+| binding | Declaration |
+|---|---|
+| 0 | `var<uniform> bp: BloomParams` |
+| 1 | `var srcTex: texture_2d<f32>` (layout `unfilterable-float`, always `textureLoad`) |
+| 2 | `var dstOut: texture_storage_2d<rgba16float, write>` |
+
+- mode 0 (extract+downsample): each dst texel corresponds to a 2×2 block of src, averaging 4 samples; luminance `b = max(r,g,b)`; soft-knee threshold (knee = 0.5): `soft = clamp(b - threshold + knee, 0, 2·knee)`, `contrib = max(soft²/(4·knee), b - threshold) / max(b, 1e-4)` (multiplies the source color when >0), output to the half-resolution bloom texture (`max(1, floor(src/2))`).
+- mode 1/2: separable 9-tap Gaussian (Pascal weights `[1,8,28,56,70,56,28,8,1]/256`, step = `spread` texels, clamp at borders), once horizontal and once vertical; BlitPass runs three rounds with spread = 1, 2, 3 (ping-pong A/B), final result written to A.
+- BlitPass hands the final bloom texture (binding 2) and `bp.output.z = strength` to `blit.wgsl` for composition; when `bloom` is disabled, no bloom pass is encoded, binding 2 binds src itself and strength = 0.
+
+### 5.9 flare.wgsl (compute 8×8×1, entry `main`; concatenated with `common.wgsl`; encoded by BlitPass before each final blit, shared by PT and hybrid)
+| binding | Declaration |
+|---|---|
+| 0 | `var<uniform> fp: FlareParams` |
+| 1 | `var srcTex: texture_2d<f32>` (layout `unfilterable-float`, always `textureLoad`) |
+| 2 | `var dstOut: texture_storage_2d<rgba16float, write>` |
+
+- Screen-space lens starburst approximation: target texture is half resolution `max(1, floor(src/2))`; each dst texel maps to source center `c = (dst.xy + 0.5) * (srcW/dstW, srcH/dstH)`.
+- Bright source threshold: `lum(c) - threshold` (`lum = max(r,g,b)`); arm directions `θ_k = rotation + k·π/arms`, `k = 0..arms-1` (`arms` clamped to even integer 2..12).
+- Starburst: for each arm sample along ± direction with `steps = 24` (distance from center `r ∈ [1, lengthPx]`, `lengthPx = length · max(dstW, dstH)`; source sampled at `src` resolution texel mapping; step spacing may be exponential or linear), accumulate `excess = max(lum(sample) - threshold, 0)` multiplied by falloff `w = (1 - r/lengthPx)^2 / (1 + sharpness · r / max(lengthPx, 1) · 8)` (or equivalent smooth falloff), sample RGB normalized by direction and multiply `tint.rgb`; half on each side around the center.
+- Halo ring: sample bright areas in 8 directions around the center at radius `r = 0.02..0.06 · max(dstW,dstH)`, multiply by `halo` and add to the result.
+- Output `vec4f(sanitizeColor(result), 1.0)` (clamp 0..60000); 0 when there is no bright source. BlitPass hands `bp.reserved0 = (strength, dstW, dstH, 0)` to blit for composition (when `flare` is disabled, no flare pass is encoded, binding 3 binds src itself and strength = 0).
+
+## 6. TextureAtlas Rules
+
+- Shelf packing (sorted by height descending, left to right, wrap to new shelf), pixel format RGBA8. Default `maxSize = 4096` (can be lowered via renderer option). Single image or total height exceeding `maxSize` → `throw Error('PrismRT: TextureAtlas overflow ...')` (guard, not a quiet truncation).
+- Each tile has padding ≥ 2 texels on all sides; `uvRect = {u0,v0,u1,v1}` normalized coordinates (v down, row 0 is v=0, no flip).
+- Three atlases: `albedo` (Albedo + Emissive, sRGB bytes, manually decoded in shader), `normal` (tangent space), `orm` (R=AO, G=roughness, B=metallic).
+- Shader sampling contract (`atlasSample` in `common.wgsl`): tile coordinates `uv = uv * uvScale + uvOffset`; when tile=true `t = fract(uv)`, otherwise `clamp(uv, 0, 1)`; manual bilinear with texel-center inset (4 `textureLoad`s, coordinates clamped within `[rect.x+0.5, rect.x+w-0.5]`), never bleeding across tiles.
+- M12 mip chain: after `build()`, generate the full mip chain (2×2 box downsample per level, level count `mipLevelCount = floor(log2(max(w,h)))+1`, capped at `ATLAS_MAX_MIP_LEVELS`); each tile at each level is inset 1 texel within `uvRect` before downsampling to avoid cross-tile bleeding. `pixels` carries `mipLevels[]` (each level `{ data, width, height }`), and the renderer uploads each level with `writeTexture`. Shader side samples with `atlasSample(..., lod)` / `atlasSampleAuto` (see §5.5); PT fixes lod=0 (accumulating sub-pixel jitter for anti-aliasing), hybrid selects the level automatically from derivatives aided by 4x MSAA.
+
+## 7. BVH / Ray Rules
+
+- CPU `BVH`: `build(positions, indices)`, SAH (12 bins), leaf nodes ≤ 4 triangles; node output format identical to §4.2; `triOrder` is the reordered triangle index array (renderer uploads `triIndices` ordered by `triOrder` so that a leaf's `leftFirst..+count` are contiguous).
+- `TLAS`: builds over Instance world AABBs, leaf node `leftFirst` = starting instance index.
+- **Traversal stack limit (P0-A4)**: WGSL traversal stack is fixed `array<u32, 64>`; worst-case traversal (always going right) at depth d, after popping an internal node `sp = d`, and only `if (sp < 62)` are left/right children pushed, so the maximum leaf depth is 62. `bvh.js` exports `GPU_BVH_MAX_DEPTH = 62`; `buildNodes` reports `maxDepth`, stored in `this.maxDepth` by `BVH.build` / `TLAS.build`. Before uploading BLAS/TLAS, the renderer throws immediately if `maxDepth > GPU_BVH_MAX_DEPTH` (must not silently drop subtrees); the CPU `Raycaster`'s BVH uses a dynamic stack and is not subject to this limit. Any new BVH output must maintain `maxDepth <= GPU_BVH_MAX_DEPTH`.
+- `traceClosest`: first traverse TLAS (AABB test); on a leaf node traverse its BLAS (ray transformed into local space via `w2l`, **direction not renormalized**, so t stays consistent with world space); hits use Möller–Trumbore (`tMin` adaptive epsilon). Take the nearest hit.
+- Distance-adaptive epsilon: `eps(p, t) = max(1e-5, (|p.x|+|p.y|+|p.z| + t) * 2e-6)`; new scattered rays have their origin offset along the geometric normal by `eps`.
+- **Wind (flag bit0)**: world-space displacement `dW = windOffset(seed, time)`, formula unchanged (see below). Hybrid vertex stage `wp += dW`; PT converts the world displacement back to local space: `roL = roL − (dot(w2l0.xyz, dW), dot(w2l1.xyz, dW), dot(w2l2.xyz, dW))` (blade displacement direction and magnitude are consistent between the two modes). `windOffset = vec3(sin(time*speed + φ)·s1, 0.35·sin(time*speed·1.7 + φ·1.3)·s1, cos(time*speed*0.8 + φ·0.7)·s1)`, `φ = hash(seed)`, `s1 = wind.strength·(0.6 + 0.4·sin(φ·5.1 + time·turbulence))`. When building the CPU TLAS, wind instances' AABBs are expanded by `wind.strength * 1.3`.
+- **Thin-sheet glass (`thickness>0`)**: treated as a single interface — on transmission apply Fresnel and Beer-Lambert absorption only once (`exp(−σ·thickness/|cosθt|)`), and use `traceClosest(..., skipInstance)` to skip the back face of the same instance (`traceShadow` skips it too), avoiding repeated absorption on closed thin shells. `traceClosest(origin, dir, tMin, tMax, skipInstance)` uses `skipInstance = 0xFFFFFFFFu` to mean no skipping.
+- **Water (flag bit1)**: does not move rays; after hit, perturb the shading normal (world space) with `procedural.wgsl`'s `waterRippleNormal(worldXZ, time, scale, strength)`, and use it for reflection/refraction.
+- `traceShadow(origin, dir, maxDist) -> vec3f` returns transmittance: hit opaque (`opacity ≥ 0.999`) → 0; hit opaque material with `opacity < 0.999` → multiply `(1 − opacity)` and continue; hit thin material with `transmission>0` or `translucency>0` → multiply approximate transmitted color (glass: `attenuationColor`/`transmission`; thin sheet: `mix(vec3(1), translucencyColor, translucency)`), continue; exceed maxDist or hit sky → return current value. Depth limit 16 transmissions. Implementation is `traceShadowCore` (surface/thin-material transmission) multiplied by the analytic participating-media fog transmittance `mediumTransmittance(origin, dir, maxDist)` (see below). `mediumSlabSpan(o, d, tMax) -> vec2f` returns entry/exit t of the ray segment with the slab (when no intersection `y < x`, length taken as `max(y−x, 0)`).
+- **Participating-media Fog (`params.flags` bit4)**: homogeneous horizontal slab `y ∈ [fogHeightMin, fogHeightMax]`, extinction `σ_t = fogDensity` (scalar), scattering albedo `ω = fogAlbedo.rgb`, HG asymmetry `g = fogAnisotropy`.
+  - Analytic transmittance: `mediumTransmittance(o, d, tMax) = exp(−σ_t · L)`, where `L` is the length of ray segment `[0, tMax]` inside the slab (obtained from y entry/exit intersection); `traceShadow`'s returned transmittance is multiplied by this value.
+  - PT path: for each ray segment (`tMin..tHit`; on sky miss `tMax = 1e5`) take the interval `[t0, t1]` inside the slab, sample free flight with `s = −ln(1−u)/σ_t`; if `s < t1 − t0`, a medium scattering event occurs at `t0 + s`: `throughput ×= ω` (abort when `maxComponent3(throughput) < 1e-5`), use `buildONB(rd)` + `sampleHG(g, u1, u2)` to sample the HG phase direction `newDir` (scattering direction sampling pdf = `phaseHG(dot(rd, newDir), g)`), do NEE for analytic lights with HG phase `phaseHG(dot(rd, wi_light), g)` × light irradiance × `traceShadow` (power-weighted among multiple lights, multiplied by `1/P(i)`; medium scattering does not do emissive NEE, emissive contributions come from subsequent path hits), set `prevPdf = phaseHG(dot(rd, newDir), g)`, `lastSpecular = false`, new ray origin `p + newDir · max(1e-4, t·1e-4)`, direction `newDir`, `skipInstance = 0xFFFFFFFFu`, consume one bounce and continue; otherwise (no scatter, event probability `exp(−σ_t·segLen)`) **keep throughput unchanged** — analog free flight already implies transmittance, must NOT multiply `exp(−σ_t·segLen)` again (otherwise direct light becomes `exp(−2σL)`, T12a fails). On the last bounce (`bounce + 1 ≥ maxBounces`) do not sample a scatter event, instead deterministically apply `exp(−σ_t·segLen)`. When `ω = 0` (`maxComponent3(fogAlbedo) ≤ 0`), also deterministically apply `exp(−σ_t·segLen)` (pure absorption, same expectation, zero variance).
+  - Sky escape: when participating-media fog exists, sky does not add extra fog in-scattering (contributed only by scattering-event NEE and multiple-scattering paths). Hybrid does not apply participating-media fog.
+
+## 8. Shading and Material Semantics
+
+- Material has additional JS-side flags (not in GPU struct): `waterSurface` (true → renderer sets WATER flag on the corresponding instance and enables bit3 in `params.flags`), `castShadow` (whether hybrid shadow maps draw it), `doubleSided` (written to flags bit0; hybrid chooses cullMode accordingly, PT always shades double-sided).
+- `opacity` (`baseColor.w`, [0,1]): hybrid lists materials with `transmission ≥ 0.5` or `opacity < 0.999` in the transparent draw list, transparent pipeline outputs premultiplied alpha `(rgb·op, op)` with alpha blending (glass keeps the existing approximation); PT uses stochastic coverage for `opacity < 0.999`: shades with probability `opacity`, otherwise the ray passes straight through (no NEE/emission, maintains primary state until the first truly shaded surface, weight unchanged), unbiasedly converging to alpha blending. glTF `alphaMode: BLEND` maps to `opacity = baseColorFactor[3]` (no longer downgraded).
+- `Light.castShadow` (JS side, default true): hybrid directional light (`sunLight` is the first directional) and spot lights decide whether to draw shadow maps based on this; at most 4 spot shadows (`MAX_SPOT_SHADOWS = 4`, assigned layers 0..3 in light order, others `shadowLayer = -1`); point lights still have no shadows.
+- Color parameters: hex aliases such as `color` / `emissiveColor` are sRGB → linear; `baseColor`, `emissive`, `attenuationColor`, `sheenColor`, `subsurfaceColor`, `translucencyColor` accept linear `[r,g,b]` or hex numbers. Unknown parameters always throw.
+
+### 8.1 Procedural IDs (`material.js` and `procedural.wgsl` must match)
+`0 none, 1 concrete (fair-faced concrete: panel seams/tie holes/fine sand pores), 2 wood (growth rings/fibers/vessels), 3 brushedMetal (directional hairline), 4 fabric (warp/weft weave), 5 stone, 6 asphalt, 7 soil, 8 moss, 9 plaster, 10 leaf (veins/color shift), 11 glassMicro (micro dust/water stains), 12 ceramic (glazed ripples), 13 jade (flocculent texture), 14 brick (staggered brick wall + mortar joints), 15 roofTile (Japanese tile overlapping wave/tile channels; Japanese roof tiles).`
+Custom registrations (`registerProceduralTexture`) start IDs at 64 and inject cases at shader compile time.
+
+`ProcSample { albedoMul: vec3f, height: f32, roughnessAdd: f32, ao: f32 }`; `evalProcedural(id, p, n, curv, seed, scale, detail, strength)` evaluates with triplanar projection (`micro.proceduralScale`) and the 3D noise volume; coordinates are **world space** (PT and hybrid use world-space positions, instances evaluated in world coordinates for continuity; `seed` is instance instMeta.w or material.seed, used for per-instance variation such as leaf color shift). The custom procedural snippet signature is fixed as `fn prismProc_<name>(p, n, curv, seed)`.
+
+### 8.2 Weathering (`procedural.wgsl`)
+- cavity: negative curvature + low-frequency noise pores → darkening (albedoMul × `1 − cavity·k`).
+- edgeWear: positive curvature transition from `edgeWearWidth` + noise → brightening/lower roughness/metal brightening.
+- bottomWet: `worldPos.y < wetHeight` → lower roughness, darkened albedo (wet).
+- scratches: high-frequency anisotropic streaks → slight perturbation of roughness and albedo.
+All applied during `Surface` construction; `gbufAlbedo` records the final albedo after application.
+
+### 8.3 Uber BSDF (`bsdf.wgsl`)
+- Base: Disney/GGX (anisotropic αt/αb; Smith height-correlated G; Schlick Fresnel; approximate multi-scattering energy compensation) + Lambert diffuse; metals have no diffuse.
+- Clearcoat: independent GGX layer (F0=0.04), attenuates base reflection.
+- Sheen: Charlie distribution (Estevez–Kulla) velvet layer.
+- Transmission: when `transmission>0`, with probability `transmission` follow the dielectric interface (exact Fresnel; roughness perturbs micro-normal via GGX; `thickness>0` thin sheet applies `exp(−σ·thickness/|cosθt|)` immediately; `thickness=0` solid interface tracking: path state tracks `inside` and that material's σ, Beer-Lambert applied to each in-medium segment distance; TIR handled correctly); otherwise follow the opaque BSDF.
+- Dispersion: when `dispersion>0`, refraction randomly picks an R/G/B channel (ior offset `dispersion*(−0.02, 0, +0.02)`), weight ×3, converges by accumulation.
+- Thin translucency: `translucency>0` adds back-side Lambert transmission to the opaque BSDF (`albedo·translucencyColor·translucency/π`), consistent in both NEE and sampling.
+- SSS approximation: `subsurface>0` blends `subsurfaceColor` into diffuse + adds a forward transmission lobe (weight subsurface, color subsurfaceColor); documented as an approximation.
+- Emission: added immediately on hit as `emissive·emissiveStrength`; full for camera rays, MIS-weighted for non-camera rays on emissive triangles.
+- NEE: analytic lights (Light buffer) are selected one at a time weighted by power `p_i = luminance(light.color.rgb) (including intensity)` (`P(i) = p_i / totalPower` when `totalPower > 0`, otherwise uniform `1/nL`), contribution multiplied by `1 / P(i)` (i.e. `totalPower / p_i`; 1 for a single light); emissive triangles sampled by CDF + power heuristic MIS (`emissiveNEE` enabled and count>0, choosing between analytic lights and emissive with `selectionProb`); sky adds `skyRadiance` for "non-sun" directions on BSDF escape (the sun is handled by directional light NEE to avoid double counting).
+- Sampling: BSDF lobes selected proportionally to weights; Russian roulette starts from `rrStartBounce`; firefly clamp (`clampIndirect`, `clampRadiance`).
+
+### 8.4 Tone Mapping
+- `agx`: AgX approximation (inset matrix → log2 encode → 6-term polynomial sigmoid → outset → EOTF).
+- `neutral`: Khronos PBR Neutral (startCompression 0.8, desaturation 0.15 standard implementation).
+- `blit.wgsl` outputs manual sRGB encoding.
+
+### 8.5 Physical Sky (`skyRadiance` in `bsdf.wgsl`; because it depends on `params`, moved out of `common.wgsl` together with `cameraRay` so denoise/blit compile with only common concatenated)
+Rayleigh + Mie single-scattering analytic approximation (zenith angle, HG Mie phase, horizon haze toward `skyGround` color); the sun disc where `|dir − sunDir| < sunAngularRadius` returns 0 from `skyRadiance` (rough/diffuse NEE is handled by analytic lights to avoid double counting); contributes nothing when `params.flags bit1` is off. Also provides `sunDiscRadiance(dir) -> vec3f` (same file): when `skyEnabled()` (`params.flags bit1`) and `skySun.w > 0`, `lights[0].lightType == 0u`, and `c = dot(safeNormalize(dir), safeNormalize(skySun.xyz))` falls within the half-angle `halfAngle = radians(skySun.w)`, returns `lights[0].color.rgb / (π · max(sin²(halfAngle), 1e-8)) · smoothstep(cosA − 0.0015, cosA + 0.0005, c)` (`cosA = cos(halfAngle)`; radial edge anti-aliasing, 0 outside the disc), consistent with analytic directional light NEE energy.
+**Procedural clouds and starfield (M11, inside `skyRadiance` in the same file, controlled by `params.flags bit1`):**
+- Clouds (`params.skyClouds = (coverage, density, scale, speed)`, enabled when `coverage > 0`): project view direction onto the cloud plane `uv = dir.xz / max(dir.y + 0.12, 0.06) · scale + vec2(camera.lens.z · speed, 0)` (or equivalent sky-dome projection), sample 2–3 layers of FBM from `noiseTex` (octave ≤ 5, drifting with time) to get density `d`; `cover = smoothstep(1 - coverage - 0.15, 1 - coverage + 0.25, d) · smoothstep(0.02, 0.18, dir.y) · clamp(density, 0, 2)`; shading: `ambient` takes the sky base color (average of `skyGround`/zenith near the horizon), sample density gradient or `pow(max(dot(dir, sunDir), 0), 4)` toward the sun for a forward-scattering bright rim; `lit = ambient + lights[0].color.rgb · 0.06 · sunTint` (`sunTint` shifts from warm orange to white with `sunDir.y`, turning dark blue-gray when the sun is below the horizon); `col = mix(col, cloudColor, clamp(cover, 0, 1))`. At night (`sunDir.y < -0.05`) clouds appear dark cool gray-blue and do not emit light.
+- Stars (`params.skyStars = (intensity, density, twinkle, pad)`, enabled when `intensity > 0`): quantize the direction vector to 3D cells (scale ~ density·160), each cell uses a hash to decide star presence and brightness (`pow(hash, 6..10)`), points closer to the cell center in angle form stars (`smoothstep` radius ~0.03 cell), brightness × `intensity` × `twinkle` flickers with `camera.lens.z`; then multiply by `nightFactor = smoothstep(0.05, -0.15, sunDir.y)` (only appears when the sun is below the horizon) and `smoothstep(0.0, 0.12, dir.y)` (fade below the horizon); star color varies between cool white / pale blue-yellow slightly with hash.
+- Usage unchanged: PT sky escape `skyRadiance(rd)` (including clouds/stars) adds `sunDiscRadiance` according to `lastSpecular`; hybrid `fsSky` = `skyRadiance(dir) + sunDiscRadiance(dir)`; when the `sky` option is off (flags bit1 = 0) neither clouds nor stars contribute. Renderer `sky.clouds = false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 }` (validation: coverage ∈ [0,1], density/speed finite ≥ 0, scale finite and > 0), `sky.stars = false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 }` (intensity/density/twinkle finite ≥ 0); write 0 to sky slots when not enabled. Usage: PT sky escape adds `skyRadiance(rd) + sunDiscRadiance(rd)` when `lastSpecular` (primary ray starts true = camera looking directly; remains true after specular reflection; false after diffuse bounce or medium fog scattering), non-specular escape adds only `skyRadiance` (G-Buffer sky albedo still stores only `skyRadiance`); hybrid `fsSky` adds `sunDiscRadiance(dir)`. The renderer passes `sky.sunAngularRadius` only when there is a valid directional light (`sunLight` with intensity > 0), otherwise passes 0 (the sky shows the sun's own glow via `skyRadiance`, without carving a black disc). Same file also provides participating-media fog phase functions: `phaseHG(cosTheta, g) -> f32 = (1−g²)/(4π·(1+g²−2g·cosθ)^1.5)` (`g` clamped to ±0.95) and `sampleHG(g, u1, u2) -> vec3f` (returns a sample direction with +Z as the main axis in local coordinates, caller transforms to world with `buildONB(rd)`).
+
+## 9. Extension Registry API (all exported by `src/index.js` and attached as static properties on `PrismRT`)
+
+- `registerMaterialPreset(name, paramsOrFactory)`: factory may be an object or `(overrides) => params`. `Material.fromPreset(name, overrides)`.
+- `registerProceduralTexture(name, { wgsl })`: `name` must be a valid WGSL identifier; `wgsl` must define
+  `fn prismProc_<name>(p: vec3f, n: vec3f, curv: f32, seed: u32) -> ProcSample` (may reference `noiseTex/noiseSampler`, `params`, `noiseTex` and existing functions in `common/procedural`). IDs are auto-assigned ≥ 64; corresponds to `Material({ procedural: name })`; re-registering the same name → overwrites wgsl and increments `getProceduralVersion()` to invalidate shader caches. `shader_loader.js` injects all custom snippets at the marker in `procedural.wgsl` and generates a `switch` dispatch for `prismProceduralCustom(id, p, n, curv, seed)`.
+- `registerGeometryGenerator(name, fn)`: `fn(params) -> Geometry`; `createGeometry(name, params)`; built-in names: `beveledBox, lathe, sweep, beveledExtrude, holedWall, cylinder, sphere, terrain, plane, tube`.
+- `renderer.addPassHook(stage, fn)` / `removePassHook(stage, fn)`: stage ∈ `beforePathtrace, afterPathtrace, beforeDenoise, afterDenoise, beforeBlit, afterBlit, beforeShadow, beforeHybrid, afterHybrid`; `fn({ device, encoder, renderer, frame })` may encode custom GPU commands.
+
+## 10. Key Program Module API Contracts (excerpts; see API.md for full details)
+
+### math.js
+`Vec2, Vec3, Vec4, Quat, Mat4, AABB, Ray, PRNG`; helpers `clamp, lerp, degToRad, radToDeg, smoothstep, colorFromHex(hex) -> [r,g,b] linear, srgbToLinear(c), linearToSrgb(c)`; `computeNormals(positions, indices) -> Float32Array(3V)`, `computeTangents(positions, normals, uvs, indices) -> Float32Array(4V)`, `computeCurvature(positions, normals, indices) -> Float32Array(V)`.
+Common methods: `Vec3.add/sub/scale/mul/dot/cross/length/normalize/lerp/applyMat4/transformQuat/clone/copy/set/toArray`; `Mat4.identity/set/copy/clone/multiply/premultiply/makeTranslation/makeRotationX|Y|Z/makeRotationAxis/makeScale/compose/invert/transpose/determinant/perspective/orthographic/lookAt/transformPoint/transformDirection/equalsApprox`; `Quat.setFromAxisAngle/setFromEuler(x,y,z,'YXZ')/setFromRotationMatrix/multiply/invert/normalize/slerp/rotateVec3`; `AABB.set/copy/clone/expandByPoint/expandByAABB/transform/getCenter/getSize/surfaceArea/intersectsAABB/intersectRay/grow`; `PRNG(seed)`: `next()/range(a,b)/int(n)/unitVec3()`.
+
+### geometry.js
+`class Geometry { positions, normals, uvs, tangents, curvature, indices, name; version; computeBounds(); computeNormals(); computeTangents(); ensureAttributes(); }`
+- `version` (number, initially 0) allows external caches to invalidate (Raycaster BVH cache key includes version; incremented after `SkinnedMesh.updateSkin()` / `applyMorphTargets()` modify positions; manually modifying geometry vertices should do `geometry.version++` and `geometry.bounds = null`).
+- `computeNormals()`: recomputes `geometry.normals` with `computeNormals(positions, indices)` and returns it.
+Generator signatures (all return `Geometry`, units meters):
+`createBeveledBox({width=1,height=1,depth=1,radius=0.05,bevelSegments=3,segments=1,pivot='center'|'bottom'})`,
+`createLathe({profile:[[r,y],...], segments=48, phiStart=0, phiLength=2π})`,
+`createSweep({path:[Vec3|number[]...], radius=0.02|number[], radialSegments=12, closed=false, capStart=true, capEnd=true})`,
+`createBeveledExtrude({shape:[[x,y]...], holes?:[[[x,y]...]], depth=0.02, bevelSize=0.004, bevelSegments=2})` (along +Z, z∈[0,depth], shape CCW or auto-corrected),
+`createHoledWall({width,height,thickness,holes:[{x,y,radius}|{x,y,width,height,shape?}], bevel=0.006, bevelSegments=2})` (XY plane, thickness centered),
+`createCylinder({radiusTop=radiusBottom=1,radiusBottom,height=2,radialSegments=32,heightSegments=1,capTop=true,capBottom=true})`,
+`createSphere({radius=0.5,widthSegments=32,heightSegments=16})`,
+`createTerrain({width=10,depth=10,widthSegments=64,depthSegments=64,heightFunction:(x,z)=>y})` (XZ plane, Y-up),
+`createPlane({width=1,depth=1,widthSegments=1,depthSegments=1})`,
+`createTube({path, radius, radialSegments, closed})` (= sweep without caps).
+Utilities: `mergeGeometries(geometries)`, `transformGeometry(geometry, mat4)`, `scatterOnHeightField(heightFn, {bounds:{minX,maxX,minZ,maxZ}, count, seed, minSpacing, minNormalY?})` (returns `{position:Vec3, normal:Vec3}[]`), `filterByMinSpacing(points, minSpacing, getXZ?)`, `snapToHeight(points, heightFn, offset=0)`, `evaluateHeightFieldNormal(heightFn, x, z, eps=0.01)`.
+Registry: `registerGeometryGenerator / getGeometryGenerator / createGeometry / listGeometryGenerators`.
+
+### texture_atlas.js
+`class TextureAtlas { constructor({maxSize=4096, padding=2, name='atlas'}); add(key, {width,height,data}) -> this (chainable, invalidates existing layout); build(); getRect(key) -> {x,y,w,h}; uvRect(key) -> [u0,v0,u1,v1]; pixels {width,height,data:Uint8ClampedArray}|null; }` Calling add after `build()` throws.
+
+### bvh.js
+`class BVH { constructor({maxLeafSize=4, bins=12}); build(positions: Float32Array, indices: Uint32Array); nodes: {u32: Uint32Array, f32: Float32Array} views; nodeCount; triOrder: Uint32Array; bounds: AABB; intersect(ray, tMin, tMax) -> {t, tri, u, v}|null; }`
+`class TLAS { constructor({maxLeafSize=1}); build(boxes: {min:[x,y,z],max:[x,y,z]}[]); nodes; nodeCount; bounds; }`
+
+### material.js
+`class Material { constructor(params) }`; fields follow §4.4 semantics (camelCase); `maps: {albedo?: {rect:[u0,v0,u1,v1], tile?}, normal?, orm?, emissive?}`; `Material.fromPreset(name, overrides)`; `packMaterialBuffer(materials) -> ArrayBuffer` / `writeMaterialToViews(material, f32View, u32View, byteOffset, index?)`; `registerMaterialPreset/getMaterialPreset/listMaterialPresets`; `registerProceduralTexture/getProceduralId/listProceduralTextures`; constant `PROCEDURAL_IDS`. Built-in presets: `default, concrete, wood, oak, walnut, teak, pine, birch, bamboo, darkWood, lacqueredWood, vermilion, brushedMetal, steel, aluminum, brass, copper, bronze, gold, silver, chrome, iron, rust, titanium, fabric, linen, velvet, suede, silk, leather, stone, slate, marble, granite, limestone, sandstone, brick, terracotta, roofTile, gravel, sand, stucco, drywall, asphalt, soil, moss, plaster, glass, frostedGlass, acrylic, ice, mirror, water, leaf, sakura, jade, ceramic, rubber, plastic, glossyPlastic, carPaint, paper, cardboard, wax, foam, cork, snow, emissive` (all composed of existing or new procedural textures + PBR fields; sakura is pale pink petals: higher translucency/sheen/subsurface, doubleSided, castShadow false; vermilion is vermilion-lacquered wood, roofTile is Japanese roof tiles, frostedGlass/acrylic/ice are transmissive materials).
+
+### scene.js
+`Object3D, Group, Mesh(geometry, material), InstancedMesh(geometry, material, count | transforms[]) (setMatrixAt/getMatrixAt/setTransformAt/setSeeds?/computeBounds, wind flag; `instanceSeeds: Uint32Array|null` per-instance seed override, renderer uses `(material.seed + i + 1)` when unset), Light(type, params) (setDirection/lookAt), Camera({fov,near,far,aspect,aperture,focusDistance}) (lookAt/getViewMatrix/getProjectionMatrix), Scene, attachToSocket(socketOwner, socketName, child, {preserveWorld=false})`.
+- `Object3D` methods: `add/remove/clear/traverse/traverseVisible/getObjectByName(name)/updateMatrix/updateMatrixWorld/getWorldPosition/localToWorld/worldToLocal/lookAt(+Z)/addSocket(name, position?, quaternion?)/getSocket(name)`; **no Euler `.rotation`** (use `quaternion.setFromEuler(x,y,z,'XYZ')`).
+
+### controls.js
+`OrbitControls(camera, canvas, {target, minDistance=0.01, maxDistance=500, enableDamping=true, dampingFactor=0.08, rotateSpeed=1, panSpeed=1, zoomSpeed=1, keySpeed=1, onMacroChange?})`: `update(dt)`, `reset()`, `dispose()`, `enabled`. Adaptive near clip: `camera.near = clamp(radius*0.05, 0.0005, baseNear)`; move/zoom/pan speeds scale with `radius` (1m radius as baseline).
+
+### procedural_noise.js
+`generateNoiseVolume(size=64, seed=1337) -> Uint8Array(size³×4)`: R=low-frequency FBM (periodically tileable), G=mid-frequency FBM, B=high-frequency turbulence, A=Worley F1 (tileable).
+
+### builders (`src/builders/*.js`, all pure CPU, importable in Node; depend only on `core/*`)
+All generators `throw new Error('PrismRT: ...')` on invalid parameters; returned `Group`/`Mesh` set `name` for debugging. If a material parameter is `null`/omitted, use the corresponding preset (`Material.fromPreset(...)`).
+
+- **arch_builder.js**
+  - `createPavilion({ width=3.2, depth=2.6, height=2.4, slabThickness=0.14, roofThickness=0.16, columnSize=0.18, beamSize=0.14, columnMargin=0.2, overhang=0.4, bevel=0.012, bevelSegments=3, floorMaterial?, columnMaterial?, beamMaterial?, roofMaterial?, floorSegments=1 } = {}) -> Group`: timber pavilion — concrete base slab (`beveledBox`, pivot bottom, top face near y=0), 4 columns, roof slab (overhang), timber beams (front/back/left/right), timber floor slats (optional floorSegments grid); returns `Group('pavilion')`, child objects named `pavilion_slab / pavilion_column_0..3 / pavilion_beam_* / pavilion_roof / pavilion_floor_*`; column tops/eaves can have sockets (`addSocket('roof_center', ...)` etc.). Default materials: base/columns `concrete`, beams/roof/floor `wood` (or `oak`).
+  - `createStaircase({ steps=5, width=1.0, rise=0.16, run=0.28, thickness=0.08, bevel=0.008, bevelSegments=2, material? } = {}) -> Mesh`: merged floating treads (each step `beveledBox` + `transformGeometry` + `mergeGeometries`), first step's front edge at z=0 extending toward +Z, y rises from 0.
+  - `createWindowFrame({ width=1.0, height=1.2, frameWidth=0.05, frameDepth=0.08, bevel=0.004, bevelSegments=2, mullions=0, frameMaterial?, glassMaterial?, withGlass=true } = {}) -> Group`: aluminum frame (merged beveledBox outer frame + optional vertical mullions) + glass pane (default `glass` material, `thickness>0`); `Group('window_frame')`.
+  - `createWallPanel({ width=2.0, height=2.4, thickness=0.2, holes=[], bevel=0.006, bevelSegments=2, material? } = {}) -> Mesh`: wraps `createHoledWall`; each circular hole creates sockets `hole_<i>_front` / `hole_<i>_back` on both faces.
+
+- **hard_surface_builder.js**
+  - `createScrewGeometry({ headRadius=0.012, headHeight=0.006, segments=20, bevel=0.0015 } = {}) -> Geometry`: Lathe screw head with chamfer/slight recess (bottom disc + domed/countersunk top), bottom face y=0, facing +Y, radius/height exactly match parameters, moderate triangle count (≤ segments*8).
+  - `createScrewArray({ rows=4, cols=6, spacing=0.12, headRadius=0.012, headHeight=0.006, segments=20, bevel=0.0015, jitterRotation=0.25, seed=1 (must be an integer), scaleJitter=0, margin=null (default max(headRadius*2.5, spacing*0.5)), material?, baseThickness=0.02, baseBevel=0.004, baseMaterial?, withBase=true } = {}) -> Group`: `Group('screw_array')` with base plate `Mesh('screw_array_base')` (`beveledBox` width `(cols-1)*spacing+2*margin`, depth `(rows-1)*spacing+2*margin`, top face y=0) and `InstancedMesh('screw_array_screws')` (each screw translated by `headRadius` + random rotation around Y, determined by `seed`); screw material defaults to `brushedMetal`/`steel`, base plate `aluminum`.
+  - `createMetalPanel({ width=1.0, height=0.7, thickness=0.03, bevel=0.004, bevelSegments=3, rows=3, cols=4, margin=0.06, withScrews=true, material?, screwMaterial? } = {}) -> Group`: upright brushed metal panel (XY plane, thickness centered along Z) + corner/grid screws; `Group('metal_panel')`.
+  - `createGlassware({ type='tumbler'|'bottle'|'vase', height=0.16, radius=0.04, wall=0.004, segments=48, material? } = {}) -> Mesh`: absorbing glassware (Lathe inner/outer wall profile, closed bottom, open top), default material based on `glass` preset with `thickness=wall*2`, `attenuationColor` (tumbler pale cyan, bottle deep green, vase amber) and `attenuationDistance`; must pass `checkGeometry` (closed, consistent outward normals).
+
+- **botany_builder.js**
+  - `createLeafGeometry({ length=0.11, width=0.055, fold=0.22, droop=0.18 } = {}) -> Geometry`: **exactly 8 triangles** 3D leaf blade: midrib along +Y (petiole base at origin, leaf tip at +Y*length), leaf face normal roughly +Z; middle section has 2 segments on each side forming a V-shaped fold (`fold` is the downward fold slope of both sides relative to the midrib) and longitudinal droop (`droop` bends the tip toward −Z); double-sided needs no duplication (PT shades double-sided; hybrid uses cullMode none); UV: u across width 0..1, v along length 0..1; smooth normals, tangent +X.
+  - `createTree({ seed=1337, height=2.8, trunkRadius=0.09, levels=4, branchesPerLevel=3, branchLengthDecay=0.72, branchRadiusDecay=0.62, branchAngle=0.55, leafCount=5000, leafLength=0.11, leafWidth=0.055, leafFold=0.22, leafDroop=0.18, petioleLength=0.03, petioleRadius=0.0018, leafMaterial?, barkMaterial?, petioleMaterial?, petioleTaper=0.6, sunDir=[0.35,0.85,0.4], innerLeafRatio=0.45, yellowLeafRatio=0.04, wind=true, radialSegments=8, crownSpread=0.85 } = {}) -> Group`:
+    - Recursive branching (`levels` levels; trunk + branches of each level), each branch segment generated as a tapering `createSweep` (or equivalent), all merged into a single `Mesh('tree_bark')` (default `wood`/custom `barkMaterial`; bark needs no UV specialization but needs valid tangents).
+    - Leaves generated as `InstancedMesh('tree_leaves', createLeafGeometry({length:leafLength,width:leafWidth,fold:leafFold,droop:leafDroop}), leafMaterial ?? Material.fromPreset('leaf', ...), leafCount)`, **default `leafCount=5000` (allows 0–20000)**; petioles: each leaf gets a thin connecting stalk (InstancedMesh `'tree_petioles'` or merged into bark geometry) connecting branch-end sockets to the leaf base, ensuring leaves do not float.
+    - Leaf orientation: leaf face normal points outward/upward (biased by branch direction and sun direction `sunDir`, with random perturbation), each leaf has random rotation and size scaling (0.75–1.25).
+    - Color classification by `seed` field (see `procLeaf` in `procedural.wgsl`: `h1=fract(f32(seed)*0.6180339887)`, `h1<0.45` dark olive inner leaf, `h3=fract(f32(seed)*0.5698402910)<0.045` yellow old leaf, otherwise bright green outer leaf): leaves inside the crown (near crown center/main axis, or facing inward) get dark olive seeds; outer lit leaves get bright green seeds; then `yellowLeafRatio` (default 0.04) selects old leaves for yellow seeds. Every instance seed must be unique (≥1), computed in f32 precision and fall within the corresponding category interval (thresholds with safety margin, e.g. `<0.035`, `<0.42`, `>0.50`), set via `leaves.setSeeds(seeds)` (renderer writes `instMeta.w`).
+    - When `wind=true`, `leaves.wind = true` (renderer sets WIND flag and expands AABB).
+    - Returns `Group('tree')`; `group.userData` records `{ leafCount, leafMesh, barkMesh, petioleMesh }`.
+  - `createLeafCluster({ count=64, radius=0.25, seed=99, leafMaterial?, leafLength=0.11, leafWidth=0.055, wind=true } = {}) -> Group`: small bush/leaf cluster (for tests and showcases), leaves distributed spherically around the center with petioles facing inward; `Group('leaf_cluster')`.
+
+- **env_builder.js**
+  - `createGround({ width=16, depth=16, thickness=0.12, bevel=0.01, bevelSegments=2, material?, y=0 } = {}) -> Mesh`: ground slab (`beveledBox` pivot bottom then translated so top face is at `y`); default `concrete`.
+  - `createReflectingPool({ width=3.0, depth=2.2, rimWidth=0.14, rimHeight=0.08, basinDepth=0.1, waterDrop=0.025, bevel=0.01, bevelSegments=3, rimMaterial?, basinMaterial?, waterMaterial? } = {}) -> Group`: requires `rimHeight > waterDrop` and `basinDepth > waterDrop` (otherwise throw, water surface must be above basin floor); `Group('reflecting_pool')` with four concrete pool rim pieces (or a single holed `beveledExtrude`) + basin floor `Mesh('pool_basin')` + water surface `Mesh('pool_water')` (`water: true`, material defaults to `Material.fromPreset('water', ...)`, `waterSurface=true`); water surface y = rimHeight − waterDrop; water surface size = inner rim dimensions.
+  - `createStonePath({ path=[[-2,0],[0,0.2],[2,0]], slabWidth=0.62, slabLength=0.46, thickness=0.04, gap=0.07, jitter=0.03, rotJitter=0.1, bevel=0.01, bevelSegments=2, seed=7, heightFn?, material? } = {}) -> Group`: `Group('stone_path')` containing a single `InstancedMesh('stone_path_slabs')`, stepping stones placed evenly along the polyline path (each a `beveledBox` slab, slightly varying height/rotation jitter; snaps to height field when `heightFn` is provided); default `slate` or `stone` material.
+  - `createGrassPatch({ bounds={ minX:-3, maxX:3, minZ:-3, maxZ:3 }, count=2000, seed=11, bladeHeight=0.14, bladeWidth=0.012, heightFn?, material?, minSpacing=0.0, wind=true } = {}) -> InstancedMesh`: tufts (each tuft is a merged `Geometry` of 3 crossed/bent triangular blades, ~3–6 triangles; scattered with `scatterOnHeightField`, `wind` flag); default material based on `leaf` preset, grass green (`color` brightened).
+- **botany_builder.js (M11 fixes and additions)**:
+  - `createTree` fix: trunk changed to a **single continuous tapering sweep** (one path from the root tapering continuously according to `trunkRadius` to the first fork, no longer stacking multiple independent sweeps), all branch bases start inset within the parent branch radius (avoiding exposed end caps/seam steps); when `leafCount = 0` no leaves or petioles are created (bare branch mode, only `tree_bark`). Other parameters/seed color classification/return structure unchanged (existing tests must keep passing).
+  - `createSakuraTree({ seed = 7, height = 2.6, trunkRadius = 0.11, levels = 5, branchesPerLevel = 3, branchLengthDecay = 0.74, branchRadiusDecay = 0.6, blossomCount = 7000, blossomLength = 0.055, blossomWidth = 0.048, blossomFold = 0.3, blossomDroop = 0.22, petioleLength = 0.02, petioleRadius = 0.0014, leafMaterial?, barkMaterial?, wind = true, radialSegments = 8, crownSpread = 1.05 } = {}) -> Group`: uses `createSakuraTree`-dedicated dense branches + pink petals (default `Material.fromPreset('sakura')`, reusing the 8-triangle leaf geometry scaled down; `Group('sakura_tree')`, `userData` same as `createTree`: `leafCount/blossomCount/leafMesh/barkMesh/petioleMesh`), petals distributed across the whole crown with white/pale pink/deep pink color shifts (via `Material.color`, adjustable per instance seed in `procedural.wgsl` or the `leaf` procedural; at least >80% of `blossomCount` are valid instances).
+- **east_asian_builder.js (new file; Japanese architecture, pure CPU, invalid params throw)**:
+  - `createPagoda({ tiers = 5, baseWidth = 4.2, tierHeight = 2.3, baseTierHeight = 2.9, taper = 0.86, roofOverhang = 0.95, roofThickness = 0.14, eaveLift = 0.34, eaveCurve = 0.22, columnRadius = 0.11, railing = true, brackets = true, lanterns = true, spireHeight = 4.6, core = true, materials? } = {}) -> Group('pagoda')`: five-story pagoda — each tier: vermilion columns (`vermilion`) + white plaster walls (`plaster`) + dark wood lattice windows (`darkWood`) + balcony railings (`vermilion`); hip-and-gable/pyramidal curved roofs (custom mesh: four-slope/pyramidal concave curved roof surface `eaveCurve` + upturned corners `eaveLift` + ridge/tile details, using `roofTile` material, thickness `roofThickness`, underside rafters/bracket sets arranged as merged beveledBoxes); glowing lanterns hung at each tier's corners (small lathe/sphere + `emissive` warm material, `lanterns`); top finial (spire: lathe nine rings + jewel, gold/copper material); ground-level stone base (`stone`/`granite`). Child object names: `pagoda_base`, `pagoda_tier_<i>`, `roof_<i>`, `spire`, etc.; `group.userData = { tiers, tierHeight, topY, spireTop }`; `materials` can override `{ vermilion, darkWood, plaster, roof, gold, stone, lantern }` (presets used if omitted). Suggested triangle count 20k–120k (detailed; `brackets`/`railing`/`lanterns` can be disabled).
+  - `createTempleHall({ width = 10, depth = 6.5, height = 4.2, roofHeight = 2.7, roofOverhang = 1.1, eaveLift = 0.32, eaveCurve = 0.25, columns = 6, wallPanels = true, steps = 4, ridgeOrnaments = true, materials? } = {}) -> Group('temple_hall')`: main hall — vermilion colonnade, white walls, lattice doors/windows, hip-and-gable-style curved grand roof (`roofTile`), main ridge and onigawara end ornaments, stone steps, eaves bracket sets; child objects `temple_base/hall_body/roof/ridge_*/steps` etc.; `userData = { width, depth, height, roofTop }`.
+  - `createToriiGate({ width = 3.4, height = 3.4, pillarRadius = 0.17, topBeam = 0.34, materials? } = {}) -> Group('torii')`: vermilion torii — two pillars (optional slight inward lean), nuki tie beam, kasagi/shimaki lintel (upper edge with slight upturned curve), gakuzuka tablet strut; `vermilion`/`darkWood`.
+  - `createRedBridge({ span = 6, width = 1.7, rise = 1.15, segments = 28, railHeight = 0.85, railPosts = 9, deckThickness = 0.08, materials? } = {}) -> Group('red_bridge')`: vermilion arched bridge — arched deck (segmented beveledBox or sweep geometry), railings (curved handrail sweep + posts + finials), piers; `vermilion` main body, `darkWood` deck.
+  - `createStoneLantern({ height = 1.5, baseWidth = 0.62, lightColor = 0xffc880, lightStrength = 0, material? } = {}) -> Group('stone_lantern')`: stone lantern (`lathe` base/shaft/platform/firebox/roof/jewel); firebox has windows on four sides (glowing inner core material sets `emissiveStrength = lightStrength` when `lightStrength > 0`, otherwise 0); default `granite`/`stone`.
+  - `createPaperLantern({ radius = 0.14, height = 0.36, color = 0xff5a3c, strength = 6, ribs = 12 } = {}) -> Mesh`: paper lantern (slightly bulging cylindrical lathe + bamboo rib rings; emissive color × `strength`, `emissive` material).
+- **city_builder.js (new file; urban, pure CPU, invalid params throw)**:
+  - `createLatticeTower({ height = 36, baseWidth = 7.5, topWidth = 1.8, segments = 16, legRadius = 0.22, braceRadius = 0.055, style = 'tokyo' | 'skytree', deckFloors = [0.36, 0.62], deckRadius = 2.2, antennaHeight = 6, materials? } = {}) -> Group('lattice_tower')`: lattice tower — four legs (or tripod circular lattice) tapering main-leg sweeps, horizontal ring beams and X braces per segment (merged or InstancedMesh), observation deck discs (multiple levels) + core shaft, antenna mast; `style = 'tokyo'` red-white segmented paint (alternating `vermilion`/white materials along height, via height-segment meshes or materials), `'skytree'` light-colored lattice + two observation pods. Details: braces on all 4 faces per segment; `userData = { height, segments, deckHeights }`; triangle count > 8k.
+  - `createBuildingBlock({ width = 8, depth = 8, height = 22, floors = 8, floorHeight = 2.9?, style = 'office' | 'apartment' | 'shop', facadeMaterial?, windowMaterial?, ledge = 0.12, parapet = 0.5, rooftop = true } = {}) -> Group('building')`: building — main body box (concrete/plaster etc.), window bands/grids per floor (merged or InstancedMesh window frames + glass/dark windows, `windowMaterial` may be an emissive window preset for night scenes), floor ledges, roof parapet and equipment boxes; child objects `building_body/windows/roof_details`; `userData = { width, depth, height, floors }`.
+  - `createStreetLamp({ height = 6.2, armLength = 1.5, doubleArm = true, poleRadius = 0.07, headColor = 0xfff2dc, headStrength = 40, materials? } = {}) -> Group('street_lamp')`: street lamp — tapering pole, curved double arms (sweep), lamp head (housing + emissive face with `emissive`); `userData = { height, arms: [Vector3 lamp head positions...] }` (for scene light placement).
+  - `createTrafficLight` (optional) omitted.
+- **landscape_builder.js (new file; natural terrain, pure CPU)**:
+  - `createMountain({ radius = 60, height = 26, radialSegments = 96, rings = 48, craterRadius = 0.07, craterDepth = 0.05, ridgeNoise = 0.06, seed = 1, shoulder = 0.32 } = {}) -> Geometry`: Fuji-style stratovolcano — radial grid over radius ratio r∈[0,1]; height profile `h(r) = height · (1 - r)^1.7` (concave cone; `shoulder` controls shoulder curvature) + summit crater slight depression (`craterRadius`/`craterDepth`) + low-frequency radial ridge undulation (`ridgeNoise`, deterministic via PRNG(seed)); UV: u = angle/2π, v = r; smooth normals via `computeNormals`, bounds computed; bottom closed to y=0. `userData`? Returns `Geometry`, `name = 'mountain'`.
+  - `createPineTree` etc. optional, omitted.
+
+### importers
+- `parseOBJ(text, {mtlText?, flipV=true}) -> { root: Group, materials: Material[], warnings: string[], textureRequests: { material: Material, kind: 'albedo'|'emissive'|'normal'|'roughness', path: string }[] }`, `loadOBJ(url, opts?) -> Promise<Group>` (`opts.mtlUrl?`, `opts.flipV?`, `opts.decodeImage?`, `opts.loadTexture?`: `loadTexture(path) -> Promise<{width,height,data:Uint8Array RGBA}>` overrides the default loader; `root.userData.warnings`, `root.userData.materials`, `root.userData.prismAtlases = { albedo, normal, orm } | null`). Supports `v/vt/vn/f` (including negative indices, arbitrary polygon triangulation), `o/g` grouping, `usemtl/mtllib`; MTL supports `Kd/Ks/Ns/d/Pr/Pm/Ke/Ni/illum` and texture directives `map_Kd` (albedo), `map_Ke` (emissive), `map_Bump`/`bump` (normal), `map_Ns`/`map_Pr` (roughness; parse `-s/-o/-bm` etc. options then take the last path token), all other `map_*` and unknown directives are recorded in `warnings` (not silently dropped). `parseOBJ` is synchronous and does not decode textures, only returns `textureRequests`; `loadOBJ` asynchronously fetches textures: `opts.loadTexture` takes priority, otherwise browser-side `fetch` + `decodeImage` (defaults to `createImageBitmap` + `OffscreenCanvas`, guarded inside the function with `typeof createImageBitmap !== 'undefined'`); in Node without a decoder, record a warning and skip that texture. Textures are packed with `TextureAtlas` (albedo includes baseColor+emissive, normal, orm = R AO 255 / G roughness / B metallic 0; when there are no textures at all `prismAtlases = null`), `material.maps.<kind> = { rect: atlas.uvRect(key), tile: true }` (`kind` is `albedo`/`emissive`/`normal`; roughness textures are written to `material.maps.orm`, `textureRequests[].kind` is `'roughness'`). Normals: authored `vn` is always preserved; vertices missing `vn` are filled per-vertex with `computeNormals`; when `s off`/`s 0`, faces missing vn use flat normals (deduplicated within the face); other `s` groups are treated as smooth. `Ke` is split into normalized `emissive = Ke / max(Ke)` and `emissiveStrength = max(Ke)` (final emission `emissive × emissiveStrength = Ke`; `Ke = 0` → `emissive [0,0,0]`, strength 1).
+- `parseGLB(arrayBuffer, {decodeImage?, decodeKtx2?, atlasMaxSize=4096} = {}) -> Promise<{root, atlases:{albedo, normal, orm}|null, materials, warnings, animations, skins, lights}>`, `loadGLB(url, opts?) -> Promise<Group>` (returns root; `root.userData.prismAtlases = atlases`, `.warnings`, `.materials`, `.animations`, `.skins`, `.lights`). Elements of `skins` are `SkinnedMesh` instances; also exports helper `readKtx2(bytes) -> { width, height, vkFormat, supercompression, levelCount, levelByteOffset, levelByteLength, data, error }` (`data` is RGBA8 only for natively supported formats, otherwise null with `error` explaining why).
+  - Basics: glTF 2.0 binary (JSON + BIN chunk), bufferView-embedded images (PNG/JPEG/WebP) and `data:` URIs; `decodeImage(bytes, mimeType) -> Promise<{width,height,data:Uint8Array RGBA}>` defaults to `createImageBitmap` + `OffscreenCanvas` 2D (must be guarded with `typeof createImageBitmap !== 'undefined'`; when called in Node without a decoder and images exist → record warning and skip textures); pbrMetallicRoughness (baseColor/metallic/roughness/emissive/normal/occlusion, `alphaMode`: `OPAQUE`, `BLEND` → `opacity = baseColorFactor[3]`, `MASK` → warning downgrade, `doubleSided`); node TRS/matrix hierarchy; TRIANGLES primitives merged into one `Mesh` per primitive (same material shares `Material`); normals/tangents auto-filled when missing; non-TRIANGLES, Draco, meshopt → recorded in `warnings` and that primitive skipped (no crash). Atlas packed with `TextureAtlas` (albedo includes baseColor+emissive, normal, orm = R AO/G rough/B metal), UV converted from pixel rect to normalized `[u0,v0,u1,v1]` (v down).
+  - KTX2: image `mimeType === 'image/ktx2'` or `KHR_texture_basisu`; built-in KTX2 container parser (12-byte identifier, header, level index level 0) supports uncompressed `VK_FORMAT_R8G8B8A8_UNORM (37)` and `VK_FORMAT_R8G8B8A8_SRGB (43)` (supercompressionScheme 0) read directly as RGBA8; for other VK formats (BC/ASTC/ETC) or supercompression (BasisLZ/Zstd/UASTC), if `decodeKtx2(bytes, { width, height, vkFormat }) -> Promise<{width,height,data:Uint8Array RGBA}>` is provided then delegate, otherwise record warning and skip that texture (no crash).
+  - Animation: `json.animations[]` → `AnimationClip` (see animation.js); channels (translation/rotation/scale/weights, interpolation LINEAR/STEP/CUBICSPLINE) have `track.target` as the corresponding node object; clip name = `animation.name || 'animation_<i>'`; duration = maximum sampler input time over all samplers; `root.userData.animations`.
+  - Skinning: `json.skins[]` (joints, inverseBindMatrices): joint nodes are created as `Bone` and retained in the node hierarchy; a mesh node with `skin` → create `SkinnedMesh` (read JOINTS_0 / WEIGHTS_0: JOINTS supports ubyte/ushort, WEIGHTS supports float and normalized ubyte/ushort and is normalized; missing attributes → warning and fall back to regular Mesh); per glTF spec ignore the skinned mesh node's own transform: SkinnedMesh is attached under root, local transform identity, `bindMatrixInverse = invert(root.matrixWorld)` (call `updateMatrixWorld()` on root first after construction). `root.userData.skins`.
+  - Morph: primitive.targets (POSITION/NORMAL deltas) → `mesh.morphTargets`, `mesh.morphWeights` (initial value node.weights ?? mesh.weights ?? 0); `SkinnedMesh` also supports morph + skin.
+  - KHR extensions: `KHR_materials_emissive_strength` (emissiveStrength), `KHR_materials_transmission` (transmission), `KHR_materials_volume` (thickness ← thicknessFactor, attenuationColor, attenuationDistance), `KHR_materials_ior` (ior), `KHR_materials_clearcoat` (clearcoat + clearcoatRoughness), `KHR_materials_sheen` (sheenColor, sheenRoughness), `KHR_materials_unlit` (approximation: move baseColor to emissive, baseColor black, roughness 1, metallic 0), `KHR_lights_punctual` (`json.extensions.KHR_lights_punctual.lights` and node.extensions light index → `Light`: type maps to directional/point/spot, color (linear), intensity, range, spot `angle = outerConeAngle` (degrees), `penumbra = 1 − inner/outer`; Light object attached to the corresponding node (local origin), directional/spot travel direction is the node's world −Z). Unrecognized `extensionsUsed` are recorded in `warnings`.
+
+### animation.js
+- `class AnimationClip { constructor({ name = 'clip', duration = 0, tracks = [] } = {}) }`: `name`, `duration` (seconds; when ≤ 0 auto-take the maximum key time of all tracks), `tracks`. Invalid input throws `PrismRT: ...`.
+- Track format:
+  - Transform track: `{ type: 'translation' | 'rotation' | 'scale', target: Object3D | string, times: Float32Array | number[], values: Float32Array | number[], interpolation: 'LINEAR' | 'STEP' | 'CUBICSPLINE' }`. `translation`/`scale` have 3 components per key; `rotation` has 4 components per key quaternion `[x, y, z, w]`; `CUBICSPLINE` has `[inTangent, value, outTangent]` per key (3× or 4× components); `times` must be increasing and length must match key count, otherwise throw.
+  - Weights track: `{ type: 'weights', target: Mesh | string, times, values, interpolation }`; `values` per key is `weightCount` (LINEAR/STEP) or `3 × weightCount` (CUBICSPLINE); applied to `target.morphWeights` (`Float32Array`, created if absent).
+  - When `target` is a string, resolve via `root.getObjectByName(name)`, throw `PrismRT: animation target not found ...` if not found (resolved once at `clipAction()` time).
+- `class AnimationMixer { constructor(root); clipAction(clip) -> action; update(dt) -> boolean; stopAllAction() }`: action = `{ clip, time, timeScale = 1, paused = false, loop = true, enabled = true, weight = 1, play(), stop() }`; `play()` sets `enabled = true`, `time = 0`; `stop()` sets `enabled = false`, `time = 0`; `update(dt)` advances all enabled and non-paused actions: `time += dt * timeScale`; when `loop = true` `time = ((time % duration) + duration) % duration`, when `loop = false` clamp to `[0, duration]`; apply per interpolation (LINEAR: vec componentwise lerp, rotation quaternion slerp and normalize, weights per-item lerp; STEP: take previous key; CUBICSPLINE: Hermite `h00/h10/h01/h11`, tangent × dt, normalize rotation result). Returns whether any track was applied this time (for callers to call `renderer.markDirty()`); the mixer does not touch matrices or call `updateMatrixWorld`.
+- Per-frame animation flow: `mixer.update(dt)` → (when skinned) `root.updateMatrixWorld(); skinnedMesh.updateSkin()` → `renderer.markDirty()` (re-upload GPU only when the scene changed).
+
+### skinning.js
+- `class Bone extends Object3D` (`isBone = true`).
+- `class SkinnedMesh extends Mesh { constructor(geometry, material, { name = 'skinned_mesh', bones = [], inverseBindMatrices, skinIndices, skinWeights, bindMatrixInverse, morphTargets = [], morphWeights = null } = {}) }`:
+  - `bones: Bone[]`; `inverseBindMatrices: Float32Array` (16 × joints, column-major); `skinIndices: Uint16Array | Uint32Array` (4 joint indices per vertex); `skinWeights: Float32Array` (4 weights per vertex, normalized to sum 1 at construction, all-zero weights treated as (1,0,0,0)); `bindMatrixInverse: Mat4` (default identity); `restPositions` / `restNormals` (copies of `geometry.positions/normals` at construction; null if no normals).
+  - `updateSkin()`: `p'_i = Σ_{j=0..3} w_ij · (bindMatrixInverse · bones[skinIndices_ij].matrixWorld · inverseBindMatrices[skinIndices_ij]) · p_i` (normals transformed by the linear upper 3×3 part of the same matrix then normalized; if no rest normals, `geometry.computeNormals()` afterwards); if `morphTargets`/`morphWeights` are set, first apply `rest + Σ_k w_k · delta_k` to rest then skin; write results back to `geometry.positions/normals` and recompute geometry bounds. Caller must `root.updateMatrixWorld()` first.
+- `applyMorphTargets(mesh)`: for a regular `Mesh` (`mesh.morphTargets: { positions?: Float32Array, normals?: Float32Array }[]`, `mesh.morphWeights`; `restPositions`/`restNormals` copied from geometry at first call and stored on mesh) apply: `geometry.positions[i] = restPositions[i] + Σ_k w_k · morphTargets[k].positions[i]`, same for normals then normalize, recompute bounds. `SkinnedMesh.updateSkin()` internally applies morph then skins. Missing weights counted as 0.
+
+### raycaster.js / frustum.js
+- `src/core/frustum.js`: `class Frustum { planes: Float32Array(24); setFromProjectionMatrix(m: Mat4) -> this; intersectsAABB(aabb: AABB) -> boolean; intersectsSphere(center: Vec3, radius: number) -> boolean; }`. `setFromProjectionMatrix` takes a view-projection matrix (column-major `Mat4`, WebGPU clip z ∈ [0,1]), extracts 6 normalized planes `(a,b,c,d)` using the Gribb–Hartmann method (`a·x+b·y+c·z+d ≥ 0` is inside): x ∈ [−w,w] → `w+x`, `w−x`; y → `w+y`, `w−y`; z ∈ [0,w] → `z` (near plane), `w−z` (far plane). `intersectsAABB` conservative test: if for any plane all 8 AABB corners lie on the negative side (positive vertex / negative vertex test: `a·(choose max x if a≥0 else min) + … + d < 0`) return false. `intersectsSphere`: if any plane has `a·c.x+b·c.y+c·c.z+d < −radius` → false. Invalid input throws `PrismRT: ...`.
+- `src/core/raycaster.js`: `class Raycaster { ray: Ray; near = 0; far = Infinity; constructor(); set(origin, direction) -> this; setFromCamera(coords, camera) -> this; intersectObject(object, recursive = true) -> Hit[]; intersectObjects(objects, recursive = true) -> Hit[]; }`.
+  - `set`: origin is `Vec3 | [x,y,z]`, direction is `Vec3 | [x,y,z]` (must not be zero-length; normalized). `near/far` are world distance range (Raycaster properties, not parameters).
+  - `setFromCamera`: `coords` is NDC `{ x, y }` (x,y ∈ [−1,1]); internally first `camera.updateMatrixWorld()`, `viewProj = projection(aspect=camera.aspect) × view`, unproject `(x, y, 0)` and `(x, y, 1)` with its inverse matrix (z=0 near plane, z=1 far plane, divide by w when transformPoint on the inverse matrix); `ray.origin = camera world position`, `ray.direction = normalize(farPoint − nearPoint)`.
+  - Hit: `{ distance, point: Vec3, normal: Vec3, object, faceIndex, uv: [u, v] | null, instanceId: number | null }` (world space; `normal` normalized and facing the ray; `point = origin + direction·distance`; `faceIndex` is the geometry triangle index = index array tri index; `uv` interpolated by hit barycentrics or null); results sorted by ascending `distance`, only return `near ≤ distance ≤ far`. Invalid input throws.
+  - Behavior: `intersectObject(object, recursive)` first calls `object.updateMatrixWorld()`? — actually: call `object.updateMatrixWorld()` then recursively traverse, skipping nodes and subtrees with `visible === false`; `intersectObjects(array, recursive)` traverses each object and merges-sorts (no duplicate hits on the same object).
+  - Mesh test: inverse-transform ray on the world matrix into local space (`invWorld.transformPoint(origin)`, `invWorld.transformDirection(dir)`, direction not renormalized → parameter t equals world distance); BVH cache stored in `WeakMap<Geometry, { bvh, version, positionsRef, indicesRef, positionsLength, indicesLength }>` (`new BVH({ maxLeafSize: 4 }).build(positions, indices)`), cache invalidation checks `geometry.version` / array references / length changes; `BVH.intersect(ray, tMin, tMax)` returns `{ t, tri, u, v }` (`tri` is the pre-reorder triangle index, or if it is the reordered index map back via `bvh.triOrder` to geometry index as `faceIndex`). After hit `distance = t` (world distance); barycentrics u,v → triangle vertices (i0,i1,i2), interpolate smooth normals (when `geometry.normals` exists, weights (1−u−v, u, v), otherwise face normal); `uv = [(1−u−v)·uv0 + u·uv1 + v·uv2]` (`geometry.uvs` always exists); world normal = normalize( inverse-transpose(world) · n_local ) (= `n.x·(M⁻¹ column?)` — transform with `Mat4` inverse transpose, or invert the world matrix then transpose; must not directly `transformDirection(world)`), flip if `dot(normal, ray.direction) > 0` (double-sided hit).
+  - InstancedMesh: for each instance `worldM = matrixWorld × instanceMatrix[i]` (`getMatrixAt(i)`), transform ray into instance local space and test BVH, return `instanceId = i`, normal via worldM inverse-transpose; `count === 0` yields no hit. Regular Mesh has `instanceId = null`. `SkinnedMesh` uses current `geometry.positions` (`updateSkin()` increments `geometry.version`, automatically invalidating cache); same for `applyMorphTargets(mesh)`.
+  - Wrapped/non-Mesh nodes (Group/Light/Camera) only recurse into children, not tested themselves.
+
+### exporters
+- `src/exporters/glb_exporter.js`: `exportGLB(root, { animations = [], includeMaterials = true } = {}) -> ArrayBuffer` (GLB 2.0: 12-byte header + JSON chunk padded with spaces to 4 bytes + BIN chunk padded with 0; `asset.generator = 'PrismRT'`; throws `PrismRT: ...` if root is not Object3D or animations invalid).
+  - Nodes: traverse root subtree (`traverse`); `Mesh` → its own node (geometry exported with current `geometry.positions/normals/uvs`, indices; fill missing normals first, missing uvs as 0, missing indices sequentially; POSITION accessor must include min/max; if `mesh.morphTargets` exists write `primitive.targets` (POSITION/NORMAL delta accessors) and `mesh.weights`); `InstancedMesh` → container node (preserves TRS) + one independent node per instance (`matrix` = instance local matrix, sharing the same mesh; count = 0 produces no mesh); `SkinnedMesh` exports the current deformed static mesh (no skin export); `Group`/`Object3D` empty nodes preserved (TRS); `Light` → `KHR_lights_punctual` (directional/point/spot; color, intensity, range, spot angle/penumbra; node rotation aligns −Z with the light travel direction). Textures are not exported (atlas rect cannot be restored; when `includeMaterials = false` primitives omit material).
+  - Materials: `pbrMetallicRoughness.baseColorFactor = [r, g, b, opacity]`, `metallicFactor`, `roughnessFactor`, `emissiveFactor`, `alphaMode = opacity < 0.999 ? 'BLEND' : 'OPAQUE'`, `doubleSided`, `KHR_materials_emissive_strength` (when strength ≠ 1); when non-default add `KHR_materials_transmission` (transmission), `KHR_materials_volume` (thickness, attenuationColor, attenuationDistance), `KHR_materials_ior`, `KHR_materials_clearcoat` (clearcoat, clearcoatRoughness), `KHR_materials_sheen` (sheenColor, sheenRoughness); fill `extensionsUsed` accordingly.
+  - Animation (optional): `animations: AnimationClip[]` → glTF animations; translation/rotation/scale/weights tracks map via track.target (Object3D) to exported node index (throw if not found); LINEAR/STEP keep original layout, CUBICSPLINE uses glTF `[inTangent, value, outTangent]` layout.
+  - Round-trip contract: `parseGLB(exportGLB(scene)).root` should restore the same number of meshes, vertex counts, material parameters, and TRS hierarchy.
+
+### renderer
+`class PrismRT { constructor({canvas, scene, camera?, mode='pathtrace', exposure=1, tonemap='agx', maxBounces=5, sky:{...}|false, denoise:{...}|false, fog:{...}|false, ssao:{...}|false, bloom:{...}|false, resolutionScale=1, wind:{enabled,strength,speed,turbulence}, water:{scale,strength}, shadowMapSize=2048, spotShadowMapSize=1024, atlasMaxSize=4096, msaa=4, onStats?, onLost?}); await init(); start(); stop(); renderFrame(); setMode(mode); setScene(scene); setCamera(camera); setAtlases({albedo,normal,orm}); markDirty(); resetAccumulation(); resize(w,h); addPassHook(stage,fn); removePassHook(stage,fn); dispose(); get stats(); onUpdate: (dt,time)=>void; time:number; }`
+- Per frame: `onUpdate` → auto resize (canvas.clientWidth×DPR, capped at 2) → detect camera matrix/exposure/light/settings changes → PT resets accumulation or hybrid redraws shadows (only when lights/scene changed) → encode passes → submit.
+- `denoise` default `{ enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 }`: `blendSamples = 0` always applies denoising; when `> 0`, `frame.denoiseMix = clamp(sampleIdx / blendSamples, 0, 1)` fades back to raw accumulation with sample count (`denoiseMix ≥ 1` skips denoise pass).
+- `ssao` default `{ enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 }` (`false` disables); used only by hybrid.
+- `bloom` default `{ enabled: true, threshold: 1.1, strength: 0.07 }` (`false` disables); applied at final blit of both PT and hybrid (see §5.8). Validation: threshold finite ≥ 0, strength finite ≥ 0, otherwise throw.
+- `fog` default `false`; when enabled `{ enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1,1,1] }` (see §7 participating-media fog).
+- `flare` default `false`; when enabled `{ enabled: true, threshold: 1.0, strength: 0.35, arms: 6, length: 0.35, sharpness: 2.5, halo: 0.25, rotation: 0, tint: [1,1,1] }` (see §5.9, §4.16; validation: threshold/strength/length/sharpness/halo/rotation finite, threshold ≥ 0, strength ≥ 0, length ∈ (0, 0.6], arms integer 2..12, tint 3 finite non-negative numbers). BlitPass encodes the flare compute after bloom; blit composes with `bp.reserved0 = (strength, flareW, flareH, 0)`.
+- `sky` also supports `clouds: false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 }` and `stars: false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 }` (see §8.5; packed into `FrameParams.skyClouds @192` / `skyStars @208`; write 0 when disabled; invalid values throw `PrismRT: sky.clouds...`).
+- Light ordering: `sunLight` = first light with `type === 'directional'` and `castShadow !== false`; `_packLightData` places it at `lights[0]`, others keep original order; renderer `stats` adds `spotShadowCount`.
+- `frustumCulling` default `true` (boolean, invalid throws): used only by hybrid; `_uploadScene` records `boundsWorld` per draw (`Mesh` = geometry bounds transformed by `matrixWorld`; `InstancedMesh` = union of all instance world bounds, wind flag expansion retained); each frame `HybridPass` builds a `Frustum` from the camera view-projection and culls non-intersecting draws in the main pass and SSAO depth preprocessing; shadow passes and PT do not cull. `stats.culled` is the number of hybrid draws culled this frame (0 for PT); `stats.drawCalls` counts only actually drawn draws.
+- `types/prismrt.d.ts` + `package.json`: `"types": "types/prismrt.d.ts"`, `exports["."] = { "types": "./types/prismrt.d.ts", "default": "./src/index.js" }`; d.ts must declare all named exports of `src/index.js` (`verify_core` scans every export name to ensure presence in d.ts).
+- `device.lost`: stop loop, set `renderer.lost = true`, call `onLost(info)`, and `renderFrame` throws directly afterwards.
+
+## 11. Build and Tests
+
+- `node tests/verify_core.mjs`: CPU contract tests (math, layout constants and WGSL struct field checks, geometry, BVH vs brute force, Atlas, noise, material/presets/registry, loaders (synthetic OBJ/GLB), shader assembly and static checks, build artifacts importable, `src/` zero-UI pollution scan, single-file bundling (`dist/*.html` zero external dependency scan, per-`<script>` `vm.Script` syntax check, generic `--html` bundling and loud failure)).
+- `node scripts/bundle.mjs`: zero-dependency bundling (pure Node built-in modules, no npm packages; dependency topological sort by static `import`, cyclic imports throw loudly). Outputs:
+  - `dist/prismrt.js`: single-file ESM (factory registry isolates module scope; `INLINED_SHADERS` inlines all `.wgsl` escaped item-by-item with `JSON.stringify()`, also injects `globalThis.__PRISM_INLINE_SHADERS__`; entry named exports flattened to `export const`, and auto `import`-verified).
+  - `dist/prismrt-standalone-template.html`: blank copyable template (inlines the full engine IIFE, only the bottom `// === 在這裡撰寫你的 3D 場景 ===` block is the example scene).
+  - `dist/<example>.standalone.html`: single-file HTML bundles for each `examples/*.html` (`minimal`, `showcase_macro`, `interior_skylight`).
+  - `--lib-only`: outputs only `dist/prismrt.js`; `node scripts/build.mjs` is its compatible delegating entry.
+  - `--html <input.html> --out <output.html>`: generic single-file HTML bundling; module scripts may only named-import from `src/index.js` or `dist/prismrt.js`, local `<link rel="stylesheet">` inlined as `<style>`, all other external dependencies throw loudly.
+  - Single-file HTML contract: must not contain external `<script src>`, `<link href>`, `fetch(`, ES `import ... from`, `export`, `import.meta`, `type="module"`; the engine body is wrapped in an IIFE and attached to `globalThis.__PrismRT_Bundle`, scenario code runs as an async IIFE in a regular classic `<script>` (`const { ... } = globalThis.__PrismRT_Bundle;`); before inlining any code, `</script` (case-insensitive) is escaped to `<\/script`; standalone transform replaces the `<prism-dev-fetch>` block in `shader_loader.js` with a throw, and changes `fetch(` in `obj_loader.js`/`glb_loader.js` to `__prismNetFetch(` (shell implementation: only allow `data:` URIs, reject everything else); Traditional Chinese hints for WebGPU unavailable or initialization failure exist only in the generated HTML shell (`src/` remains zero-UI). The bundler scans the final output for forbidden patterns and verifies every `<script>` with `vm.Script`, throwing loudly on violations.
+  - `shader_loader.js` contract: `loadRaw` prefers reading `globalThis.__PRISM_INLINE_SHADERS__` (or `INLINED_SHADERS`); only inside the `// <prism-dev-fetch>` … `// </prism-dev-fetch>` marked block (dev mode, no inline table) does it `fetch(new URL(\`../shaders/${name}\`, import.meta.url))`.
+- `node scripts/serve.mjs`: preview `examples/*.html` at http://127.0.0.1:8765/.
+- `tests/verify_gpu.html`: compiles all WGSL in the browser, builds minimal scenes (PT + hybrid) and reads back pixels for assertions (not black, convergence, glass transmission, denoise preserving edges).
+- Visual acceptance: `examples/showcase_macro.html`, `examples/interior_skylight.html`, `examples/minimal.html`.
+
+## 12. Known Approximations and Limitations (must be documented in sync in README / API.md)
+- WebGPU has no hardware ray tracing: software BVH; PT is progressive accumulation, high resolution on integrated GPUs needs seconds to tens of seconds to converge.
+- SSS, Dispersion, multi-scattering energy compensation, Wind (ray displacement), Thin translucency, À-Trous are all approximations.
+- Atlas now generates a mip chain (M12); PT still uses sub-pixel jitter accumulation for anti-aliasing, hybrid uses 4x MSAA + automatic mip selection. Hybrid has no shadowed point lights (up to 4 spot lights with shadows), no true refraction (approximated by Fresnel reflection + alpha blending), no physical depth of field; SSAO is a screen-space approximation (opaque depth only, multiplied onto the final color); hybrid environment lighting IBL is prefiltered from the analytic sky (not an external HDRI), static only and does not update with time/scene; PT does not apply IBL.
+- M13 glTF `KHR_texture_transform` scale/offset/rotation is parsed and stored in `material.uvMatrix` / `uvRotation` and `maps[key].uv*`; renderer/shader currently only consume global `uvScale/uvOffset` (i.e. scale+offset take effect), rotation data is retained in the material but does not participate in GPU sampling (known limitation).
+- M13 capsule-AABB overlap and capsule collision resolution are line-segment sampling approximations (`samples` larger = more accurate), not analytic solutions.
+- M14 LOD is a separate CPU module not yet automatically consumed by the renderer; the application must call `LODGroup.update(camera.position, frustum)` each frame and apply back to the mesh. Visual regression scripts require Playwright + Chrome (instruct if not installed in the environment, do not auto-install).
+- glTF: static meshes (TRIANGLES), PNG/JPEG/WebP and uncompressed RGBA8 KTX2 textures, OPAQUE/BLEND (MASK downgraded); animation, skinning (CPU LBS), morph targets, `KHR_materials_*` (transmission/volume/ior/clearcoat/sheen/unlit/emissive_strength) and `KHR_lights_punctual` are supported; Draco, meshopt, block-compressed or Basis/UASTC KTX2 (requires `decodeKtx2` hook), non-TRIANGLES primitives, cameras, `KHR_texture_transform` are not supported (record warning or skip).
+- OBJ: MTL colors/scalars and `map_Kd`/`map_Ke`/`map_Bump`/`map_Ns`/`map_Pr` textures (requires browser image decoder or `loadTexture` hook); other textures and unknown directives are recorded in warnings.
+- Animation, skinning, morph targets update geometry on CPU then the caller `renderer.markDirty()` re-uploads to GPU (no GPU skinning); real-time skinning with many vertices has limited performance.
+- `exportGLB` does not export textures or skin (`SkinnedMesh` exports the current deformed static mesh).
+- Raycaster is CPU ray picking (BVH cache; after skinning/deformation invalidate via geometry.version); Frustum culling only applies to hybrid per-draw world AABB (conservative test, no occlusion culling); `types/prismrt.d.ts` is a manually maintained type declaration that must stay in sync with `src/index.js`.
+- Procedural clouds/starfield are analytic superpositions inside `skyRadiance` (not volumetric ray marching); clouds cast no shadows and do not occlude the sun disc; flare is a screen-space starburst approximation (not a physical lens model).
+- M11 new geometry builders (five-story pagoda / main hall / torii / arch bridge / stone lantern / lattice tower / buildings / street lamp / mountain) are procedural detailed models, not scanned or hand-made art assets; detail density is controlled by program parameters.

@@ -20,6 +20,9 @@
 @group(0) @binding(16) var accumOut: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(17) var gbufNormalDepth: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(18) var gbufAlbedo: texture_storage_2d<rgba32float, write>;
+// M16：HDRI 環境圖（equirect，rgba16float；skyRadiance 於 hdriEnabled 時取樣）
+@group(0) @binding(19) var envHdrTex: texture_2d<f32>;
+@group(0) @binding(20) var envHdrSampler: sampler;
 
 // ---------------- 相機射線（薄透鏡景深） ----------------
 
@@ -405,8 +408,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       }
       // 太陽盤面：相機直視（primary 初始 lastSpecular=true）或鏡面彈跳後才加；
       // 漫反射逃逸與介質霧散射後（lastSpecular=false）僅加 skyRadiance，太陽由各自 NEE 負責避免重複。
+      // M16：HDRI 模式天空已含太陽/環境輻射（skyCol 來自 HDRI），不再另加解析太陽盤面。
       var skyContribution = skyCol;
-      if (lastSpecular) {
+      if (lastSpecular && !hdriEnabled()) {
         skyContribution = skyContribution + sunDiscRadiance(rd);
       }
       L = L + throughput * skyContribution;

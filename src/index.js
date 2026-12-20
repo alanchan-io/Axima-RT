@@ -25,6 +25,7 @@ export * from './builders/city_builder.js';
 export * from './builders/landscape_builder.js';
 export * from './importers/obj_loader.js';
 export * from './importers/glb_loader.js';
+export * from './importers/hdr_loader.js';
 export * from './exporters/glb_exporter.js';
 
 import { PrismRT } from './renderer/renderer.js';

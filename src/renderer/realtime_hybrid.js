@@ -106,6 +106,9 @@ export class HybridPass {
         { binding: 15, visibility: fs(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
         { binding: 16, visibility: fs(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
         { binding: 17, visibility: fs(), sampler: { type: 'non-filtering' } },
+        // M16：HDRI 環境圖（filterable rgba16float）+ filtering sampler
+        { binding: 18, visibility: fs(), texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 19, visibility: fs(), sampler: { type: 'filtering' } },
       ],
     });
     this.pipelineLayout = device.createPipelineLayout({ label: 'PrismRT:hybridPipelineLayout', bindGroupLayouts: [this.layout] });
@@ -296,7 +299,8 @@ export class HybridPass {
   /** M12：bind group 快取 key 含 env view（以物件識別比較），IBL 開關或重建時自動更新 */
   _computeEnvBindKey() {
     const r = this.r;
-    return [r.envSpecView || r.envDummyView, r.envIrrView || r.envDummyView, r.envSampler];
+    return [r.envSpecView || r.envDummyView, r.envIrrView || r.envDummyView, r.envSampler,
+      r.envHdrView || r.envDummyView, r.envHdrSampler];
   }
 
   refreshEnvBindGroup() {
@@ -330,6 +334,9 @@ export class HybridPass {
         { binding: 15, resource: r.envSpecView || r.envDummyView },
         { binding: 16, resource: r.envIrrView || r.envDummyView },
         { binding: 17, resource: r.envSampler },
+        // M16：HDRI 環境圖（未啟用時為 1×1 dummy）
+        { binding: 18, resource: r.envHdrView || r.envDummyView },
+        { binding: 19, resource: r.envHdrSampler },
       ],
     });
     this._envBindKey = this._computeEnvBindKey();

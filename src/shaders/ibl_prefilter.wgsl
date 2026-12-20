@@ -19,6 +19,9 @@
 @group(0) @binding(9) var atlasAlbedo: texture_2d<f32>;
 @group(0) @binding(10) var atlasNormal: texture_2d<f32>;
 @group(0) @binding(11) var atlasOrm: texture_2d<f32>;
+// M16：HDRI 環境圖（由 bsdf.wgsl 的 skyRadiance → envHdrRadiance 靜態使用；未啟用時綁 1×1 dummy）
+@group(0) @binding(12) var envHdrTex: texture_2d<f32>;
+@group(0) @binding(13) var envHdrSampler: sampler;
 
 // ---------------- 等距柱狀投影 ----------------
 

@@ -964,6 +964,9 @@ export interface BVHOptions {
   bins?: number;
 }
 
+/** GPU 走訪堆疊（array<u32, 64>）可容納的最大樹深（見 AGENTS.md §7） */
+export const GPU_BVH_MAX_DEPTH: number;
+
 export interface BVHNodes {
   u32: Uint32Array;
   f32: Float32Array;
@@ -982,6 +985,7 @@ export class BVH {
   bins: number;
   nodes: BVHNodes;
   nodeCount: number;
+  maxDepth: number;
   triOrder: Uint32Array;
   bounds: AABB;
   constructor(options?: BVHOptions);
@@ -1002,6 +1006,7 @@ export class TLAS {
   maxLeafSize: number;
   nodes: BVHNodes;
   nodeCount: number;
+  maxDepth: number;
   bounds: AABB;
   constructor(options?: TLASOptions);
   build(boxes: TLASBox[]): this;
@@ -1767,6 +1772,24 @@ export interface ParseGLBResult {
 export function readKtx2(bytes: ArrayBuffer | ArrayBufferView): Ktx2Info;
 export function parseGLB(arrayBuffer: ArrayBuffer | ArrayBufferView, options?: GLBParseOptions): Promise<ParseGLBResult>;
 export function loadGLB(url: string, options?: GLBParseOptions): Promise<Group>;
+
+// ============================================================================
+// Importers — src/importers/hdr_loader.js（M16：Radiance .hdr 解碼）
+// ============================================================================
+
+export interface ParsedHDR {
+  width: number;
+  height: number;
+  data: Float32Array;
+  exposure?: number;
+}
+
+export type HDRSource = string | Uint8Array | ArrayBuffer | ArrayBufferView | ParsedHDR | { url: string };
+
+export function parseHDR(input: Uint8Array | ArrayBuffer | ArrayBufferView): ParsedHDR;
+export function loadHDR(source: HDRSource): Promise<ParsedHDR>;
+export function floatToHalf(value: number): number;
+export function hdrToRGBA16F(hdr: ParsedHDR): Uint16Array;
 
 // ============================================================================
 // Exporters — src/exporters/glb_exporter.js

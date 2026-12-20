@@ -10,11 +10,12 @@ import {
 } from '../core/gpu_buffer.js';
 import { Material, packMaterialBuffer } from '../core/material.js';
 import { Object3D, Mesh, InstancedMesh, Light, Camera, Scene, LIGHT_TYPES } from '../core/scene.js';
-import { BVH, TLAS } from '../core/bvh.js';
+import { BVH, TLAS, GPU_BVH_MAX_DEPTH } from '../core/bvh.js';
 import { generateNoiseVolume } from '../core/procedural_noise.js';
 import { BlitPass, PathTracerPass } from './path_tracer.js';
 import { HybridPass } from './realtime_hybrid.js';
 import { loadShader } from './shader_loader.js';
+import { loadHDR, hdrToRGBA16F } from '../importers/hdr_loader.js';
 
 const PASS_STAGES = ['beforePathtrace', 'afterPathtrace', 'beforeDenoise', 'afterDenoise', 'beforeBlit', 'afterBlit', 'beforeShadow', 'beforeHybrid', 'afterHybrid'];
 
@@ -26,6 +27,7 @@ const DEFAULT_SKY = {
   groundColor: 0x8a877e,
   horizonBlend: 0.16,
   sunAngularRadius: 0.53,
+  hdri: null, // M16：URL 字串、{ url } 或 parseHDR 結果 { width, height, data }；設定後取代解析天空
 };
 
 const SKY_CLOUDS_DEFAULTS = { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 };
@@ -203,6 +205,24 @@ function mergeOptions(raw) {
       o.sky = { ...o.sky, groundColor: [r, g, b] };
     }
     if (!Array.isArray(o.sky.groundColor) || o.sky.groundColor.length < 3) throw new Error('PrismRT: sky.groundColor must be hex or [r,g,b] linear');
+    // M16：HDRI 環境圖（URL 字串、{ url } 或 parseHDR 結果）
+    const hdri = o.sky.hdri;
+    if (hdri === undefined || hdri === null || hdri === false) {
+      o.sky.hdri = null;
+    } else {
+      const validUrl = typeof hdri === 'string' && hdri.length > 0;
+      const validParsed = typeof hdri === 'object' && !Array.isArray(hdri) && hdri.data &&
+        Number.isInteger(hdri.width) && hdri.width > 0 && Number.isInteger(hdri.height) && hdri.height > 0;
+      const validRef = typeof hdri === 'object' && !Array.isArray(hdri) && typeof hdri.url === 'string' && hdri.url.length > 0;
+      if (!validUrl && !validParsed && !validRef) {
+        throw new Error('PrismRT: sky.hdri must be a URL string, { url } or parsed HDR { width, height, data }');
+      }
+      if (typeof o.sky.intensity !== 'number' || !Number.isFinite(o.sky.intensity) || o.sky.intensity < 0) {
+        throw new Error('PrismRT: sky.intensity must be a finite number >= 0');
+      }
+      // 預設 HDRI 以 1.0 強度顯示（解析天空預設 0.6 係為大氣散射調的）
+      if (!raw.sky || raw.sky.intensity === undefined) o.sky.intensity = 1.0;
+    }
   }
   return o;
 }
@@ -265,6 +285,11 @@ export class PrismRT {
     this._iblTextures = [];
     this._iblDirty = true;
     this._iblSig = null;
+    // M16 HDRI 環境圖（equirect，rgba16float）；未設定時 envHdrView 為 1×1 dummy
+    this._hdriTextures = [];
+    this.envHdrView = null;
+    this.envHdrSampler = null;
+    this._hdriActive = false;
     this.internalSize = { width: 0, height: 0 };
     this._sizeReady = false;
     this._resetAccum = true;
@@ -334,6 +359,8 @@ export class PrismRT {
     await this.blitter.init();
     await this.pathTracer.init();
     await this.hybrid.init();
+    // M16：HDRI 資源需先於 _createIblResources()（IBL bind group 會讀 envHdrView）
+    await this._createHdriResources();
     // M12：IBL 必須先於 _uploadScene()（後者會建立 hybrid bind group 並讀取 env view）
     await this._createIblResources();
 
@@ -478,6 +505,52 @@ export class PrismRT {
     };
   }
 
+  // ---------------- M16：HDRI 環境圖（equirectangular rgba16float） ----------------
+
+  _destroyHdriResources() {
+    for (const t of this._hdriTextures) t.destroy();
+    this._hdriTextures = [];
+    this.envHdrView = null;
+    this._hdriActive = false;
+  }
+
+  async _createHdriResources() {
+    const device = this.device;
+    this._destroyHdriResources();
+    // 預設 1×1 dummy（rgba16float：RGBA = 0.0）；HDRI 啟用時才換成真紋理
+    const dummy = device.createTexture({
+      label: 'PrismRT:hdriDummy', size: [1, 1], format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture({ texture: dummy }, new Uint16Array([0, 0, 0, 0x3c00]),
+      { bytesPerRow: 8 }, { width: 1, height: 1 });
+    this._hdriTextures.push(dummy);
+    this.envHdrView = dummy.createView();
+    this.envHdrSampler = device.createSampler({
+      label: 'PrismRT:hdriSampler',
+      magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
+      addressModeU: 'repeat', addressModeV: 'clamp-to-edge',
+    });
+    const sky = this.options.sky;
+    if (!sky || !sky.hdri) return;
+    let hdr = sky.hdri;
+    if (typeof hdr === 'string') hdr = await loadHDR(hdr);
+    else if (typeof hdr.url === 'string' && !hdr.data) hdr = await loadHDR(hdr.url);
+    if (!hdr || !Number.isInteger(hdr.width) || !Number.isInteger(hdr.height) || !hdr.data) {
+      throw new Error('PrismRT: sky.hdri must resolve to { width, height, data } (use parseHDR/loadHDR)');
+    }
+    const rgba16 = hdrToRGBA16F(hdr);
+    const tex = device.createTexture({
+      label: 'PrismRT:hdriEnv', size: [hdr.width, hdr.height], format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture({ texture: tex }, rgba16,
+      { bytesPerRow: hdr.width * 8, rowsPerImage: hdr.height }, { width: hdr.width, height: hdr.height });
+    this._hdriTextures.push(tex);
+    this.envHdrView = tex.createView();
+    this._hdriActive = true;
+  }
+
   // ---------------- M12：真 IBL 預濾波 ----------------
 
   _destroyIblResources() {
@@ -494,7 +567,7 @@ export class PrismRT {
   async _createIblResources() {
     const device = this.device;
     this._destroyIblResources();
-    // IBL 關閉或 PT 模式：綁定 1×1 dummy；flags bit6 保持 0，hybrid 走舊解析天空路徑
+    // IBL 關閉：綁定 1×1 dummy；flags bit6 保持 0，hybrid 走舊解析天空路徑
     const dummy = device.createTexture({
       label: 'PrismRT:iblDummy', size: [1, 1], format: 'rgba16float',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
@@ -511,7 +584,9 @@ export class PrismRT {
       addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
     });
     const ibl = this.options.ibl;
-    if (this.mode !== 'hybrid' || !ibl || !ibl.enabled || !this.options.sky) {
+    // P0-A2：資源建立不依啟動模式。即使 init() 時是 pathtrace，之後 setMode('hybrid') 仍能即時使用；
+    // 實際是否套用 IBL 由 _packParams 的 iblOn（mode === 'hybrid'）把關。
+    if (!ibl || !ibl.enabled || !this.options.sky) {
       this._iblDirty = false;
       return;
     }
@@ -563,6 +638,9 @@ export class PrismRT {
           { binding: 4, resource: this.noiseView },
           { binding: 5, resource: this.noiseSampler },
           { binding: 6, resource: { buffer: buf } },
+          // M16：HDRI 環境圖（未啟用時 envHdrView 為 1×1 dummy，hdriEnabled=false 不會取樣）
+          { binding: 12, resource: this.envHdrView || this.envDummyView },
+          { binding: 13, resource: this.envHdrSampler },
         ],
       }));
       dispatchSizes.push(level < IBL_MIP_LEVELS
@@ -664,6 +742,10 @@ export class PrismRT {
         if (!bounds || bounds.isEmpty()) throw new Error(`PrismRT: geometry "${g.name || ''}" has empty bounds`);
         const bvh = new BVH({ maxLeafSize: 4, bins: 12 });
         bvh.build(g.positions, g.indices);
+        // P0-A4：GPU 走訪堆疊固定 64（bvh.wgsl）；樹深超限時靜默丟幾何 → 在此大聲失敗
+        if (bvh.maxDepth > GPU_BVH_MAX_DEPTH) {
+          throw new Error(`PrismRT: geometry "${g.name || ''}" BVH depth ${bvh.maxDepth} exceeds GPU traversal stack limit ${GPU_BVH_MAX_DEPTH}; split or simplify the mesh`);
+        }
         const triCount = bvh.triOrder.length;
         const nodeCount = bvh.nodeCount;
         info = { vertexOffset, triOffset, triCount, nodeOffset: blasNodeOffset, nodeCount, bounds: bounds.clone(), bvh };
@@ -737,6 +819,29 @@ export class PrismRT {
       return { index, boundsWorld: wb };
     };
 
+    // 將幾何的發光三角形（世界空間）推入 emissiveTris 並累加面積（供 NEE CDF 與 MIS）
+    const pushEmissiveTriangles = (g, worldM, mat) => {
+      const P = g.positions, I = g.indices;
+      const er = mat.emissive.x * mat.emissiveStrength;
+      const eg = mat.emissive.y * mat.emissiveStrength;
+      const eb = mat.emissive.z * mat.emissiveStrength;
+      const triCount = I.length / 3;
+      for (let t = 0; t < triCount; t++) {
+        if (emissiveTris.length / 16 >= MAX_EMISSIVE_TRIS) {
+          throw new Error(`PrismRT: emissive triangle count exceeds ${MAX_EMISSIVE_TRIS} (attempted ${emissiveTris.length / 16}). Reduce emissive triangle count or construct PrismRT with { emissiveSampling: false }`);
+        }
+        const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+        p0.set(P[a], P[a + 1], P[a + 2]).applyMat4(worldM);
+        p1.set(P[b], P[b + 1], P[b + 2]).applyMat4(worldM);
+        p2.set(P[c], P[c + 1], P[c + 2]).applyMat4(worldM);
+        e1.subVectors(p1, p0); e2.subVectors(p2, p0); nrm.crossVectors(e1, e2);
+        const area = 0.5 * nrm.length();
+        if (!(area > 1e-10)) continue;
+        totalEmissiveArea += area;
+        emissiveTris.push(p0.x, p0.y, p0.z, area, p1.x, p1.y, p1.z, 0, p2.x, p2.y, p2.z, 0, er, eg, eb, 0);
+      }
+    };
+
     for (const item of items) {
       const mat = item.material;
       const geo = item.geoInfo;
@@ -744,7 +849,8 @@ export class PrismRT {
       const transparent = mat.transmission >= 0.5 || mat.opacity < 0.999;
       const castShadow = item.node.castShadow !== false && mat.castShadow !== false;
       const isMesh = item.kind === 'mesh';
-      const emissiveListed = emissiveSampling && hasEmission && isMesh && !transparent;
+      // M15：InstancedMesh 的發光材質同樣列入 NEE 取樣（每實例展開三角形、套用實例世界矩陣）
+      const emissiveListed = emissiveSampling && hasEmission && !transparent;
       const baseFlags = (item.node.wind ? INSTANCE_FLAG.WIND : 0) | ((item.node.water || mat.waterSurface) ? INSTANCE_FLAG.WATER : 0) | (emissiveListed ? INSTANCE_FLAG.EMISSIVE_LISTED : 0);
       if ((baseFlags & INSTANCE_FLAG.WIND) !== 0) this._hasWindInstances = true;
       if ((baseFlags & INSTANCE_FLAG.WATER) !== 0) this._hasWaterInstances = true;
@@ -761,28 +867,7 @@ export class PrismRT {
         };
         (transparent ? drawList.transparent : drawList.opaque).push(draw);
 
-        if (emissiveListed) {
-          const g = item.geometry;
-          const P = g.positions, I = g.indices;
-          const er = mat.emissive.x * mat.emissiveStrength;
-          const eg = mat.emissive.y * mat.emissiveStrength;
-          const eb = mat.emissive.z * mat.emissiveStrength;
-          const triCount = I.length / 3;
-          for (let t = 0; t < triCount; t++) {
-            if (emissiveTris.length / 16 >= MAX_EMISSIVE_TRIS) {
-              throw new Error(`PrismRT: emissive triangle count exceeds ${MAX_EMISSIVE_TRIS} (attempted ${emissiveTris.length / 16}). Reduce emissive mesh triangle count or construct PrismRT with { emissiveSampling: false }`);
-            }
-            const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
-            p0.set(P[a], P[a + 1], P[a + 2]).applyMat4(M);
-            p1.set(P[b], P[b + 1], P[b + 2]).applyMat4(M);
-            p2.set(P[c], P[c + 1], P[c + 2]).applyMat4(M);
-            e1.subVectors(p1, p0); e2.subVectors(p2, p0); nrm.crossVectors(e1, e2);
-            const area = 0.5 * nrm.length();
-            if (!(area > 1e-10)) continue;
-            totalEmissiveArea += area;
-            emissiveTris.push(p0.x, p0.y, p0.z, area, p1.x, p1.y, p1.z, 0, p2.x, p2.y, p2.z, 0, er, eg, eb, 0);
-          }
-        }
+        if (emissiveListed) pushEmissiveTriangles(item.geometry, M, mat);
       } else {
         const node = item.node;
         const instMat = node.instanceMatrix;
@@ -798,6 +883,7 @@ export class PrismRT {
           const seed = (seedOverride ? (seedOverride >>> 0) : ((mat.seed + i + 1) >>> 0)) || 1;
           const inst = pushInstance(worldM, item, seed, baseFlags);
           boundsWorld.expandByAABB(inst.boundsWorld);
+          if (emissiveListed) pushEmissiveTriangles(item.geometry, worldM, mat);
         }
         // 世界 bounding box 中心（透明排序用）：粗略取 node 世界中心
         const wb = geo.bounds.clone().transform(MW);
@@ -826,6 +912,10 @@ export class PrismRT {
     // TLAS
     const tlas = new TLAS({ maxLeafSize: 1 });
     tlas.build(boxes);
+    // P0-A4：同 BLAS，TLAS 樹深超限會令 traceClosest 靜默漏掉實例 → 大聲失敗
+    if (tlas.maxDepth > GPU_BVH_MAX_DEPTH) {
+      throw new Error(`PrismRT: scene instance BVH depth ${tlas.maxDepth} exceeds GPU traversal stack limit ${GPU_BVH_MAX_DEPTH}; reduce or regroup instances`);
+    }
     const tlasWords = new Uint32Array(tlas.nodeCount * 8);
     tlasWords.set(tlas.nodes.u32.subarray(0, tlas.nodeCount * 8));
 
@@ -994,6 +1084,8 @@ export class PrismRT {
     this._resetAccum = true;
     this._sampleIndex = 0;
     this._shadowDirty = true;
+    // P0-A2：切回 hybrid 時重算 IBL（_createIblResources 已與啟動模式解耦，iblPass 在 init 就建好）
+    if (mode === 'hybrid') this._iblDirty = true;
     this.stats.mode = mode;
     return this;
   }
@@ -1089,6 +1181,7 @@ export class PrismRT {
     let flags = 0;
     if (windOn) flags |= FRAME_FLAG.WIND;
     if (skyOn) flags |= FRAME_FLAG.SKY;
+    if (skyOn && this._hdriActive) flags |= FRAME_FLAG.HDRI;
     if (emissiveNEE) flags |= FRAME_FLAG.EMISSIVE_NEE;
     if (waterOn) flags |= FRAME_FLAG.WATER;
     if (fogOn) flags |= FRAME_FLAG.FOG;
@@ -1350,6 +1443,7 @@ export class PrismRT {
       if (this.gpuBuffers)       this.gpuBuffers.destroyAll();
       this._destroyAtlasTextures();
       this._destroyIblResources();
+      this._destroyHdriResources();
       if (this.noiseTexture) this.noiseTexture.destroy();
       if (this.cameraBuffer) this.cameraBuffer.destroy();
       if (this.paramsBuffer) this.paramsBuffer.destroy();

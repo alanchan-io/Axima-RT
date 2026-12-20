@@ -225,7 +225,7 @@ function buildInlineShadersCode(shaders) {
 // ---------------------------------------------------------------------------
 
 const DEV_FETCH_BLOCK = /\/\/ <prism-dev-fetch>[\s\S]*?\/\/ <\/prism-dev-fetch>/;
-const NET_FETCH_MODULES = new Set(['importers/obj_loader.js', 'importers/glb_loader.js']);
+const NET_FETCH_MODULES = new Set(['importers/obj_loader.js', 'importers/glb_loader.js', 'importers/hdr_loader.js']);
 
 function toStandaloneModule(id, body) {
   if (id === 'renderer/shader_loader.js') {

@@ -7,6 +7,25 @@ fn skyEnabled() -> bool {
   return (params.flags.x & 2u) != 0u;
 }
 
+// ---------------- M16 HDRI 環境圖（equirectangular，rgba16float；旗標 bit7） ----------------
+
+fn hdriEnabled() -> bool {
+  return (params.flags.x & 128u) != 0u;
+}
+
+fn hdriEquirectUV(dirIn: vec3f) -> vec2f {
+  let d = safeNormalize(dirIn, vec3f(0.0, 1.0, 0.0));
+  let phi = atan2(d.z, d.x);
+  let theta = acos(clamp(d.y, -1.0, 1.0));
+  return vec2f(phi / TWO_PI + 0.5, theta / PI);
+}
+
+fn envHdrRadiance(dir: vec3f) -> vec3f {
+  let uv = hdriEquirectUV(dir);
+  let c = textureSampleLevel(envHdrTex, envHdrSampler, uv, 0.0).rgb;
+  return max(c, vec3f(0.0)) * max(params.skyParams.w, 0.0);
+}
+
 // ---------------- M11 天空雲層與星空 ----------------
 
 fn skyHash33(p: vec3f) -> vec3f {
@@ -99,6 +118,9 @@ fn skyCloudsLayer(dir: vec3f, sunDir: vec3f) -> vec4f {
 fn skyRadiance(dirIn: vec3f) -> vec3f {
   if (!skyEnabled()) {
     return vec3f(0.0);
+  }
+  if (hdriEnabled()) {
+    return envHdrRadiance(dirIn);
   }
   let dir = normalize(dirIn);
   let sunDir = normalize(params.skySun.xyz);

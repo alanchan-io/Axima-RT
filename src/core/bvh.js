@@ -15,6 +15,13 @@ const TRI_EPS = 1e-9;
 const TLAS_BINS = 12;
 
 /**
+ * GPU 走訪堆疊為 `array<u32, 64>`（bvh.wgsl）：最多同時存放 63 個節點。
+ * 走訪最壞情況（一路向右）於深度 d 的內部節點彈出後 sp = d，`if (sp < 62)` 才推入子節點，
+ * 因此葉節點深度上限為 62。CPU 建樹後回報 maxDepth，renderer 上傳前檢查，超限即大聲 throw。
+ */
+export const GPU_BVH_MAX_DEPTH = 62;
+
+/**
  * 建立節點樹（depth-first 明確堆疊，節點索引先配發左右子再遞迴）。
  * order 會被原地重排成葉節點連續的順序。
  * directLeaf=true 時葉節點改存原始圖元索引（僅當該段原始索引連續，否則繼續切分）。
@@ -238,9 +245,27 @@ function buildNodes(primCount, centroids, bounds, order, maxLeafSize, bins, dire
     stack.push(right, mid, end, left, start, mid);
   }
 
+  // 樹深（葉節點深度上限檢查用）：內部節點 leftFirst 為左子、left+1 為右子（見上方配發）
+  let maxDepth = 0;
+  {
+    const stNode = [0];
+    const stDepth = [0];
+    while (stNode.length > 0) {
+      const nd = stNode.pop();
+      const dp = stDepth.pop();
+      if (dp > maxDepth) maxDepth = dp;
+      const wn = nd * NODE_WORDS;
+      if (u32[wn + W_COUNT] === 0) {
+        const lf = u32[wn + W_LF];
+        stNode.push(lf, lf + 1);
+        stDepth.push(dp + 1, dp + 1);
+      }
+    }
+  }
+
   const used = nodeCount * BVH_NODE_STRIDE;
   const out = used === buffer.byteLength ? buffer : buffer.slice(0, used);
-  return { buffer: out, nodeCount };
+  return { buffer: out, nodeCount, maxDepth };
 }
 
 function assertArrayLike(value, label) {
@@ -264,6 +289,7 @@ export class BVH {
     const empty = new ArrayBuffer(0);
     this.nodes = { u32: new Uint32Array(empty), f32: new Float32Array(empty), count: 0 };
     this.nodeCount = 0;
+    this.maxDepth = 0;
     this.triOrder = new Uint32Array(0);
     this.bounds = new AABB();
     this._built = false;
@@ -328,13 +354,14 @@ export class BVH {
     const order = new Uint32Array(triCount);
     for (let i = 0; i < triCount; i++) order[i] = i;
 
-    const { buffer, nodeCount } = buildNodes(triCount, centroids, primBounds, order, this.maxLeafSize, this.bins, false);
+    const { buffer, nodeCount, maxDepth } = buildNodes(triCount, centroids, primBounds, order, this.maxLeafSize, this.bins, false);
 
     this._v0 = v0;
     this._v1 = v1;
     this._v2 = v2;
     this.triOrder = order;
     this.nodeCount = nodeCount;
+    this.maxDepth = maxDepth;
     this.nodes = { u32: new Uint32Array(buffer), f32: new Float32Array(buffer), count: nodeCount };
     this.bounds = new AABB(
       new Vec3(this.nodes.f32[0], this.nodes.f32[1], this.nodes.f32[2]),
@@ -481,6 +508,7 @@ export class TLAS {
     const empty = new ArrayBuffer(0);
     this.nodes = { u32: new Uint32Array(empty), f32: new Float32Array(empty), count: 0 };
     this.nodeCount = 0;
+    this.maxDepth = 0;
     this.bounds = new AABB();
   }
 
@@ -522,9 +550,10 @@ export class TLAS {
     for (let i = 0; i < count; i++) order[i] = i;
 
     // 葉節點 leftFirst 必須指向輸入 boxes 的原始索引，因此 directLeaf=true
-    const { buffer, nodeCount } = buildNodes(count, centroids, primBounds, order, this.maxLeafSize, TLAS_BINS, true);
+    const { buffer, nodeCount, maxDepth } = buildNodes(count, centroids, primBounds, order, this.maxLeafSize, TLAS_BINS, true);
 
     this.nodeCount = nodeCount;
+    this.maxDepth = maxDepth;
     this.nodes = { u32: new Uint32Array(buffer), f32: new Float32Array(buffer), count: nodeCount };
     this.bounds = new AABB(
       new Vec3(this.nodes.f32[0], this.nodes.f32[1], this.nodes.f32[2]),

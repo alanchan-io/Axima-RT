@@ -353,6 +353,9 @@ export class PathTracerPass {
         { binding: 16, visibility: vis, storageTexture: { access: 'write-only', format: 'rgba32float', viewDimension: '2d' } },
         { binding: 17, visibility: vis, storageTexture: { access: 'write-only', format: 'rgba32float', viewDimension: '2d' } },
         { binding: 18, visibility: vis, storageTexture: { access: 'write-only', format: 'rgba32float', viewDimension: '2d' } },
+        // M16：HDRI 環境圖（equirect rgba16float）+ 線性取樣器（未啟用時綁 1×1 dummy，flag bit7=0）
+        { binding: 19, visibility: vis, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 20, visibility: vis, sampler: { type: 'filtering' } },
       ],
     });
     this.denoiseLayout = device.createBindGroupLayout({
@@ -428,6 +431,9 @@ export class PathTracerPass {
       { binding: 13, resource: r.atlasViews.orm },
       { binding: 14, resource: r.noiseView },
       { binding: 15, resource: r.noiseSampler },
+      // M16：HDRI 環境圖（未啟用時為 1×1 dummy；flags bit7 控制是否取樣）
+      { binding: 19, resource: r.envHdrView },
+      { binding: 20, resource: r.envHdrSampler },
     ];
     const make = (label, readView, writeView) => device.createBindGroup({
       label,

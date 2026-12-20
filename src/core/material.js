@@ -232,7 +232,15 @@ export class Material {
       if (entry) {
         const rect = normalizeRect(entry.rect, key);
         if (!rect) throw new Error(`PrismRT: Material "${this.name}" map "${key}" requires rect`);
-        this.maps[key] = { rect, tile: !!entry.tile };
+        const map = { rect, tile: !!entry.tile };
+        // M13：KHR_texture_transform 逐貼圖欄位需保留（clone / fromParams 不可遺失）
+        if (entry.uvScale !== undefined) map.uvScale = Array.isArray(entry.uvScale) ? entry.uvScale.slice() : entry.uvScale;
+        if (entry.uvOffset !== undefined) map.uvOffset = Array.isArray(entry.uvOffset) ? entry.uvOffset.slice() : entry.uvOffset;
+        if (entry.uvRotation !== undefined) map.uvRotation = entry.uvRotation;
+        if (entry.uvMatrix !== undefined) map.uvMatrix = Array.isArray(entry.uvMatrix) ? entry.uvMatrix.slice() : entry.uvMatrix;
+        if (entry.uvTexCoord !== undefined) map.uvTexCoord = entry.uvTexCoord;
+        if (entry.hasTextureTransform !== undefined) map.hasTextureTransform = entry.hasTextureTransform;
+        this.maps[key] = map;
       }
     }
 

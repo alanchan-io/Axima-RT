@@ -20,6 +20,9 @@
 @group(0) @binding(15) var envSpec: texture_2d<f32>;
 @group(0) @binding(16) var envIrr: texture_2d<f32>;
 @group(0) @binding(17) var envSampler: sampler;
+// M16：HDRI 環境圖（equirect，rgba16float；skyRadiance 於 hdriEnabled 時取樣）
+@group(0) @binding(18) var envHdrTex: texture_2d<f32>;
+@group(0) @binding(19) var envHdrSampler: sampler;
 
 // M12：導數必須在 uniform control flow 取得——fsMain 開頭寫入，atlasSampleAuto 僅讀取
 var<private> gAtlasDdx: vec2f = vec2f(0.0);
@@ -222,7 +225,11 @@ fn fsSky(in: SkyVSOut) -> @location(0) vec4f {
   );
   var col = vec3f(0.0);
   if (skyEnabled()) {
-    col = skyRadiance(dir) + sunDiscRadiance(dir);
+    if (hdriEnabled()) {
+      col = skyRadiance(dir);
+    } else {
+      col = skyRadiance(dir) + sunDiscRadiance(dir);
+    }
   }
   return vec4f(sanitizeColor(col), 1.0);
 }

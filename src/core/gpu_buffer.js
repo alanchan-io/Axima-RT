@@ -106,6 +106,7 @@ export const FRAME_FLAG = {
   FOG: 1 << 4,
   SUN_SHADOW: 1 << 5,
   IBL: 1 << 6,  // M12：hybrid 使用預濾波環境貼圖（IBL）而非解析天空多點取樣
+  HDRI: 1 << 7, // M16：HDRI 環境圖（equirect）取代 skyRadiance 解析天空
 };
 
 export function alignTo(value, alignment) {

@@ -24,7 +24,7 @@
 - **需要硬體光線追蹤或超大場景**：沒有硬體 RT，PT 使用 CPU SAH BVH（BLAS + TLAS）；場景過大時 BVH 建立與記憶體開銷明顯，不適合大規模場景。
 - **行動裝置 / 低功耗即時 60 FPS**：PT 為漸進累積，高解析度需數秒至數十秒收斂；hybrid 雖即時但功能較精簡；不適合要求穩定高幀率的遊戲或 AR/VR。
 - **需要完整 DCC / 通用引擎功能**：`src/` 刻意零 UI、無編輯器、無場景序列化格式；沒有關卡編輯、材質節點圖、動畫時間軸介面，需自行撰寫程式與外殼。
-- **依賴外部 HDRI / 真實折射 / 物理景深 / 全域照明的工作流**：IBL 由解析天空預濾波而來（非外部 HDRI、靜態）；玻璃為 Fresnel + alpha 混合近似；無物理景深與 GI。
+- **依賴真實折射 / 全域照明 / 真實鏡頭模型的工作流**：玻璃折射為 Fresnel 近似（hybrid）或薄片單介面/吸收（PT）；無真 GI 探針；無運動模糊/真實鏡頭模型。**外部 HDRI 環境圖已支援（M16）：** `sky: { hdri: urlOrParsed }`（Radiance `.hdr` RGBE）取代解析天空，供 PT、hybrid 可見天空與 IBL 預濾波使用；單檔模式只接受 data: URI。
 - **重型 glTF 資產管線**：不支援 Draco / meshopt / block-compressed 或 Basis/UASTC KTX2、非 TRIANGLES 圖元；`KHR_texture_transform` 的 rotation 尚未接入 GPU 取樣。
 - **需要 WebGL 回退**：僅支援 WebGPU；舊瀏覽器或無 `navigator.gpu` 環境無法使用（單檔外殼會顯示提示）。
 
@@ -265,7 +265,7 @@ scripts/visual_regression.mjs  M14 視覺回歸（Playwright + Chrome，需自�
 src/index.js             唯一公開入口
 src/core/                math, scene, geometry, material, texture_atlas, bvh, gpu_buffer, procedural_noise, controls, animation, skinning, raycaster, frustum, collision, lod
 src/builders/            arch_builder, hard_surface_builder, botany_builder, env_builder, east_asian_builder, city_builder, landscape_builder
-src/importers/           obj_loader, glb_loader
+src/importers/           obj_loader, glb_loader, hdr_loader
 src/exporters/           glb_exporter
 src/renderer/            renderer, path_tracer, realtime_hybrid, shader_loader
 src/shaders/             common, procedural, bsdf, bvh, pathtrace, denoise_atrous, blit, hybrid, bloom, hybrid_ao, hybrid_composite, flare, ibl_prefilter (.wgsl)
@@ -276,3 +276,116 @@ dist/prismrt.js                      單檔 ESM 產物（node scripts/bundle.mjs
 dist/prismrt-standalone-template.html 空白單檔範本（複製後改場景區塊即可開新專案）
 dist/*.standalone.html               範例單檔 HTML（minimal / showcase_macro / interior_skylight / photoreal_garden）
 ```
+
+---
+
+# English Version
+
+PrismRT is a zero-dependency, zero-UI, pure ES Modules WebGPU 3D rendering library. It ships a progressive-accumulation compute path tracer (PBR + NEE/MIS + G-Buffer À-Trous denoiser + physical sky + thin-lens depth of field) and a realtime hybrid raster mode (GPU instancing + shadow maps + shared Uber BSDF).
+
+- No dependency on Three.js / Babylon.js / gl-matrix / CDN / any runtime npm package (`package.json` dependencies are empty)
+- No DOM, control panels or buttons inside `src/`; example pages handle their own keyboard shortcuts and hints
+- All geometry, materials, micro-surface textures, weathering, vegetation and environments can be generated procedurally, with no external assets
+- GPU struct byte layouts, bindings and material semantics are defined by [AGENTS.md](AGENTS.md) as the single source of truth; the full API is documented in [API.md](API.md)
+
+## Use cases, strengths and weaknesses
+
+### Good fit
+- **Procedural, asset-free visual showcases**: geometry, materials, micro-textures, weathering, vegetation and sky are all generated in code; ideal for demos, portfolios and GitHub Pages.
+- **Single-file offline delivery**: can be bundled into one zero-dependency HTML file (opens via `file://`), easy to share, embed in slides or publish as an interactive piece.
+- **WebGPU / path tracing learning and experiments**: the source is a working example of WebGPU compute + WGSL (BVH, NEE/MIS, À-Trous, tone mapping, atlas mips, IBL prefiltering).
+- **Projects needing both final-quality stills and instant preview**: PT for final frames, hybrid for interactive preview, sharing the same materials / BxDF / atlas / buffers.
+- **Embedding in zero-dependency projects**: copy `dist/prismrt.js` (single-file ESM with all named exports) or publish as an npm package.
+
+### Not a good fit
+- **Hardware ray tracing or huge scenes**: no hardware RT; PT uses a CPU SAH BVH (BLAS + TLAS), which has noticeable build and memory cost for very large scenes.
+- **Mobile / low-power realtime 60 FPS**: PT converges progressively (seconds to tens of seconds at high resolution); hybrid is realtime but more limited; not aimed at stable high-FPS games or AR/VR.
+- **Full DCC / general-purpose engine features**: `src/` is deliberately UI-less with no editor, level tooling, material node graph or animation timeline.
+- **Workflows requiring true refraction / global illumination / physical lens models**: glass refraction is Fresnel-approximated (hybrid) or single-interface absorption (PT); no GI probes, motion blur or physical lens model. **External HDRI environment maps ARE supported (M16)**: `sky: { hdri: urlOrParsed }` (Radiance `.hdr` RGBE) replaces the analytic sky for the visible sky and IBL prefiltering; standalone builds accept `data:` URIs only.
+- **Heavy glTF asset pipelines**: no Draco / meshopt / block-compressed or Basis/UASTC KTX2; non-TRIANGLES primitives; `KHR_texture_transform` rotation not yet wired into GPU sampling.
+- **WebGL fallback**: WebGPU only.
+
+### Strengths
+- Truly zero dependencies; `src/` has zero DOM/UI
+- Contract-driven and maintainable: GPU struct layouts, bindings and material semantics are written into `AGENTS.md` before implementation changes
+- Single-file distribution: `scripts/bundle.mjs` inlines all modules and 13 WGSL files into one HTML with zero external requests and `file://` compatibility
+- Both modes share one data set: buffers, materials, procedural textures and tone mapping
+- Rich procedural content: generators, presets, 13 procedural micro-textures, weathering, East Asian / city / landscape builders, clouds / stars / flare, collision and LOD
+- Comprehensive verification: 55 CPU contract tests, 19 browser GPU tests, `verify_m13` / `verify_m14`, benchmarks, visual regression and CI
+
+### Weaknesses
+- WebGPU only, no WebGL fallback
+- No hardware RT; PT convergence time scales with scene size; CPU BVH rebuilds when geometry changes
+- Many approximations: SSS, dispersion, multiscatter compensation, medium fog (single-scatter slab), clouds/stars/flare, SSAO, glass refraction
+- No authoring UI: every scene is code; `d.ts` is maintained by hand
+- Partial glTF limitations (see above)
+
+## Two render modes
+| Mode | Description | Good for |
+|---|---|---|
+| `pathtrace` (default) | Compute-shader progressive path tracing: Uber BSDF (GGX + multiscatter compensation, anisotropy, clearcoat, sheen, glass transmission/absorption/dispersion, thin transmission, SSS approximation, emission), NEE + MIS (analytic lights + emissive triangle CDF), Russian roulette, firefly clamp, G-Buffer, À-Trous denoise, physical sky or HDRI, thin-lens DOF | Final stills, macro validation, offline rendering |
+| `hybrid` | GPU-instanced forward raster: directional shadow map (3x3 PCF, normal/slope bias), up to 4 perspective spot shadows, 4x MSAA HDR target, alpha blending, shared material/procedural/BxDF shading functions, unified `blit` tone mapping, sky background (analytic or HDRI) | Realtime preview, low-power devices |
+
+`renderer.setMode('pathtrace' | 'hybrid')` switches any time; both modes share vertex/index/instance buffers and BVH `triOrder`.
+
+## Core capabilities (five quality pillars)
+1. **Geometry fidelity**: `createBeveledBox`, `createLathe`, `createSweep` / `createTube`, `createBeveledExtrude` (ear clipping + hole bridging + bevel), `createHoledWall`, `createCylinder`, `createSphere`, `createTerrain`, `createPlane`; `mergeGeometries`, `transformGeometry`, `scatterOnHeightField`, `filterByMinSpacing`, `snapToHeight`, `evaluateHeightFieldNormal`; discrete curvature and tangents; `InstancedMesh` and `attachToSocket`; procedural builders (pavilion, staircase, window frame, wall panel, screws, metal panel, glassware, leaves, trees, sakura, city buildings, East Asian pagoda / torii / bridge / lanterns, ground / pool / paths / grass, mountain).
+2. **Micro-surface and atlases**: `TextureAtlas` RGBA8 shelf packing with padding >= 2, three atlases (albedo / normal / orm), CPU mip chain (up to 8 levels) with per-tile inset, WGSL manual bilinear `atlasSample` / `atlasSampleAuto`; tileable 3D noise volume; 13 built-in procedural micro-textures; procedural weathering; `microBump`.
+3. **Unified Uber BSDF**: Disney/GGX base with anisotropic alphas, Smith height-correlated visibility, Schlick Fresnel, multiscatter energy compensation; clearcoat, sheen; transmission (Fresnel, roughness perturbation, thin-sheet Beer-Lambert, solid-interface tracking with absorption and TIR), dispersion, thin transmission, SSS approximation, emission; opacity; tangent-space normal maps.
+4. **Precision and denoising**: distance-adaptive ray epsilon, inverse-transpose normals, tangent handedness by determinant; subpixel R2 jitter + per-pixel rotation; ping-pong `rgba32float` accumulation; À-Trous edge-stopping denoise (world normal / linear depth / albedo / variance + albedo demodulation); analytic Rayleigh + Mie sky with energy-consistent sun disc; AgX and Khronos PBR Neutral tone mapping plus manual sRGB; power-weighted multi-light NEE; PT slab fog; bloom; hybrid IBL prefilter; hybrid spot shadows, SSAO, frustum culling; **M15** emissive triangle listing now includes `InstancedMesh` (per-instance expansion); **M16** Radiance `.hdr` HDRI loader (`parseHDR` / `loadHDR` / `hdrToRGBA16F`, `sky.hdri`) driving PT sky, hybrid sky and IBL prefilter.
+5. **Extensibility**: `registerMaterialPreset`, `registerProceduralTexture`, `registerGeometryGenerator`, `renderer.addPassHook`, wind animation, water ripples, CPU `Raycaster`, `Frustum`, collision system, LOD, TypeScript declarations.
+
+## Known approximations and limitations
+- No hardware RT; CPU SAH BVH; PT is progressive accumulation
+- SSS, dispersion, multiscatter compensation, wind world-space ray displacement, thin transmission, À-Trous, slab fog are approximations
+- Atlas has mip chain (M12); PT samples lod 0 with subpixel accumulation, hybrid uses MSAA + derivative LOD
+- Hybrid: point lights cast no shadows (directional + up to 4 spot lights have PCF); glass is a Fresnel + alpha approximation; SSAO is a screen-space approximation; M12 IBL is prefiltered from the analytic sky or HDRI, static per sky signature
+- `thickness > 0` thin glass is treated as a single interface
+- Fog is PT-only: uniform horizontal slab, no volumetric shadow map
+- glTF: static triangle meshes, embedded PNG/JPEG/WebP and uncompressed RGBA8 KTX2; animations, CPU LBS skinning, morph targets, KHR_materials_* and KHR_lights_punctual supported; MASK downgraded
+- Full details in [AGENTS.md](AGENTS.md) and [API.md](API.md)
+
+## Quick start
+```bash
+node scripts/serve.mjs            # zero-dependency static server at http://127.0.0.1:8765/
+node tests/verify_core.mjs        # CPU contract tests
+node scripts/bundle.mjs           # dist/prismrt.js + standalone template + example single files
+```
+
+```html
+<script type="module">
+  import { PrismRT, Scene, Camera, Light, Mesh, Material, OrbitControls, createPlane, createBeveledBox } from './src/index.js';
+  const canvas = document.querySelector('canvas');
+  const scene = new Scene();
+  const camera = new Camera({ fov: 38, position: [1.8, 1.25, 2.6], target: [0, 0.55, 0] });
+  scene.add(camera);
+  scene.add(new Mesh(createPlane({ width: 12, depth: 12 }), Material.fromPreset('concrete')));
+  const light = new Light('directional', { color: 0xfff1dc, intensity: 4.2, position: [4, 6, 3], target: [0, 0, 0] });
+  scene.add(light);
+  const renderer = new PrismRT({ canvas, scene, camera, exposure: 1.0, maxBounces: 5 });
+  await renderer.init();
+  const controls = new OrbitControls(camera, canvas, { target: camera.position.clone().set(0, 0.5, 0) });
+  renderer.onUpdate = (dt) => controls.update(dt);
+  renderer.start();
+</script>
+```
+
+## Standalone single HTML
+```bash
+node scripts/bundle.mjs
+node scripts/bundle.mjs --lib-only
+node scripts/bundle.mjs --html examples/showcase_macro.html --out dist/showcase_macro.standalone.html
+```
+
+Deliverables in `dist/`: `prismrt.js` (single-file ESM), `prismrt-standalone-template.html`, and standalone HTML builds of all examples (`minimal`, `showcase_macro`, `interior_skylight`, `photoreal_garden`). Standalone builds are guaranteed zero external requests: no `<script src>`, `<link href>`, `fetch(`, ES `import`/`export`, `import.meta` or `type="module"`.
+
+## Examples
+| File | Content | Shortcuts |
+|---|---|---|
+| `examples/minimal.html` | ~40 lines: concrete ground, brushed-metal beveled box, jade vase, absorbing glass sphere, path traced | mouse orbit |
+| `examples/showcase_macro.html` | Concrete + timber pavilion, aluminum-framed glass, reflecting pool, 5000-leaf tree, stone path, grass, metal screw array, fabric cushions, absorbing glassware | `1`–`5` views, `M` mode, `T` time, `F` wind, `W A S D` move, `R` reset |
+| `examples/interior_skylight.html` | Interior skylight gallery: wood floor, plaster walls, colored bounce, linear lights, brushed metal, jade SSS, absorbing glassware | `1`–`4` views, `M` mode, `T` time, `R` reset |
+| `examples/photoreal_garden.html` | M11–M14 showcase: five-story pagoda, torii, lanterns, sakura, reflecting pool, stone path, mountains (~690k triangles) | `1`–`4` views, `M` mode, `R` reset, `F` wind |
+
+## Project structure
+See the Chinese section above: `src/core`, `src/builders`, `src/importers` (now includes `hdr_loader.js`), `src/exporters`, `src/renderer`, `src/shaders`, `examples`, `tests`, `.github/workflows/ci.yml`, `dist`.
