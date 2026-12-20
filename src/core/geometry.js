@@ -263,6 +263,7 @@ export class Geometry {
     this.indices = idx;
     this.name = name;
     this.bounds = null;
+    this.version = 0;
   }
 
   get vertexCount() { return this.positions.length / 3; }
@@ -282,6 +283,12 @@ export class Geometry {
     }
     this.bounds = new AABB(new Vec3(minX, minY, minZ), new Vec3(maxX, maxY, maxZ));
     return this.bounds;
+  }
+
+  /** 以 computeNormals(positions, indices) 重算並回傳 geometry.normals */
+  computeNormals() {
+    this.normals = computeNormals(this.positions, this.indices);
+    return this.normals;
   }
 
   computeTangents() {

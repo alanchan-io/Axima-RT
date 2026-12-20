@@ -47,6 +47,7 @@ const DEFAULT_OPTIONS = {
   ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 },
   bloom: { enabled: true, threshold: 1.1, strength: 0.07 },
   fog: false,
+  frustumCulling: true,
   msaa: 4,
   autoResize: true,
   emissiveSampling: true,
@@ -73,6 +74,7 @@ function mergeOptions(raw) {
   if (!Number.isInteger(o.maxBounces) || o.maxBounces < 1 || o.maxBounces > 16) throw new Error('PrismRT: maxBounces must be an integer in [1,16]');
   if (!(o.resolutionScale > 0) || o.resolutionScale > 1) throw new Error('PrismRT: resolutionScale must be in (0,1]');
   if (![1, 2, 4].includes(o.msaa)) throw new Error('PrismRT: msaa must be 1, 2 or 4');
+  if (typeof o.frustumCulling !== 'boolean') throw new Error('PrismRT: frustumCulling must be a boolean');
   if (!Number.isInteger(o.shadowMapSize) || o.shadowMapSize < 64 || o.shadowMapSize > 8192) throw new Error('PrismRT: shadowMapSize must be an integer in [64,8192]');
   if (!Number.isInteger(o.spotShadowMapSize) || o.spotShadowMapSize < 64 || o.spotShadowMapSize > 4096) throw new Error('PrismRT: spotShadowMapSize must be an integer in [64,4096]');
   if (o.denoise) {
@@ -176,10 +178,12 @@ export class PrismRT {
     this._lightDataU32 = null;
     this._spotShadowLights = [];
     this._lastTime = 0;
+    this._culledDraws = 0;
+    this._drawnDraws = 0;
     this.drawList = { opaque: [], transparent: [] };
     this.stats = {
       mode: this.mode, frame: 0, samples: 0, width: 0, height: 0, canvasWidth: 0, canvasHeight: 0,
-      triangles: 0, instances: 0, materials: 0, lights: 0, emissiveTris: 0, drawCalls: 0,
+      triangles: 0, instances: 0, materials: 0, lights: 0, emissiveTris: 0, drawCalls: 0, culled: 0,
       blasNodes: 0, tlasNodes: 0, frameTimeMs: 0, fps: 0, spotShadowCount: 0,
     };
     this._cameraScratch = new Float32Array(CAMERA_UBO_SIZE / 4);
@@ -470,7 +474,8 @@ export class PrismRT {
       const wb = item.geoInfo.bounds.clone().transform(M);
       if ((flags & INSTANCE_FLAG.WIND) !== 0 && windMargin > 0) wb.grow(windMargin);
       boxes.push({ min: [wb.min.x, wb.min.y, wb.min.z], max: [wb.max.x, wb.max.y, wb.max.z] });
-      return instanceCount++;
+      const index = instanceCount++;
+      return { index, boundsWorld: wb };
     };
 
     for (const item of items) {
@@ -488,11 +493,12 @@ export class PrismRT {
       if (isMesh) {
         const M = item.node.matrixWorld;
         const seed = ((mat.seed + 1) >>> 0) || 1;
-        const firstInstance = pushInstance(M, item, seed, baseFlags);
+        const inst = pushInstance(M, item, seed, baseFlags);
+        const firstInstance = inst.index;
         centerTmp.copy(geo.bounds.getCenter()).applyMat4(M);
         const draw = {
           firstIndex: geo.triOffset * 3, indexCount: geo.triCount * 3, firstInstance, instanceCount: 1,
-          centerWorld: centerTmp.clone(), castShadow, matId: item.matId,
+          centerWorld: centerTmp.clone(), boundsWorld: inst.boundsWorld, castShadow, matId: item.matId,
         };
         (transparent ? drawList.transparent : drawList.opaque).push(draw);
 
@@ -525,19 +531,21 @@ export class PrismRT {
         const MW = node.matrixWorld;
         const localM = new Mat4();
         const worldM = new Mat4();
+        const boundsWorld = new AABB();
         for (let i = 0; i < node.count; i++) {
           localM.elements.set(instMat.subarray(i * 16, i * 16 + 16));
           worldM.multiplyMatrices(MW, localM);
           const seedOverride = node.instanceSeeds ? node.instanceSeeds[i] : 0;
           const seed = (seedOverride ? (seedOverride >>> 0) : ((mat.seed + i + 1) >>> 0)) || 1;
-          pushInstance(worldM, item, seed, baseFlags);
+          const inst = pushInstance(worldM, item, seed, baseFlags);
+          boundsWorld.expandByAABB(inst.boundsWorld);
         }
         // 世界 bounding box 中心（透明排序用）：粗略取 node 世界中心
         const wb = geo.bounds.clone().transform(MW);
         const draw = {
           firstIndex: geo.triOffset * 3, indexCount: geo.triCount * 3,
           firstInstance, instanceCount: node.count,
-          centerWorld: wb.getCenter(), castShadow, matId: item.matId,
+          centerWorld: wb.getCenter(), boundsWorld, castShadow, matId: item.matId,
         };
         (transparent ? drawList.transparent : drawList.opaque).push(draw);
       }
@@ -862,6 +870,9 @@ export class PrismRT {
     if (!this.initialized) throw new Error('PrismRT: renderer not initialized; call await renderer.init() first');
     if (this.lost) throw new Error('PrismRT: WebGPU device is lost; cannot render');
     const device = this.device;
+    // 每幀重置；hybrid encode 會填入實際剔除／繪製的 draw 數，PT 保持 0
+    this._culledDraws = 0;
+    this._drawnDraws = 0;
     const tCpu0 = typeof performance !== 'undefined' ? performance.now() : 0;
 
     if (this._needsSceneUpload) {
@@ -989,7 +1000,10 @@ export class PrismRT {
       materials: this._materialCount || 0,
       lights: lightCount,
       emissiveTris: emissiveCount,
-      drawCalls: (this.drawList.opaque.length + this.drawList.transparent.length),
+      drawCalls: this.mode === 'hybrid'
+        ? this._drawnDraws
+        : (this.drawList.opaque.length + this.drawList.transparent.length),
+      culled: this._culledDraws,
       blasNodes: this._blasNodeTotal || 0,
       tlasNodes: this._tlasNodeTotal || 0,
       frameTimeMs: tCpu1 - tCpu0,

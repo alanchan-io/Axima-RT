@@ -39,6 +39,9 @@ src/core/procedural_noise.js  可平鋪 3D 噪聲體積（RGBA8）生成
 src/core/controls.js     OrbitControls
 src/core/animation.js    AnimationClip / AnimationMixer（keyframe 動畫：translation/rotation/scale/weights，LINEAR/STEP/CUBICSPLINE）
 src/core/skinning.js     Bone / SkinnedMesh（CPU LBS）/ applyMorphTargets（morph target）
+src/core/raycaster.js    Raycaster（CPU 射線拾取，BVH 快取，支援 Mesh/InstancedMesh/SkinnedMesh/Group 遞迴）
+src/core/frustum.js      Frustum（6 平面視錐體剔除測試）
+types/prismrt.d.ts       TypeScript 型別宣告（涵蓋 src/index.js 全部具名匯出）
 src/builders/arch_builder.js / hard_surface_builder.js / botany_builder.js / env_builder.js
 src/importers/obj_loader.js / glb_loader.js
 src/exporters/glb_exporter.js  exportGLB（場景 → GLB 2.0）
@@ -418,7 +421,9 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 常用方法：`Vec3.add/sub/scale/mul/dot/cross/length/normalize/lerp/applyMat4/transformQuat/clone/copy/set/toArray`；`Mat4.identity/set/copy/clone/multiply/premultiply/makeTranslation/makeRotationX|Y|Z/makeRotationAxis/makeScale/compose/invert/transpose/determinant/perspective/orthographic/lookAt/transformPoint/transformDirection/equalsApprox`；`Quat.setFromAxisAngle/setFromEuler(x,y,z,'YXZ')/setFromRotationMatrix/multiply/invert/normalize/slerp/rotateVec3`；`AABB.set/copy/clone/expandByPoint/expandByAABB/transform/getCenter/getSize/surfaceArea/intersectsAABB/intersectRay/grow`；`PRNG(seed)`：`next()/range(a,b)/int(n)/unitVec3()`。
 
 ### geometry.js
-`class Geometry { positions, normals, uvs, tangents, curvature, indices, name; computeBounds(); computeTangents(); ensureAttributes(); }`
+`class Geometry { positions, normals, uvs, tangents, curvature, indices, name; version; computeBounds(); computeNormals(); computeTangents(); ensureAttributes(); }`
+- `version`（number，初始 0）供外部快取失效（Raycaster BVH 快取鍵含 version；`SkinnedMesh.updateSkin()`／`applyMorphTargets()` 修改 positions 後遞增；手動改寫 geometry 頂點時應 `geometry.version++` 並 `geometry.bounds = null`）。
+- `computeNormals()`：以 `computeNormals(positions, indices)` 重算 `geometry.normals` 並回傳。
 生成器簽章（皆回傳 `Geometry`，單位公尺）：
 `createBeveledBox({width=1,height=1,depth=1,radius=0.05,bevelSegments=3,segments=1,pivot='center'|'bottom'})`、
 `createLathe({profile:[[r,y],...], segments=48, phiStart=0, phiLength=2π})`、
@@ -511,6 +516,17 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
   - `updateSkin()`：`p'_i = Σ_{j=0..3} w_ij · (bindMatrixInverse · bones[skinIndices_ij].matrixWorld · inverseBindMatrices[skinIndices_ij]) · p_i`（法線以同一矩陣的上 3×3 線性部分轉換後 normalize；若無 rest normals 則完成後 `geometry.computeNormals()`）；若設有 `morphTargets`/`morphWeights`，先對 rest 套用 `rest + Σ_k w_k · delta_k` 再蒙皮；結果寫回 `geometry.positions/normals` 並重算 geometry bounds。呼叫前需先 `root.updateMatrixWorld()`。
 - `applyMorphTargets(mesh)`：對一般 `Mesh`（`mesh.morphTargets: { positions?: Float32Array, normals?: Float32Array }[]`、`mesh.morphWeights`；`restPositions`/`restNormals` 於首次呼叫時自 geometry 複製並存於 mesh）套用：`geometry.positions[i] = restPositions[i] + Σ_k w_k · morphTargets[k].positions[i]`，normals 同理後 normalize，重算 bounds。`SkinnedMesh.updateSkin()` 內部先套 morph 再蒙皮。權重數不足時缺少者視為 0。
 
+### raycaster.js / frustum.js
+- `src/core/frustum.js`：`class Frustum { planes: Float32Array(24); setFromProjectionMatrix(m: Mat4) -> this; intersectsAABB(aabb: AABB) -> boolean; intersectsSphere(center: Vec3, radius: number) -> boolean; }`。`setFromProjectionMatrix` 接收 view-projection 矩陣（column-major `Mat4`，WebGPU clip z ∈ [0,1]），以 Gribb–Hartmann 法取 6 個已正規化平面 `(a,b,c,d)`（`a·x+b·y+c·z+d ≥ 0` 為內側）：x ∈ [−w,w] → `w+x`、`w−x`；y → `w+y`、`w−y`；z ∈ [0,w] → `z`（近平面）、`w−z`（遠平面）。`intersectsAABB` 保守測試：任一平面若 AABB 的全部 8 角都在負側（取正頂點/負頂點測試：`a·(x 選 max if a≥0 else min) + … + d < 0`）回傳 false。`intersectsSphere`：`a·c.x+b·c.y+c·c.z+d < −radius` 任一平面 → false。非法輸入 throw `PrismRT: ...`。
+- `src/core/raycaster.js`：`class Raycaster { ray: Ray; near = 0; far = Infinity; constructor(); set(origin, direction) -> this; setFromCamera(coords, camera) -> this; intersectObject(object, recursive = true) -> Hit[]; intersectObjects(objects, recursive = true) -> Hit[]; }`。
+  - `set`：origin 為 `Vec3 | [x,y,z]`，direction 為 `Vec3 | [x,y,z]`（不可零長度；正規化）。`near/far` 為世界距離範圍（Raycaster 屬性，非參數）。
+  - `setFromCamera`：`coords` 為 NDC `{ x, y }`（x,y ∈ [−1,1]）；內部先 `camera.updateMatrixWorld()`，`viewProj = projection(aspect=camera.aspect) × view`，以其反矩陣 unproject `(x, y, 0)` 與 `(x, y, 1)`（z=0 近平面、z=1 遠平面，反矩陣 transformPoint 時除以 w）；`ray.origin = camera 世界位置`、`ray.direction = normalize(farPoint − nearPoint)`。
+  - Hit：`{ distance, point: Vec3, normal: Vec3, object, faceIndex, uv: [u, v] | null, instanceId: number | null }`（世界空間；`normal` 單位化並面向射線；`point = origin + direction·distance`；`faceIndex` 為 geometry 三角形索引 = index 陣列 tri 索引；`uv` 以 hit 重心座標內插或 null）；結果依 `distance` 升冪排序，僅回傳 `near ≤ distance ≤ far`。非法輸入 throw。
+  - 行為：`intersectObject(object, recursive)` 先對 `object`（及其子孫若 recursive）呼叫 `updateMatrixWorld()`？——實際：呼叫 `object.updateMatrixWorld()` 後遞迴走訪，跳過 `visible === false` 的節點與子樹；`intersectObjects(array, recursive)` 走訪各物件合併排序（不重複命中同一物件）。
+  - Mesh 測試：世界矩陣反變換射線到 local（`invWorld.transformPoint(origin)`、`invWorld.transformDirection(dir)`，方向不重新正規化 → 參數 t 即世界距離）；BVH 快取以 `WeakMap<Geometry, { bvh, version, positionsRef, indicesRef, positionsLength, indicesLength }>` 儲存（`new BVH({ maxLeafSize: 4 }).build(positions, indices)`），快取失效條件含 `geometry.version`／陣列參照／長度改變；`BVH.intersect(ray, tMin, tMax)` 回傳 `{ t, tri, u, v }`（`tri` 為重排前三角形索引，若為重排後索引則以 `bvh.triOrder` 對應回 geometry 索引作為 `faceIndex`）。命中後 `distance = t`（世界距離）；重心 u,v → 三角形頂點（i0,i1,i2），內插 smooth normal（`geometry.normals` 存在時，權重 (1−u−v, u, v)，否則用面法線）；`uv = [(1−u−v)·uv0 + u·uv1 + v·uv2]`（`geometry.uvs` 總是存在）；世界 normal = normalize( inverse-transpose(world) · n_local )（= `n.x·(M⁻¹ column?)` — 以 `Mat4` 的 inverse transpose 變換，或用世界矩陣 inverse 後取轉置；不可直接 `transformDirection(world)`），若 `dot(normal, ray.direction) > 0` 則取負（雙面命中）。
+  - InstancedMesh：對每個實例 `worldM = matrixWorld × instanceMatrix[i]`（`getMatrixAt(i)`），射線轉入實例 local 測 BVH，回傳 `instanceId = i`、normal 以 worldM 的 inverse-transpose；`count === 0` 無命中。普通 Mesh 的 `instanceId = null`。`SkinnedMesh` 使用當前 `geometry.positions`（`updateSkin()` 會遞增 `geometry.version` 自動使快取失效）；`applyMorphTargets(mesh)` 亦同。
+  - 被封裝/非 Mesh 節點（Group/Light/Camera）只遞迴子孫不自身測試。
+
 ### exporters
 - `src/exporters/glb_exporter.js`：`exportGLB(root, { animations = [], includeMaterials = true } = {}) -> ArrayBuffer`（GLB 2.0：12-byte header + JSON chunk 以空格補齊 4 bytes + BIN chunk 以 0 補齊；`asset.generator = 'PrismRT'`；root 非 Object3D 或 animations 非法時 throw `PrismRT: ...`）。
   - 節點：走訪 root 子樹（`traverse`）；`Mesh` → 各自 node（geometry 以當前 `geometry.positions/normals/uvs`、indices 匯出；缺 normals 先補齊、缺 uvs 補 0、缺 indices 依序；POSITION accessor 必須含 min/max；若有 `mesh.morphTargets` 則寫入 `primitive.targets`（POSITION/NORMAL 增量 accessor）與 `mesh.weights`）；`InstancedMesh` → 容器 node（保留 TRS）＋每個實例一個獨立 node（`matrix` 為實例 local matrix，共用同一 mesh；count = 0 不產生 mesh）；`SkinnedMesh` 匯出當前變形後的靜態網格（不匯出 skin）；`Group`/`Object3D` 空節點保留（TRS）；`Light` → `KHR_lights_punctual`（directional/point/spot；color、intensity、range、spot angle/penumbra；node rotation 使 −Z 對齊光行進方向）。不匯出貼圖（atlas rect 無法還原；`includeMaterials = false` 時 primitive 省略 material）。
@@ -526,6 +542,8 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 - `bloom` 預設 `{ enabled: true, threshold: 1.1, strength: 0.07 }`（`false` 停用）；套用於 PT 與 hybrid 的最終 blit（見 §5.8）。驗證：threshold 有限 ≥ 0、strength 有限 ≥ 0，否則 throw。
 - `fog` 預設 `false`；啟用時 `{ enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1,1,1] }`（見 §7 介質霧）。
 - 光照順序：`sunLight` = 首個 `type === 'directional'` 且 `castShadow !== false` 的光；`_packLightData` 將其排為 `lights[0]`，其餘保持原順序；渲染器 `stats` 增加 `spotShadowCount`。
+- `frustumCulling` 預設 `true`（boolean，非法 throw）：僅 hybrid 使用；`_uploadScene` 為每個 draw 記錄 `boundsWorld`（`Mesh` = geometry bounds 經 `matrixWorld`；`InstancedMesh` = 所有實例世界 bounds 聯集，風旗標外擴沿用）；`HybridPass` 每幀以相機 view-projection 建 `Frustum`，於主 pass 與 SSAO 深度預處理剔除不相交的 draw；陰影 pass 與 PT 不做剔除。`stats.culled` 為當幀被剔除的 hybrid draw 數（PT 為 0）；`stats.drawCalls` 只計實際繪製的 draw。
+- `types/prismrt.d.ts` + `package.json`：`"types": "types/prismrt.d.ts"`、`exports["."] = { "types": "./types/prismrt.d.ts", "default": "./src/index.js" }`；d.ts 必須宣告 `src/index.js` 全部具名匯出（`verify_core` 逐一掃描匯出名稱存在於 d.ts）。
 - `device.lost`：停止迴圈、標記 `renderer.lost = true`、呼叫 `onLost(info)`、之後 `renderFrame` 直接 throw。
 
 ## 11. 建置與測試
@@ -551,3 +569,4 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 - OBJ：MTL 顏色/純量與 `map_Kd`/`map_Ke`/`map_Bump`/`map_Ns`/`map_Pr` 貼圖（需瀏覽器影像解碼器或 `loadTexture` hook）；其餘貼圖與未知指令記入 warnings。
 - 動畫、蒙皮、morph target 以 CPU 更新幾何後由呼叫端 `renderer.markDirty()` 重新上傳 GPU（無 GPU skinning）；大量頂點即時蒙皮效能有限。
 - `exportGLB` 不匯出貼圖與 skin（`SkinnedMesh` 匯出當前變形後的靜態網格）。
+- Raycaster 為 CPU 射線拾取（BVH 快取；蒙皮/變形後需 geometry.version 失效）；Frustum culling 僅作用於 hybrid 逐 draw 世界 AABB（保守測試，無遮擋剔除）；`types/prismrt.d.ts` 為手動維護的型別宣告，需與 `src/index.js` 同步。

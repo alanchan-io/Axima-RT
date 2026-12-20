@@ -5,8 +5,12 @@
   "type": "module",
   "description": "PrismRT — zero-dependency WebGPU hybrid raster + path tracing 3D rendering library",
   "main": "src/index.js",
+  "types": "types/prismrt.d.ts",
   "exports": {
-    ".": "./src/index.js"
+    ".": {
+      "types": "./types/prismrt.d.ts",
+      "default": "./src/index.js"
+    }
   },
   "scripts": {
     "serve": "node scripts/serve.mjs",

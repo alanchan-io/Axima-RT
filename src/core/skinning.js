@@ -97,8 +97,9 @@ function _computeGeometryNormals(geometry) {
   geometry.normals = computeNormals(positions, geometry.indices);
 }
 
-/** geometry.computeBounds() 會快取；先清掉 bounds 再重算 */
+/** geometry.computeBounds() 會快取；先清掉 bounds 再重算，並遞增 version 使 Raycaster BVH 快取失效 */
 function _recomputeBounds(geometry) {
+  geometry.version = (geometry.version || 0) + 1;
   geometry.bounds = null;
   if (typeof geometry.computeBounds === 'function') {
     geometry.computeBounds();

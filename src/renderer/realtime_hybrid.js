@@ -2,6 +2,7 @@
 
 import { loadShader } from './shader_loader.js';
 import { Vec3, Mat4, degToRad } from '../core/math.js';
+import { Frustum } from '../core/frustum.js';
 import {
   SPOT_SHADOW_COUNT, SPOT_SHADOW_UBO_SIZE, SPOT_LAYER_UBO_SIZE, SSAO_PARAMS_UBO_SIZE,
 } from '../core/gpu_buffer.js';
@@ -62,6 +63,11 @@ export class HybridPass {
     this.aoBindGroup = null;
     this.compositeBindGroup = null;
     this.shadowInfo = null;
+    // 視錐體剔除（每幀由相機 view-projection 更新）
+    this.frustum = new Frustum();
+    this._cullProj = new Mat4();
+    this._cullView = new Mat4();
+    this._cullVP = new Mat4();
   }
 
   async init() {
@@ -520,6 +526,12 @@ export class HybridPass {
     }
   }
 
+  /** 視錐體剔除：停用、無 boundsWorld 或世界 AABB 與視錐體相交時回傳 true */
+  _shouldDraw(draw, cullingEnabled) {
+    if (!cullingEnabled || !draw.boundsWorld) return true;
+    return this.frustum.intersectsAABB(draw.boundsWorld);
+  }
+
   encode(encoder, frame) {
     const r = this.r;
     const { width: W, height: H } = this.size;
@@ -535,6 +547,31 @@ export class HybridPass {
     }
 
     r._runHooks('beforeHybrid', ctx);
+
+    // 視錐體剔除：僅作用於主 pass 與 SSAO 深度預處理（陰影 pass 不剔除）
+    const cullingEnabled = r.options.frustumCulling !== false;
+    if (cullingEnabled) {
+      // 與 _packCamera 相同：aspect = 內部渲染寬高比、view = 相機 matrixWorld 反矩陣、clip = P·V·p
+      const aspect = W / H;
+      const proj = r.camera.getProjectionMatrix(aspect, this._cullProj);
+      const view = r.camera.getViewMatrix(this._cullView);
+      this._cullVP.multiplyMatrices(proj, view);
+      this.frustum.setFromProjectionMatrix(this._cullVP);
+    }
+    const opaqueDraws = [];
+    let culledOpaque = 0;
+    for (const d of r.drawList.opaque) {
+      if (this._shouldDraw(d, cullingEnabled)) opaqueDraws.push(d);
+      else culledOpaque++;
+    }
+    const transparentDraws = [];
+    let culledTransparent = 0;
+    for (const d of r.drawList.transparent) {
+      if (this._shouldDraw(d, cullingEnabled)) transparentDraws.push(d);
+      else culledTransparent++;
+    }
+    r._culledDraws = culledOpaque + culledTransparent;
+    r._drawnDraws = opaqueDraws.length + transparentDraws.length;
 
     const ssaoOn = !!r.options.ssao && r.options.ssao.enabled !== false;
     if (ssaoOn) {
@@ -560,7 +597,7 @@ export class HybridPass {
       depthPass.setVertexBuffer(0, r.gpuBuffers.get('vertices'));
       depthPass.setVertexBuffer(1, r.gpuBuffers.get('instances'));
       depthPass.setIndexBuffer(r.gpuBuffers.get('triIndices'), 'uint32');
-      for (const d of r.drawList.opaque) {
+      for (const d of opaqueDraws) {
         depthPass.drawIndexed(d.indexCount, d.instanceCount, d.firstIndex, 0, d.firstInstance);
       }
       depthPass.end();
@@ -600,19 +637,19 @@ export class HybridPass {
     pass.draw(3);
 
     pass.setPipeline(this.opaquePipeline);
-    for (const d of r.drawList.opaque) {
+    for (const d of opaqueDraws) {
       pass.drawIndexed(d.indexCount, d.instanceCount, d.firstIndex, 0, d.firstInstance);
     }
 
-    if (r.drawList.transparent.length > 0) {
+    if (transparentDraws.length > 0) {
       const camPos = r.camera.getWorldPosition(new Vec3());
-      const sorted = [...r.drawList.transparent].sort((a, b) => {
+      transparentDraws.sort((a, b) => {
         const da = (a.centerWorld.x - camPos.x) ** 2 + (a.centerWorld.y - camPos.y) ** 2 + (a.centerWorld.z - camPos.z) ** 2;
         const db = (b.centerWorld.x - camPos.x) ** 2 + (b.centerWorld.y - camPos.y) ** 2 + (b.centerWorld.z - camPos.z) ** 2;
         return db - da;
       });
       pass.setPipeline(this.transparentPipeline);
-      for (const d of sorted) {
+      for (const d of transparentDraws) {
         pass.drawIndexed(d.indexCount, d.instanceCount, d.firstIndex, 0, d.firstInstance);
       }
     }

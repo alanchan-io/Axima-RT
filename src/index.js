@@ -11,6 +11,8 @@ export * from './core/procedural_noise.js';
 export * from './core/controls.js';
 export * from './core/animation.js';
 export * from './core/skinning.js';
+export * from './core/raycaster.js';
+export * from './core/frustum.js';
 
 export * from './builders/arch_builder.js';
 export * from './builders/hard_surface_builder.js';

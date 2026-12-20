@@ -1,6 +1,6 @@
 // PrismRT — 單檔 ESM 打包產物（由 scripts/bundle.mjs 自動生成，請勿手動編輯）
 // 內聯全部模組與 WGSL；來源：src/
-// modules: 23, shaders: 11
+// modules: 25, shaders: 11
 
 const INLINED_SHADERS = {
   "blit.wgsl": "// PrismRT blit.wgsl — 全螢幕輸出：手動雙線性縮放、bloom 合成、曝光、AgX / Khronos Neutral 色調映射、sRGB 編碼\n// 組裝順序：common.wgsl + 本檔\n\n@group(0) @binding(0) var<uniform> bp: BlitParams;\n@group(0) @binding(1) var srcTex: texture_2d<f32>;\n@group(0) @binding(2) var bloomTex: texture_2d<f32>;\n\nstruct BlitVSOut {\n  @builtin(position) pos: vec4f,\n  @location(0) uv: vec2f,\n};\n\nfn bilinearLoad(tex: texture_2d<f32>, uv: vec2f) -> vec3f {\n  let size = vec2f(textureDimensions(tex));\n  let x = uv * size - vec2f(0.5);\n  let fl = floor(x);\n  let f = x - fl;\n  let i0 = vec2i(fl);\n  let maxI = vec2i(size) - vec2i(1, 1);\n  let ia = clamp(i0, vec2i(0, 0), maxI);\n  let ib = clamp(i0 + vec2i(1, 0), vec2i(0, 0), maxI);\n  let ic = clamp(i0 + vec2i(0, 1), vec2i(0, 0), maxI);\n  let id = clamp(i0 + vec2i(1, 1), vec2i(0, 0), maxI);\n  let c00 = textureLoad(tex, ia, 0).rgb;\n  let c10 = textureLoad(tex, ib, 0).rgb;\n  let c01 = textureLoad(tex, ic, 0).rgb;\n  let c11 = textureLoad(tex, id, 0).rgb;\n  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);\n}\n\n@vertex\nfn vsMain(@builtin(vertex_index) vi: u32) -> BlitVSOut {\n  var out: BlitVSOut;\n  let uv = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));\n  out.uv = uv;\n  out.pos = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);\n  return out;\n}\n\n@fragment\nfn fsMain(in: BlitVSOut) -> @location(0) vec4f {\n  var color = bilinearLoad(srcTex, in.uv);\n  let bloomStrength = max(bp.output.z, 0.0);\n  if (bloomStrength > 0.0) {\n    color = color + max(bilinearLoad(bloomTex, in.uv), vec3f(0.0)) * bloomStrength;\n  }\n  color = max(color, vec3f(0.0)) * max(bp.output.x, 0.0);\n  color = applyTonemap(color, u32(bp.output.y));\n  color = linearToSrgb(color);\n  return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);\n}\n",
@@ -3357,12 +3357,107 @@ __exports["PathTracerPass"] = PathTracerPass;
 
 });
 
+// ---- core/frustum.js ----
+__def("core/frustum.js", function(__exports, __req) {
+// PrismRT 視錐體剔除：由 view-projection 矩陣取出 6 個正規化平面（Gribb–Hartmann，WebGPU clip z ∈ [0,1]）
+
+const { Mat4, AABB, Vec3 } = __req("core/math.js");
+
+/** 寫入單一平面並以法線長度正規化；退化（長度 0 或非有限）時寫入零平面（保守：不剔除任何物件） */
+function _setPlane(planes, o, a, b, c, d) {
+  const len = Math.hypot(a, b, c);
+  if (Number.isFinite(len) && len > 1e-12) {
+    const inv = 1 / len;
+    planes[o] = a * inv;
+    planes[o + 1] = b * inv;
+    planes[o + 2] = c * inv;
+    planes[o + 3] = d * inv;
+  } else {
+    planes[o] = 0;
+    planes[o + 1] = 0;
+    planes[o + 2] = 0;
+    planes[o + 3] = 0;
+  }
+}
+
+class Frustum {
+  /** @param {Mat4} [matrix] 可選：建構時即設定 view-projection 矩陣 */
+  constructor(matrix = null) {
+    this.planes = new Float32Array(24);
+    if (matrix !== null && matrix !== undefined) this.setFromProjectionMatrix(matrix);
+  }
+
+  /**
+   * 由 column-major view-projection 矩陣取出 6 個平面 (a,b,c,d)，內側為 a·x+b·y+c·z+d ≥ 0。
+   * 平面順序：left、right、bottom、top、near、far。
+   */
+  setFromProjectionMatrix(m) {
+    if (!(m instanceof Mat4)) throw new Error('PrismRT: Frustum.setFromProjectionMatrix requires a Mat4');
+    const e = m.elements;
+    if (!e || e.length !== 16) throw new Error('PrismRT: Frustum.setFromProjectionMatrix matrix elements must have length 16');
+    for (let i = 0; i < 16; i++) {
+      if (!Number.isFinite(e[i])) throw new Error(`PrismRT: Frustum.setFromProjectionMatrix matrix element ${i} is not finite`);
+    }
+    // column-major：row r 的分量為 e[r], e[4+r], e[8+r], e[12+r]
+    // clip 內側：−w ≤ x ≤ w、−w ≤ y ≤ w、0 ≤ z ≤ w
+    const r3a = e[3], r3b = e[7], r3c = e[11], r3d = e[15];
+    const planes = this.planes;
+    _setPlane(planes, 0, r3a + e[0], r3b + e[4], r3c + e[8], r3d + e[12]);   // x ≥ −w：w + x
+    _setPlane(planes, 4, r3a - e[0], r3b - e[4], r3c - e[8], r3d - e[12]);   // x ≤ w：w − x
+    _setPlane(planes, 8, r3a + e[1], r3b + e[5], r3c + e[9], r3d + e[13]);   // y ≥ −w：w + y
+    _setPlane(planes, 12, r3a - e[1], r3b - e[5], r3c - e[9], r3d - e[13]);  // y ≤ w：w − y
+    _setPlane(planes, 16, e[2], e[6], e[10], e[14]);                         // z ≥ 0：z（近平面）
+    _setPlane(planes, 20, r3a - e[2], r3b - e[6], r3c - e[10], r3d - e[14]); // z ≤ w：w − z（遠平面）
+    return this;
+  }
+
+  /** 保守 AABB 測試：任一平面上 AABB 的正頂點在負側即不相交 */
+  intersectsAABB(aabb) {
+    if (!(aabb instanceof AABB)) throw new Error('PrismRT: Frustum.intersectsAABB requires an AABB');
+    if (aabb.isEmpty()) return false;
+    const { min, max } = aabb;
+    if (!Number.isFinite(min.x) || !Number.isFinite(min.y) || !Number.isFinite(min.z) ||
+        !Number.isFinite(max.x) || !Number.isFinite(max.y) || !Number.isFinite(max.z)) {
+      throw new Error('PrismRT: Frustum.intersectsAABB requires finite AABB bounds');
+    }
+    const p = this.planes;
+    for (let o = 0; o < 24; o += 4) {
+      const a = p[o], b = p[o + 1], c = p[o + 2], d = p[o + 3];
+      const px = a >= 0 ? max.x : min.x;
+      const py = b >= 0 ? max.y : min.y;
+      const pz = c >= 0 ? max.z : min.z;
+      if (a * px + b * py + c * pz + d < 0) return false;
+    }
+    return true;
+  }
+
+  /** 球體測試：任一平面到球心的距離小於 −radius 即不相交 */
+  intersectsSphere(center, radius) {
+    if (!(center instanceof Vec3)) throw new Error('PrismRT: Frustum.intersectsSphere requires a Vec3 center');
+    if (!Number.isFinite(center.x) || !Number.isFinite(center.y) || !Number.isFinite(center.z)) {
+      throw new Error('PrismRT: Frustum.intersectsSphere center must have finite components');
+    }
+    if (typeof radius !== 'number' || !Number.isFinite(radius) || radius < 0) {
+      throw new Error(`PrismRT: Frustum.intersectsSphere radius must be a finite number >= 0 (got ${radius})`);
+    }
+    const p = this.planes;
+    for (let o = 0; o < 24; o += 4) {
+      if (p[o] * center.x + p[o + 1] * center.y + p[o + 2] * center.z + p[o + 3] < -radius) return false;
+    }
+    return true;
+  }
+}
+__exports["Frustum"] = Frustum;
+
+});
+
 // ---- renderer/realtime_hybrid.js ----
 __def("renderer/realtime_hybrid.js", function(__exports, __req) {
 // PrismRT realtime_hybrid.js — 即時光柵模式：方向光/聚光燈陰影貼圖（PCF）、HDR 前向著色、透明混合、SSAO 降噪與合成、共用 Blit 色調映射
 
 const { loadShader } = __req("renderer/shader_loader.js");
 const { Vec3, Mat4, degToRad } = __req("core/math.js");
+const { Frustum } = __req("core/frustum.js");
 const { SPOT_SHADOW_COUNT, SPOT_SHADOW_UBO_SIZE, SPOT_LAYER_UBO_SIZE, SSAO_PARAMS_UBO_SIZE } = __req("core/gpu_buffer.js");
 
 const SHADOW_FORMAT = 'depth32float';
@@ -3421,6 +3516,11 @@ class HybridPass {
     this.aoBindGroup = null;
     this.compositeBindGroup = null;
     this.shadowInfo = null;
+    // 視錐體剔除（每幀由相機 view-projection 更新）
+    this.frustum = new Frustum();
+    this._cullProj = new Mat4();
+    this._cullView = new Mat4();
+    this._cullVP = new Mat4();
   }
 
   async init() {
@@ -3879,6 +3979,12 @@ class HybridPass {
     }
   }
 
+  /** 視錐體剔除：停用、無 boundsWorld 或世界 AABB 與視錐體相交時回傳 true */
+  _shouldDraw(draw, cullingEnabled) {
+    if (!cullingEnabled || !draw.boundsWorld) return true;
+    return this.frustum.intersectsAABB(draw.boundsWorld);
+  }
+
   encode(encoder, frame) {
     const r = this.r;
     const { width: W, height: H } = this.size;
@@ -3894,6 +4000,31 @@ class HybridPass {
     }
 
     r._runHooks('beforeHybrid', ctx);
+
+    // 視錐體剔除：僅作用於主 pass 與 SSAO 深度預處理（陰影 pass 不剔除）
+    const cullingEnabled = r.options.frustumCulling !== false;
+    if (cullingEnabled) {
+      // 與 _packCamera 相同：aspect = 內部渲染寬高比、view = 相機 matrixWorld 反矩陣、clip = P·V·p
+      const aspect = W / H;
+      const proj = r.camera.getProjectionMatrix(aspect, this._cullProj);
+      const view = r.camera.getViewMatrix(this._cullView);
+      this._cullVP.multiplyMatrices(proj, view);
+      this.frustum.setFromProjectionMatrix(this._cullVP);
+    }
+    const opaqueDraws = [];
+    let culledOpaque = 0;
+    for (const d of r.drawList.opaque) {
+      if (this._shouldDraw(d, cullingEnabled)) opaqueDraws.push(d);
+      else culledOpaque++;
+    }
+    const transparentDraws = [];
+    let culledTransparent = 0;
+    for (const d of r.drawList.transparent) {
+      if (this._shouldDraw(d, cullingEnabled)) transparentDraws.push(d);
+      else culledTransparent++;
+    }
+    r._culledDraws = culledOpaque + culledTransparent;
+    r._drawnDraws = opaqueDraws.length + transparentDraws.length;
 
     const ssaoOn = !!r.options.ssao && r.options.ssao.enabled !== false;
     if (ssaoOn) {
@@ -3919,7 +4050,7 @@ class HybridPass {
       depthPass.setVertexBuffer(0, r.gpuBuffers.get('vertices'));
       depthPass.setVertexBuffer(1, r.gpuBuffers.get('instances'));
       depthPass.setIndexBuffer(r.gpuBuffers.get('triIndices'), 'uint32');
-      for (const d of r.drawList.opaque) {
+      for (const d of opaqueDraws) {
         depthPass.drawIndexed(d.indexCount, d.instanceCount, d.firstIndex, 0, d.firstInstance);
       }
       depthPass.end();
@@ -3959,19 +4090,19 @@ class HybridPass {
     pass.draw(3);
 
     pass.setPipeline(this.opaquePipeline);
-    for (const d of r.drawList.opaque) {
+    for (const d of opaqueDraws) {
       pass.drawIndexed(d.indexCount, d.instanceCount, d.firstIndex, 0, d.firstInstance);
     }
 
-    if (r.drawList.transparent.length > 0) {
+    if (transparentDraws.length > 0) {
       const camPos = r.camera.getWorldPosition(new Vec3());
-      const sorted = [...r.drawList.transparent].sort((a, b) => {
+      transparentDraws.sort((a, b) => {
         const da = (a.centerWorld.x - camPos.x) ** 2 + (a.centerWorld.y - camPos.y) ** 2 + (a.centerWorld.z - camPos.z) ** 2;
         const db = (b.centerWorld.x - camPos.x) ** 2 + (b.centerWorld.y - camPos.y) ** 2 + (b.centerWorld.z - camPos.z) ** 2;
         return db - da;
       });
       pass.setPipeline(this.transparentPipeline);
-      for (const d of sorted) {
+      for (const d of transparentDraws) {
         pass.drawIndexed(d.indexCount, d.instanceCount, d.firstIndex, 0, d.firstInstance);
       }
     }
@@ -4096,6 +4227,7 @@ const DEFAULT_OPTIONS = {
   ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 },
   bloom: { enabled: true, threshold: 1.1, strength: 0.07 },
   fog: false,
+  frustumCulling: true,
   msaa: 4,
   autoResize: true,
   emissiveSampling: true,
@@ -4122,6 +4254,7 @@ function mergeOptions(raw) {
   if (!Number.isInteger(o.maxBounces) || o.maxBounces < 1 || o.maxBounces > 16) throw new Error('PrismRT: maxBounces must be an integer in [1,16]');
   if (!(o.resolutionScale > 0) || o.resolutionScale > 1) throw new Error('PrismRT: resolutionScale must be in (0,1]');
   if (![1, 2, 4].includes(o.msaa)) throw new Error('PrismRT: msaa must be 1, 2 or 4');
+  if (typeof o.frustumCulling !== 'boolean') throw new Error('PrismRT: frustumCulling must be a boolean');
   if (!Number.isInteger(o.shadowMapSize) || o.shadowMapSize < 64 || o.shadowMapSize > 8192) throw new Error('PrismRT: shadowMapSize must be an integer in [64,8192]');
   if (!Number.isInteger(o.spotShadowMapSize) || o.spotShadowMapSize < 64 || o.spotShadowMapSize > 4096) throw new Error('PrismRT: spotShadowMapSize must be an integer in [64,4096]');
   if (o.denoise) {
@@ -4225,10 +4358,12 @@ class PrismRT {
     this._lightDataU32 = null;
     this._spotShadowLights = [];
     this._lastTime = 0;
+    this._culledDraws = 0;
+    this._drawnDraws = 0;
     this.drawList = { opaque: [], transparent: [] };
     this.stats = {
       mode: this.mode, frame: 0, samples: 0, width: 0, height: 0, canvasWidth: 0, canvasHeight: 0,
-      triangles: 0, instances: 0, materials: 0, lights: 0, emissiveTris: 0, drawCalls: 0,
+      triangles: 0, instances: 0, materials: 0, lights: 0, emissiveTris: 0, drawCalls: 0, culled: 0,
       blasNodes: 0, tlasNodes: 0, frameTimeMs: 0, fps: 0, spotShadowCount: 0,
     };
     this._cameraScratch = new Float32Array(CAMERA_UBO_SIZE / 4);
@@ -4519,7 +4654,8 @@ class PrismRT {
       const wb = item.geoInfo.bounds.clone().transform(M);
       if ((flags & INSTANCE_FLAG.WIND) !== 0 && windMargin > 0) wb.grow(windMargin);
       boxes.push({ min: [wb.min.x, wb.min.y, wb.min.z], max: [wb.max.x, wb.max.y, wb.max.z] });
-      return instanceCount++;
+      const index = instanceCount++;
+      return { index, boundsWorld: wb };
     };
 
     for (const item of items) {
@@ -4537,11 +4673,12 @@ class PrismRT {
       if (isMesh) {
         const M = item.node.matrixWorld;
         const seed = ((mat.seed + 1) >>> 0) || 1;
-        const firstInstance = pushInstance(M, item, seed, baseFlags);
+        const inst = pushInstance(M, item, seed, baseFlags);
+        const firstInstance = inst.index;
         centerTmp.copy(geo.bounds.getCenter()).applyMat4(M);
         const draw = {
           firstIndex: geo.triOffset * 3, indexCount: geo.triCount * 3, firstInstance, instanceCount: 1,
-          centerWorld: centerTmp.clone(), castShadow, matId: item.matId,
+          centerWorld: centerTmp.clone(), boundsWorld: inst.boundsWorld, castShadow, matId: item.matId,
         };
         (transparent ? drawList.transparent : drawList.opaque).push(draw);
 
@@ -4574,19 +4711,21 @@ class PrismRT {
         const MW = node.matrixWorld;
         const localM = new Mat4();
         const worldM = new Mat4();
+        const boundsWorld = new AABB();
         for (let i = 0; i < node.count; i++) {
           localM.elements.set(instMat.subarray(i * 16, i * 16 + 16));
           worldM.multiplyMatrices(MW, localM);
           const seedOverride = node.instanceSeeds ? node.instanceSeeds[i] : 0;
           const seed = (seedOverride ? (seedOverride >>> 0) : ((mat.seed + i + 1) >>> 0)) || 1;
-          pushInstance(worldM, item, seed, baseFlags);
+          const inst = pushInstance(worldM, item, seed, baseFlags);
+          boundsWorld.expandByAABB(inst.boundsWorld);
         }
         // 世界 bounding box 中心（透明排序用）：粗略取 node 世界中心
         const wb = geo.bounds.clone().transform(MW);
         const draw = {
           firstIndex: geo.triOffset * 3, indexCount: geo.triCount * 3,
           firstInstance, instanceCount: node.count,
-          centerWorld: wb.getCenter(), castShadow, matId: item.matId,
+          centerWorld: wb.getCenter(), boundsWorld, castShadow, matId: item.matId,
         };
         (transparent ? drawList.transparent : drawList.opaque).push(draw);
       }
@@ -4911,6 +5050,9 @@ class PrismRT {
     if (!this.initialized) throw new Error('PrismRT: renderer not initialized; call await renderer.init() first');
     if (this.lost) throw new Error('PrismRT: WebGPU device is lost; cannot render');
     const device = this.device;
+    // 每幀重置；hybrid encode 會填入實際剔除／繪製的 draw 數，PT 保持 0
+    this._culledDraws = 0;
+    this._drawnDraws = 0;
     const tCpu0 = typeof performance !== 'undefined' ? performance.now() : 0;
 
     if (this._needsSceneUpload) {
@@ -5038,7 +5180,10 @@ class PrismRT {
       materials: this._materialCount || 0,
       lights: lightCount,
       emissiveTris: emissiveCount,
-      drawCalls: (this.drawList.opaque.length + this.drawList.transparent.length),
+      drawCalls: this.mode === 'hybrid'
+        ? this._drawnDraws
+        : (this.drawList.opaque.length + this.drawList.transparent.length),
+      culled: this._culledDraws,
       blasNodes: this._blasNodeTotal || 0,
       tlasNodes: this._tlasNodeTotal || 0,
       frameTimeMs: tCpu1 - tCpu0,
@@ -5383,6 +5528,7 @@ class Geometry {
     this.indices = idx;
     this.name = name;
     this.bounds = null;
+    this.version = 0;
   }
 
   get vertexCount() { return this.positions.length / 3; }
@@ -5402,6 +5548,12 @@ class Geometry {
     }
     this.bounds = new AABB(new Vec3(minX, minY, minZ), new Vec3(maxX, maxY, maxZ));
     return this.bounds;
+  }
+
+  /** 以 computeNormals(positions, indices) 重算並回傳 geometry.normals */
+  computeNormals() {
+    this.normals = computeNormals(this.positions, this.indices);
+    return this.normals;
   }
 
   computeTangents() {
@@ -7860,8 +8012,9 @@ function _computeGeometryNormals(geometry) {
   geometry.normals = computeNormals(positions, geometry.indices);
 }
 
-/** geometry.computeBounds() 會快取；先清掉 bounds 再重算 */
+/** geometry.computeBounds() 會快取；先清掉 bounds 再重算，並遞增 version 使 Raycaster BVH 快取失效 */
 function _recomputeBounds(geometry) {
+  geometry.version = (geometry.version || 0) + 1;
   geometry.bounds = null;
   if (typeof geometry.computeBounds === 'function') {
     geometry.computeBounds();
@@ -8235,6 +8388,313 @@ function applyMorphTargets(mesh) {
 __exports["Bone"] = Bone;
 __exports["SkinnedMesh"] = SkinnedMesh;
 __exports["applyMorphTargets"] = applyMorphTargets;
+
+});
+
+// ---- core/raycaster.js ----
+__def("core/raycaster.js", function(__exports, __req) {
+// PrismRT CPU 射線拾取：Raycaster（Mesh / InstancedMesh / SkinnedMesh / Group 遞迴，BVH 快取）
+
+const { Vec3, Ray, Mat4 } = __req("core/math.js");
+const { BVH } = __req("core/bvh.js");
+const { Object3D, Mesh, InstancedMesh } = __req("core/scene.js");
+
+// geometry → BVH 快取；version／positions／indices 任一變動即重建
+const _bvhCache = new WeakMap();
+
+function _readVec3(value, label) {
+  let x, y, z;
+  if (value instanceof Vec3) {
+    x = value.x; y = value.y; z = value.z;
+  } else if (Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView))) {
+    if (value.length < 3) throw new Error(`PrismRT: ${label} must have 3 components`);
+    x = value[0]; y = value[1]; z = value[2];
+  } else if (value && typeof value === 'object' && 'x' in value && 'y' in value && 'z' in value) {
+    x = value.x; y = value.y; z = value.z;
+  } else {
+    throw new Error(`PrismRT: ${label} must be a Vec3 or [x, y, z]`);
+  }
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number' ||
+      !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    throw new Error(`PrismRT: ${label} must have finite numeric x, y, z`);
+  }
+  return new Vec3(x, y, z);
+}
+
+function _validateMeshGeometry(geometry, object) {
+  const label = object && object.name ? `"${object.name}"` : object ? object.constructor.name : 'Mesh';
+  if (!geometry || typeof geometry !== 'object') {
+    throw new Error(`PrismRT: Raycaster ${label} has no geometry`);
+  }
+  const positions = geometry.positions;
+  const indices = geometry.indices;
+  if (!positions || typeof positions.length !== 'number' || positions.length === 0 || positions.length % 3 !== 0) {
+    throw new Error(`PrismRT: Raycaster ${label} geometry.positions must be a non-empty array with length a multiple of 3`);
+  }
+  if (!indices || typeof indices.length !== 'number' || indices.length % 3 !== 0) {
+    throw new Error(`PrismRT: Raycaster ${label} geometry.indices must be an array with length a multiple of 3`);
+  }
+}
+
+function _getGeometryBVH(geometry) {
+  const version = geometry.version ?? 0;
+  const positions = geometry.positions;
+  const indices = geometry.indices;
+  let entry = _bvhCache.get(geometry);
+  if (!entry || entry.version !== version || entry.positionsRef !== positions || entry.indicesRef !== indices ||
+      entry.positionsLength !== positions.length || entry.indicesLength !== indices.length) {
+    const bvh = new BVH({ maxLeafSize: 4 }).build(positions, indices);
+    entry = { bvh, version, positionsRef: positions, indicesRef: indices, positionsLength: positions.length, indicesLength: indices.length };
+    _bvhCache.set(geometry, entry);
+  }
+  return entry.bvh;
+}
+
+/** local 空間法線：法線屬性存在時以重心座標內插，否則用幾何面法線（退化時回傳零向量） */
+function _localNormal(geometry, i0, i1, i2, w0, w1, w2) {
+  const positions = geometry.positions;
+  const vertexCount = positions.length / 3;
+  const normals = geometry.normals;
+  const i03 = i0 * 3, i13 = i1 * 3, i23 = i2 * 3;
+  if (normals && typeof normals.length === 'number' && normals.length === vertexCount * 3) {
+    const nx = w0 * normals[i03] + w1 * normals[i13] + w2 * normals[i23];
+    const ny = w0 * normals[i03 + 1] + w1 * normals[i13 + 1] + w2 * normals[i23 + 1];
+    const nz = w0 * normals[i03 + 2] + w1 * normals[i13 + 2] + w2 * normals[i23 + 2];
+    if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz) && Math.hypot(nx, ny, nz) > 1e-12) {
+      return [nx, ny, nz];
+    }
+  }
+  const ax = positions[i03], ay = positions[i03 + 1], az = positions[i03 + 2];
+  const e1x = positions[i13] - ax, e1y = positions[i13 + 1] - ay, e1z = positions[i13 + 2] - az;
+  const e2x = positions[i23] - ax, e2y = positions[i23 + 1] - ay, e2z = positions[i23 + 2] - az;
+  return [e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x];
+}
+
+/** 以給定 world 矩陣測試單一幾何（Mesh 與 InstancedMesh 實例共用） */
+function _intersectGeometry(object, geometry, bvh, worldMatrix, instanceId, raycaster, out) {
+  const ray = raycaster.ray;
+  const label = object.name || object.constructor.name;
+  const det = worldMatrix.determinant();
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
+    throw new Error(`PrismRT: Raycaster cannot intersect ${label} with a singular world matrix`);
+  }
+  const invWorld = worldMatrix.clone().invert();
+  const localOrigin = invWorld.transformPoint(ray.origin);
+  const localDir = invWorld.transformDirection(ray.direction);
+  if (!Number.isFinite(localOrigin.x) || !Number.isFinite(localOrigin.y) || !Number.isFinite(localOrigin.z) ||
+      !Number.isFinite(localDir.x) || !Number.isFinite(localDir.y) || !Number.isFinite(localDir.z)) {
+    throw new Error(`PrismRT: Raycaster ${label} produced a non-finite local ray`);
+  }
+  // 方向不重新正規化：local ray 參數 t 與世界距離一致
+  const hit = bvh.intersect(new Ray(localOrigin, localDir), raycaster.near, raycaster.far);
+  if (!hit) return;
+  const distance = hit.t;
+  if (!(distance >= raycaster.near && distance <= raycaster.far)) return;
+
+  const indices = geometry.indices;
+  const tri = hit.tri; // BVH 回傳重排前的原始三角形索引
+  const i0 = indices[tri * 3], i1 = indices[tri * 3 + 1], i2 = indices[tri * 3 + 2];
+  const w0 = 1 - hit.u - hit.v, w1 = hit.u, w2 = hit.v;
+
+  // 世界法線 = normalize((W⁻¹)ᵀ · n_local)：column-major A = W⁻¹ 時 (Aᵀ n)_x = col0(A)·n、_y = col1(A)·n、_z = col2(A)·n
+  const ln = _localNormal(geometry, i0, i1, i2, w0, w1, w2);
+  const e = invWorld.elements;
+  let nx = e[0] * ln[0] + e[1] * ln[1] + e[2] * ln[2];
+  let ny = e[4] * ln[0] + e[5] * ln[1] + e[6] * ln[2];
+  let nz = e[8] * ln[0] + e[9] * ln[1] + e[10] * ln[2];
+  let nl = Math.hypot(nx, ny, nz);
+  if (!Number.isFinite(nl) || nl < 1e-12) {
+    nx = 0; ny = 1; nz = 0; nl = 1;
+  }
+  nx /= nl; ny /= nl; nz /= nl;
+  // 雙面命中：法線一律面向射線
+  if (nx * ray.direction.x + ny * ray.direction.y + nz * ray.direction.z > 0) {
+    nx = -nx; ny = -ny; nz = -nz;
+  }
+
+  let uv = null;
+  const uvs = geometry.uvs;
+  const vertexCount = geometry.positions.length / 3;
+  if (uvs && typeof uvs.length === 'number' && uvs.length === vertexCount * 2) {
+    uv = [
+      w0 * uvs[i0 * 2] + w1 * uvs[i1 * 2] + w2 * uvs[i2 * 2],
+      w0 * uvs[i0 * 2 + 1] + w1 * uvs[i1 * 2 + 1] + w2 * uvs[i2 * 2 + 1],
+    ];
+  }
+
+  out.push({
+    distance,
+    point: ray.at(distance),
+    normal: new Vec3(nx, ny, nz),
+    object,
+    faceIndex: tri,
+    uv,
+    instanceId,
+  });
+}
+
+function _raycastMesh(mesh, raycaster, out) {
+  const geometry = mesh.geometry;
+  _validateMeshGeometry(geometry, mesh);
+  if (geometry.indices.length === 0) return;
+  const bvh = _getGeometryBVH(geometry);
+  _intersectGeometry(mesh, geometry, bvh, mesh.matrixWorld, null, raycaster, out);
+}
+
+function _raycastInstancedMesh(mesh, raycaster, out) {
+  const geometry = mesh.geometry;
+  _validateMeshGeometry(geometry, mesh);
+  if (geometry.indices.length === 0 || mesh.count === 0) return;
+  const bvh = _getGeometryBVH(geometry);
+  const instanceMatrix = new Mat4();
+  const worldMatrix = new Mat4();
+  for (let i = 0; i < mesh.count; i++) {
+    mesh.getMatrixAt(i, instanceMatrix);
+    worldMatrix.multiplyMatrices(mesh.matrixWorld, instanceMatrix);
+    _intersectGeometry(mesh, geometry, bvh, worldMatrix, i, raycaster, out);
+  }
+}
+
+function _visit(node, recursive, visited, raycaster, out) {
+  if (visited.has(node)) return;
+  visited.add(node);
+  if (node.visible === false) return;
+  if (node instanceof InstancedMesh) _raycastInstancedMesh(node, raycaster, out);
+  else if (node instanceof Mesh) _raycastMesh(node, raycaster, out);
+  if (recursive && Array.isArray(node.children)) {
+    for (let i = 0; i < node.children.length; i++) _visit(node.children[i], true, visited, raycaster, out);
+  }
+}
+
+/** 自場景根更新世界矩陣，確保祖先 matrixWorld 最新（無 parent 時等同 object.updateMatrixWorld()） */
+function _updateWorld(object) {
+  let root = object;
+  const seen = new Set();
+  while (root.parent instanceof Object3D && !seen.has(root.parent)) {
+    seen.add(root.parent);
+    root = root.parent;
+  }
+  root.updateMatrixWorld();
+}
+
+function _validateRange(rc) {
+  if (typeof rc.near !== 'number' || !Number.isFinite(rc.near) || rc.near < 0) {
+    throw new Error(`PrismRT: Raycaster.near must be a finite number >= 0 (got ${rc.near})`);
+  }
+  if (typeof rc.far !== 'number' || Number.isNaN(rc.far) || rc.far < 0) {
+    throw new Error(`PrismRT: Raycaster.far must be a number >= 0 or Infinity (got ${rc.far})`);
+  }
+}
+
+function _validateRay(ray) {
+  const o = ray.origin, d = ray.direction;
+  if (!Number.isFinite(o.x) || !Number.isFinite(o.y) || !Number.isFinite(o.z)) {
+    throw new Error('PrismRT: Raycaster.ray.origin must have finite components');
+  }
+  if (!Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.z) || Math.hypot(d.x, d.y, d.z) === 0) {
+    throw new Error('PrismRT: Raycaster.ray.direction must be a non-zero finite vector');
+  }
+}
+
+class Raycaster {
+  constructor() {
+    this.ray = new Ray(new Vec3(), new Vec3(0, 0, -1));
+    this.near = 0;
+    this.far = Infinity;
+  }
+
+  /** origin / direction 接受 Vec3 或 [x,y,z]；direction 不得為零向量並會被正規化 */
+  set(origin, direction) {
+    const o = _readVec3(origin, 'Raycaster.set origin');
+    const d = _readVec3(direction, 'Raycaster.set direction');
+    const len = Math.hypot(d.x, d.y, d.z);
+    if (!Number.isFinite(len) || len === 0) throw new Error('PrismRT: Raycaster.set direction must be non-zero');
+    this.ray.origin.copy(o);
+    this.ray.direction.set(d.x / len, d.y / len, d.z / len);
+    return this;
+  }
+
+  /** coords 為 NDC { x, y }；以相機 view-projection 反矩陣 unproject 近／遠平面點求方向 */
+  setFromCamera(coords, camera) {
+    if (!coords || typeof coords !== 'object' || typeof coords.x !== 'number' || typeof coords.y !== 'number' ||
+        !Number.isFinite(coords.x) || !Number.isFinite(coords.y)) {
+      throw new Error('PrismRT: Raycaster.setFromCamera coords must be { x, y } with finite numbers');
+    }
+    if (!camera || typeof camera !== 'object' || typeof camera.updateMatrixWorld !== 'function' ||
+        typeof camera.getViewMatrix !== 'function' || typeof camera.getProjectionMatrix !== 'function') {
+      throw new Error('PrismRT: Raycaster.setFromCamera requires a camera with updateMatrixWorld/getViewMatrix/getProjectionMatrix');
+    }
+    if (camera.parent instanceof Object3D) _updateWorld(camera);
+    else camera.updateMatrixWorld();
+
+    const aspect = camera.aspect;
+    if (aspect !== undefined && aspect !== null && (typeof aspect !== 'number' || !Number.isFinite(aspect) || aspect <= 0)) {
+      throw new Error('PrismRT: Raycaster.setFromCamera camera.aspect must be a finite number > 0');
+    }
+    const proj = camera.getProjectionMatrix(aspect ?? null);
+    const view = camera.getViewMatrix();
+    if (!(proj instanceof Mat4) || !(view instanceof Mat4)) {
+      throw new Error('PrismRT: Raycaster.setFromCamera camera projection/view must return Mat4');
+    }
+    const viewProj = new Mat4().multiplyMatrices(proj, view);
+    const inv = viewProj.clone().invert();
+    const nearPoint = inv.transformPoint(new Vec3(coords.x, coords.y, 0));
+    const farPoint = inv.transformPoint(new Vec3(coords.x, coords.y, 1));
+    if (!Number.isFinite(nearPoint.x) || !Number.isFinite(nearPoint.y) || !Number.isFinite(nearPoint.z) ||
+        !Number.isFinite(farPoint.x) || !Number.isFinite(farPoint.y) || !Number.isFinite(farPoint.z)) {
+      throw new Error('PrismRT: Raycaster.setFromCamera unprojected points are non-finite');
+    }
+    const dir = farPoint.sub(nearPoint);
+    const len = Math.hypot(dir.x, dir.y, dir.z);
+    if (!Number.isFinite(len) || len === 0) throw new Error('PrismRT: Raycaster.setFromCamera degenerate camera ray');
+
+    let origin;
+    if (typeof camera.getWorldPosition === 'function') origin = camera.getWorldPosition(new Vec3());
+    else if (camera.matrixWorld instanceof Mat4) {
+      const m = camera.matrixWorld.elements;
+      origin = new Vec3(m[12], m[13], m[14]);
+    }
+    if (!origin || !Number.isFinite(origin.x) || !Number.isFinite(origin.y) || !Number.isFinite(origin.z)) {
+      throw new Error('PrismRT: Raycaster.setFromCamera could not determine a finite camera world position');
+    }
+    this.ray.origin.copy(origin);
+    this.ray.direction.set(dir.x / len, dir.y / len, dir.z / len);
+    return this;
+  }
+
+  /** 對單一物件（含子孫若 recursive）拾取，回傳依 distance 升冪排序的 Hit[] */
+  intersectObject(object, recursive = true) {
+    if (!(object instanceof Object3D)) throw new Error('PrismRT: Raycaster.intersectObject requires an Object3D');
+    if (typeof recursive !== 'boolean') throw new Error('PrismRT: Raycaster.intersectObject recursive must be a boolean');
+    _validateRange(this);
+    _validateRay(this.ray);
+    if (this.far < this.near) return [];
+    _updateWorld(object);
+    const hits = [];
+    _visit(object, recursive, new Set(), this, hits);
+    hits.sort((a, b) => a.distance - b.distance);
+    return hits;
+  }
+
+  /** 對多個根物件拾取並合併排序（不重複測試同一節點） */
+  intersectObjects(objects, recursive = true) {
+    if (!Array.isArray(objects)) throw new Error('PrismRT: Raycaster.intersectObjects requires an array of Object3D');
+    if (typeof recursive !== 'boolean') throw new Error('PrismRT: Raycaster.intersectObjects recursive must be a boolean');
+    for (let i = 0; i < objects.length; i++) {
+      if (!(objects[i] instanceof Object3D)) throw new Error(`PrismRT: Raycaster.intersectObjects element ${i} must be an Object3D`);
+    }
+    _validateRange(this);
+    _validateRay(this.ray);
+    const hits = [];
+    if (objects.length === 0 || this.far < this.near) return hits;
+    for (let i = 0; i < objects.length; i++) _updateWorld(objects[i]);
+    const visited = new Set();
+    for (let i = 0; i < objects.length; i++) _visit(objects[i], recursive, visited, this, hits);
+    hits.sort((a, b) => a.distance - b.distance);
+    return hits;
+  }
+}
+__exports["Raycaster"] = Raycaster;
 
 });
 
@@ -13565,14 +14025,16 @@ const __r7 = __req("core/procedural_noise.js"); for (const __k in __r7) { if (__
 const __r8 = __req("core/controls.js"); for (const __k in __r8) { if (__k !== 'default') __exports[__k] = __r8[__k]; }
 const __r9 = __req("core/animation.js"); for (const __k in __r9) { if (__k !== 'default') __exports[__k] = __r9[__k]; }
 const __r10 = __req("core/skinning.js"); for (const __k in __r10) { if (__k !== 'default') __exports[__k] = __r10[__k]; }
+const __r11 = __req("core/raycaster.js"); for (const __k in __r11) { if (__k !== 'default') __exports[__k] = __r11[__k]; }
+const __r12 = __req("core/frustum.js"); for (const __k in __r12) { if (__k !== 'default') __exports[__k] = __r12[__k]; }
 
-const __r11 = __req("builders/arch_builder.js"); for (const __k in __r11) { if (__k !== 'default') __exports[__k] = __r11[__k]; }
-const __r12 = __req("builders/hard_surface_builder.js"); for (const __k in __r12) { if (__k !== 'default') __exports[__k] = __r12[__k]; }
-const __r13 = __req("builders/botany_builder.js"); for (const __k in __r13) { if (__k !== 'default') __exports[__k] = __r13[__k]; }
-const __r14 = __req("builders/env_builder.js"); for (const __k in __r14) { if (__k !== 'default') __exports[__k] = __r14[__k]; }
-const __r15 = __req("importers/obj_loader.js"); for (const __k in __r15) { if (__k !== 'default') __exports[__k] = __r15[__k]; }
-const __r16 = __req("importers/glb_loader.js"); for (const __k in __r16) { if (__k !== 'default') __exports[__k] = __r16[__k]; }
-const __r17 = __req("exporters/glb_exporter.js"); for (const __k in __r17) { if (__k !== 'default') __exports[__k] = __r17[__k]; }
+const __r13 = __req("builders/arch_builder.js"); for (const __k in __r13) { if (__k !== 'default') __exports[__k] = __r13[__k]; }
+const __r14 = __req("builders/hard_surface_builder.js"); for (const __k in __r14) { if (__k !== 'default') __exports[__k] = __r14[__k]; }
+const __r15 = __req("builders/botany_builder.js"); for (const __k in __r15) { if (__k !== 'default') __exports[__k] = __r15[__k]; }
+const __r16 = __req("builders/env_builder.js"); for (const __k in __r16) { if (__k !== 'default') __exports[__k] = __r16[__k]; }
+const __r17 = __req("importers/obj_loader.js"); for (const __k in __r17) { if (__k !== 'default') __exports[__k] = __r17[__k]; }
+const __r18 = __req("importers/glb_loader.js"); for (const __k in __r18) { if (__k !== 'default') __exports[__k] = __r18[__k]; }
+const __r19 = __req("exporters/glb_exporter.js"); for (const __k in __r19) { if (__k !== 'default') __exports[__k] = __r19[__k]; }
 
 const { PrismRT } = __req("renderer/renderer.js");
 const { registerMaterialPreset, registerProceduralTexture } = __req("core/material.js");
@@ -13620,6 +14082,7 @@ export const EPSILON = __entry["EPSILON"];
 export const FRAME_FLAG = __entry["FRAME_FLAG"];
 export const FRAME_PARAMS_UBO_SIZE = __entry["FRAME_PARAMS_UBO_SIZE"];
 export const FRAME_PARAM_OFFSETS = __entry["FRAME_PARAM_OFFSETS"];
+export const Frustum = __entry["Frustum"];
 export const GPUBufferRegistry = __entry["GPUBufferRegistry"];
 export const Geometry = __entry["Geometry"];
 export const Group = __entry["Group"];
@@ -13650,6 +14113,7 @@ export const PrismRT = __entry["PrismRT"];
 export const Quat = __entry["Quat"];
 export const RAD2DEG = __entry["RAD2DEG"];
 export const Ray = __entry["Ray"];
+export const Raycaster = __entry["Raycaster"];
 export const SHADOW_UBO_OFFSETS = __entry["SHADOW_UBO_OFFSETS"];
 export const SHADOW_UBO_SIZE = __entry["SHADOW_UBO_SIZE"];
 export const SPOT_LAYER_UBO_SIZE = __entry["SPOT_LAYER_UBO_SIZE"];

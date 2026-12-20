@@ -36,7 +36,7 @@ import {
 - `Vec2(x=0,y=0)`：set/copy/clone/add/sub/scale/dot/length/normalize/distanceTo/toArray。
 - `Vec3(x=0,y=0,z=0)`：set/copy/clone/add/addVectors/addScaledVector/sub/subVectors/mul/scale/negate/dot/cross/crossVectors/lengthSq/length/normalize/setLength/lerp/distanceTo/distanceToSquared/transformQuat/applyMat4/angleTo/equals/fromArray/toArray。
 - `Vec4(x,y,z,w)`：set/copy/clone/dot/toArray。
-- `Quat(x,y,z,w=1)`：set/copy/clone/identity/setFromAxisAngle(axis, angleRad)/setFromEuler(x,y,z,order='XYZ')/setFromRotationMatrix(m)/multiply/premultiply/multiplyQuaternions/conjugate/invert/normalize/slerp(qb,t)/rotateVec3(v)/transformVec3/equals/toArray。
+- `Quat(x,y,z,w=1)`：set/copy/clone/identity/setFromAxisAngle(axis, angleRad)/setFromEuler(x,y,z,order='XYZ')/setFromRotationMatrix(m)/multiply/premultiply/multiplyQuaternions/conjugate/invert/normalize/slerp(qb,t)/rotateVec3(v)/equals/toArray。
 - `Mat4`：column-major `elements: Float32Array(16)`。`identity/set(...rowMajor16)/copy/clone/multiply/premultiply/multiplyMatrices/makeTranslation/makeRotationX|Y|Z/makeRotationAxis/makeScale/compose(pos,quat,scale)/decompose(pos,quat,scale)/invert/transpose/determinant/perspective(fovYRad, aspect, near, far)（WebGPU z∈[0,1]）/orthographic/lookAt(eye,target,up)（回傳 view 矩陣）/transformPoint/transformDirection/getTranslation/equalsApprox`。
 - `AABB(min?, max?)`：set/copy/clone/makeEmpty/isEmpty/expandByPoint/expandByAABB/grow(amount)/getCenter/getSize/surfaceArea/containsPoint/intersectsAABB/intersectRay/transform(mat4)。
 - `Ray(origin?, direction?)`。
@@ -48,33 +48,34 @@ import {
 
 ## 2. GPU 常數與工具（`src/core/gpu_buffer.js`）
 
-- Stride／大小常數：`VERTEX_STRIDE(64)`、`BVH_NODE_STRIDE(32)`、`INSTANCE_STRIDE(128)`、`MATERIAL_STRIDE(320)`、`LIGHT_STRIDE(64)`、`EMISSIVE_TRI_STRIDE(64)`、`CAMERA_UBO_SIZE(128)`、`FRAME_PARAMS_UBO_SIZE(256)`、`SHADOW_UBO_SIZE(64)`、`DENOISE_PARAMS_UBO_SIZE(64)`、`BLIT_PARAMS_UBO_SIZE(64)`、`MAX_LIGHTS(64)`、`MAX_EMISSIVE_TRIS(8192)`、`NOISE_VOLUME_SIZE(64)`。
-- Offset 表：`VERTEX_OFFSETS、BVH_NODE_OFFSETS、INSTANCE_OFFSETS、MATERIAL_OFFSETS、LIGHT_OFFSETS、EMISSIVE_TRI_OFFSETS、CAMERA_OFFSETS、FRAME_PARAM_OFFSETS、SHADOW_UBO_OFFSETS、DENOISE_PARAM_OFFSETS、BLIT_PARAM_OFFSETS`。
-- 位元旗標：`TEX_FLAG`（ALBEDO/NORMAL/ORM/EMISSIVE 及 *_TILE）、`MATERIAL_FLAG`（DOUBLE_SIDED）、`INSTANCE_FLAG`（WIND、WATER、EMISSIVE_LISTED）、`FRAME_FLAG`（WIND、SKY、EMISSIVE_NEE、WATER）。
+- Stride／大小常數：`VERTEX_STRIDE(64)`、`BVH_NODE_STRIDE(32)`、`INSTANCE_STRIDE(128)`、`MATERIAL_STRIDE(320)`、`LIGHT_STRIDE(64)`、`EMISSIVE_TRI_STRIDE(64)`、`CAMERA_UBO_SIZE(128)`、`FRAME_PARAMS_UBO_SIZE(256)`、`SHADOW_UBO_SIZE(64)`、`DENOISE_PARAMS_UBO_SIZE(64)`、`BLIT_PARAMS_UBO_SIZE(64)`、`SPOT_SHADOW_COUNT(4)`、`MAX_SPOT_SHADOWS(4)`、`SPOT_SHADOW_UBO_SIZE(256)`、`SPOT_LAYER_UBO_SIZE(16)`、`SSAO_PARAMS_UBO_SIZE(64)`、`MAX_LIGHTS(64)`、`MAX_EMISSIVE_TRIS(8192)`、`NOISE_VOLUME_SIZE(64)`。
+- Offset 表：`VERTEX_OFFSETS、BVH_NODE_OFFSETS、INSTANCE_OFFSETS、MATERIAL_OFFSETS、LIGHT_OFFSETS、EMISSIVE_TRI_OFFSETS、CAMERA_OFFSETS、FRAME_PARAM_OFFSETS（含 misc@160、fogAlbedo@176）、SHADOW_UBO_OFFSETS、DENOISE_PARAM_OFFSETS、BLIT_PARAM_OFFSETS、SSAO_PARAM_OFFSETS`。
+- 位元旗標：`TEX_FLAG`（ALBEDO/NORMAL/ORM/EMISSIVE 及 *_TILE）、`MATERIAL_FLAG`（DOUBLE_SIDED）、`INSTANCE_FLAG`（WIND、WATER、EMISSIVE_LISTED）、`FRAME_FLAG`（WIND、SKY、EMISSIVE_NEE、WATER、FOG、SUN_SHADOW）。
 - `alignTo(n, alignment)`、`assertAlignment(offset, alignment, label)`、`nextPowerOfTwo(n)`。
 - `BufferWriter(initialBytes)`：`align(n)`、`f32(...values)`、`u32(...values)`、`vec3(x,y,z)`、`vec4(...)`、`mat4(elements)`、`bytes(uint8)`、`byteLength`、`finish() -> ArrayBuffer`。
-- `createGPUBuffer(device, { label, size, usage, data? })`、`writeGPUBuffer(device, buffer, data, offset?)`、`GPUBufferRegistry`（`create/replace/get/has/destroy/destroyAll`）。
+- `createGPUBuffer(device, { label, size, usage, data? })`、`writeGPUBuffer(device, buffer, byteOffset, data)`（`byteOffset` 為位元組偏移；`data` 為 TypedArray 或 ArrayBuffer）、`GPUBufferRegistry`（`create/replace/get/has/destroy/destroyAll`）。
 - 材質打包：`packMaterialBuffer(materials) -> ArrayBuffer`、`writeMaterialToViews(material, f32View, u32View, byteOffset, index?)`。
 
 ---
 
 ## 3. Scene（`src/core/scene.js`）
 
-- `Object3D`：`position: Vec3`、`quaternion: Quat`、`scale: Vec3`、`visible`、`name`、`parent`、`children`、`userData`、`matrix`、`matrixWorld`。`add(...objects)`、`remove(o)`、`clear()`、`getObjectByName(name)`、`traverse(fn)`、`traverseVisible(fn)`、`updateMatrix()`、`updateMatrixWorld(force?)`、`getWorldPosition(target?)`、`localToWorld(v)`、`worldToLocal(v)`、`lookAt(target, up?)`（+Z 朝向目標）、`addSocket(name, position?, quaternion?) -> Object3D`、`getSocket(name)`。**沒有 Euler `.rotation`**，請用 `quaternion.setFromEuler(x,y,z,'XYZ')`。
+- `Object3D`：`position: Vec3`、`quaternion: Quat`、`scale: Vec3`、`visible`、`name`、`parent`、`children`、`userData`、`matrix`、`matrixWorld`。`add(...objects)`、`remove(o)`、`clear()`、`getObjectByName(name)`、`traverse(fn)`、`traverseVisible(fn)`、`updateMatrix()`、`updateMatrixWorld(parentWorld?)`、`getWorldPosition(target?)`、`localToWorld(v)`、`worldToLocal(v)`、`lookAt(target, up?)`（+Z 朝向目標）、`addSocket(name, position?, quaternion?) -> Object3D`、`getSocket(name)`。**沒有 Euler `.rotation`**，請用 `quaternion.setFromEuler(x,y,z,'XYZ')`。
 - `Group`：空容器。
 - `Mesh(geometry, material, { name, castShadow=true, wind=false, water=false })`。
 - `InstancedMesh(geometry, material, count | transforms[], { name, castShadow=true, wind=false, water=false })`：`count`、`instanceMatrix: Float32Array(count*16)`、`instanceSeeds: Uint32Array|null`。`setMatrixAt(i, Mat4 | {position, quaternion, scale})`、`getMatrixAt(i, target?)`、`setTransformAt(i, position, quaternion, scale)`、`setSeeds(seeds)`（逐實例 seed，覆寫 `(material.seed + i + 1)`）、`computeBounds() -> AABB`。
-- `Light(type='point', { color=0xffffff, intensity=1, position?, target?, range=0, angle=30, penumbra=0.3, sourceRadius=0, name? })`：`type` ∈ `'directional' | 'point' | 'spot'`。`angle`（spot 半角，度）、`penumbra` 0..1、`range` ≤ 0 無限。`setDirection(dir)`、`lookAt(target)`、`getDirection(target?)`（回傳光行進方向，−Z）。`color` 為 sRGB hex（轉線性），`intensity` 乘上。
-- `Camera({ fov=45, near=0.05, far=1000, aspect=1, aperture=0, focusDistance=0, autoFocus=true, position?, target?, name? })`：`lookAt(target, up?)`、`getWorldDirection(target?)`、`getViewMatrix(out?)`、`getProjectionMatrix(aspectOverride?, out?)`。`aperture > 0` 啟用薄透鏡景深（焦點距離 `focusDistance`；`autoFocus` 時由 OrbitControls 設為軌道半徑）。
+- `Light(type='point', { color=0xffffff, intensity=1, position?, target?, range=0, angle=30, penumbra=0.3, sourceRadius=0, castShadow=true, name? })`：`type` ∈ `'directional' | 'point' | 'spot'`（非法 throw）。`angle`（spot 半角，度）、`penumbra` 0..1、`range` ≤ 0 無限、`castShadow` 控制 hybrid 陰影貼圖繪製。`setDirection(dir)`、`lookAt(target)`、`getDirection(target?)`（回傳光行進方向，−Z）。`color` 接受 sRGB hex（轉線性）或線性 `[r,g,b]`；`intensity` 乘上。
+- `Camera({ fov=45, near=0.05, far=1000, aspect=1, aperture=0, focusDistance=0, autoFocus=true, position?, target?, name? })`：`lookAt(target, up?)`（−Z 朝向目標）、`getWorldDirection(target?)`、`getViewMatrix(out?)`、`getProjectionMatrix(aspectOverride?, out?)`。`aperture > 0` 啟用薄透鏡景深（焦點距離 `focusDistance`；`autoFocus` 時由 OrbitControls 設為軌道半徑）。
 - `Scene extends Object3D`：`computeBounds() -> AABB`。
 - `attachToSocket(socketOwner, socketName, child, { preserveWorld=false })`：找不到 socket 或名稱重複皆 throw。
-- `lerpCameraPose(a, b, t, out?)`、`LIGHT_TYPES`。
+- `lerpCameraPose(camera, from, to, t)`：`from`/`to` 為 `{ position: [x,y,z], target: [x,y,z] }`，線性插值並更新 `camera.position` 與 `camera.lookAt(target)`，回傳 `camera`。
+- `LIGHT_TYPES`。
 
 ---
 
 ## 4. Geometry（`src/core/geometry.js`）
 
-`class Geometry({ positions, normals?, uvs?, tangents?, curvature?, indices, name? })`：`vertexCount`、`triangleCount`、`computeBounds()`（快取）、`computeTangents()`、`ensureAttributes()`（補齊 normals/uvs/tangents/curvature）、`clone()`。生成器回傳的 Geometry 已含全部屬性。
+`class Geometry({ positions, normals?, uvs?, tangents?, curvature?, indices, name? })`：`vertexCount`、`triangleCount`、`version`（初始 0，供外部快取失效；蒙皮/morph 更新時自動遞增）、`bounds`、`computeBounds()`（快取；改動頂點後需先 `bounds = null`）、`computeNormals()`（重算並回傳 normals）、`computeTangents()`、`ensureAttributes()`（補齊 normals/uvs/tangents/curvature）、`clone()`。生成器回傳的 Geometry 已含全部屬性。
 
 生成器（全部回傳 `Geometry`，單位公尺；參數非法 throw）：
 
@@ -275,6 +276,30 @@ renderer.onUpdate = (dt) => controls.update(dt);
 
 ---
 
+## 11.6 射線拾取與視錐體（`src/core/raycaster.js`、`src/core/frustum.js`）
+
+### Frustum
+- `new Frustum()`：`planes: Float32Array(24)`（6 個正規化平面 `(a,b,c,d)`）、`setFromProjectionMatrix(viewProj: Mat4) -> this`（Gribb–Hartmann，WebGPU clip z ∈ [0,1]）、`intersectsAABB(aabb: AABB) -> boolean`（保守 p-vertex 測試）、`intersectsSphere(center: Vec3, radius: number) -> boolean`。
+
+### Raycaster
+- `new Raycaster()`：`ray: Ray`、`near = 0`、`far = Infinity`。
+- `set(origin, direction) -> this`：`Vec3 | [x,y,z]`，方向正規化、零向量 throw。
+- `setFromCamera(ndc: { x, y }, camera: Camera) -> this`：NDC `[-1,1]`，以投影×視圖反矩陣 unproject 近/遠平面點求世界射線。
+- `intersectObject(object, recursive = true) -> Hit[]`、`intersectObjects(objects, recursive = true) -> Hit[]`：回傳依 `distance` 升冪排序；支援 `Mesh`、`SkinnedMesh`（當前變形幾何）、`InstancedMesh`（逐實例 `instanceId`）、`Group/Scene` 遞迴（跳過 `visible === false`）；BVH 以 `WeakMap<Geometry>` 快取，`geometry.version` 或 positions/indices 改變即重建。
+- `Hit = { distance, point: Vec3, normal: Vec3, object, faceIndex, uv: [u, v] | null, instanceId: number | null }`（世界空間；`normal` 面向射線、單位化；`faceIndex` 為 geometry 三角形索引）。
+- 範例：
+```js
+const rc = new Raycaster();
+canvas.addEventListener('pointerdown', (e) => {
+  const r = canvas.getBoundingClientRect();
+  rc.setFromCamera({ x: ((e.clientX - r.left) / r.width) * 2 - 1, y: -((e.clientY - r.top) / r.height) * 2 + 1 }, camera);
+  const hits = rc.intersectObject(scene, true);
+  if (hits.length) console.log(hits[0].object.name, hits[0].distance);
+});
+```
+
+---
+
 ## 12. Renderer（`src/renderer/*`）
 
 ### 建構選項
@@ -297,6 +322,7 @@ const renderer = new PrismRT({
   spotShadowMapSize: 1024,                // 64..8192（每層 spot 陰影貼圖；最多 4 盞）
   ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 } | false, // hybrid 螢幕空間 AO
   bloom: { enabled: true, threshold: 1.1, strength: 0.07 } | false, // PT 與 hybrid 共用的 HDR bloom（threshold ≥ 0、strength ≥ 0）
+  frustumCulling: true,                   // hybrid 主 pass + SSAO 深度預處理的視錐體剔除（逐 draw 世界 AABB）
   msaa: 4,                                // hybrid：1 | 2 | 4
   emissiveSampling: true,                 // 發光三角形 NEE/MIS 清單
   atlasMaxSize: 4096, onStats?, onLost?,
@@ -315,10 +341,11 @@ const renderer = new PrismRT({
 - `setMode(mode)`、`setScene(scene)`、`setCamera(camera)`、`setAtlases({ albedo, normal, orm })`（可為 `TextureAtlas` 或 `null`）、`markDirty()`（重建場景緩衝/BVH/Atlas 綁定）、`resetAccumulation()`、`resize(w, h)`、`dispose()`。
 - `addPassHook(stage, fn)` / `removePassHook(stage, fn)`：`stage ∈ beforePathtrace, afterPathtrace, beforeDenoise, afterDenoise, beforeBlit, afterBlit, beforeShadow, beforeHybrid, afterHybrid`；`fn({ device, encoder, renderer, frame })` 可編碼自有 GPU 命令（於每幀建立的 encoder 中）。非法 stage throw。
 - 狀態：`initialized`、`lost`、`lastError`、`lastValidationError`、`time`、`animateTime`、`onUpdate`、`onStats`、`autoResize`、`stats`：
-  `{ mode, frame, samples, width, height, canvasWidth, canvasHeight, triangles, instances, drawCalls, materials, lights, emissiveTris, blasNodes, tlasNodes, spotShadowCount, frameTimeMs, fps }`。
+  `{ mode, frame, samples, width, height, canvasWidth, canvasHeight, triangles, instances, drawCalls, culled, materials, lights, emissiveTris, blasNodes, tlasNodes, spotShadowCount, frameTimeMs, fps }`（`culled` 僅 hybrid 視錐剔除生效時 > 0；`drawCalls` 為實際繪製的 draw 數）。
 - `device.lost`：停止迴圈、`renderer.lost = true`、呼叫 `onLost(info)`（未提供時 `console.error`）；之後 `renderFrame` 直接 throw。
 - 燈光數量變更需呼叫 `markDirty()`（直接增刪燈光後未重建會 throw 提示）。
 - PT 每幀 `frame.denoiseMix = blendSamples > 0 ? clamp(sampleIdx / blendSamples, 0, 1) : 0`：`blendSamples = 0`（預設）永遠套用降噪；設為正整數時，樣本數達 `blendSamples` 後平滑淡回未降噪的原始累積（供收斂後檢視無偏結果）。
+- 自動尺寸：`autoResize` 時依 `canvas.clientWidth/Height` × `min(devicePixelRatio, maxPixelRatio)`；若 `canvas.width/height` 屬性等於 CSS 尺寸（未以 CSS 縮放，屬性驅動），維持 1:1 不放大。若要高解析度請以 CSS 設定顯示尺寸（例如 `canvas { width: 100%; }`）並調高 `maxPixelRatio`。
 
 ### 管線摘要
 - `PathTracerPass`：`pathtrace` compute（8×8×1）+ ping-pong `accumA/B`（依 `sampleIndex` 奇偶交替讀寫）+ `denoiseA/B` + `gbufNormalDepth/gbufAlbedo`；À-Trous 迭代 `iterations` 次（步長 `1<<k`，含法線／深度／albedo／區塊亮度變異數邊緣停止權重）。支援介質霧（自由飛行散射事件 + HG 相位 NEE，見 AGENTS §7）、功率加權多解析燈 NEE（貢獻乘 `totalPower / p_i`）、`sunDiscRadiance` 太陽盤面。
@@ -366,3 +393,9 @@ node scripts/bundle.mjs --html examples/minimal.html --out dist/minimal.standalo
 - `node scripts/build.mjs`：相容入口（委派 `scripts/bundle.mjs --lib-only`），輸出 `dist/prismrt.js`（單檔 ESM；factory 註冊表隔離模組作用域，入口具名匯出攤平為 `export const`），並自動 `import` 驗證。
 - `node tests/verify_gpu.html`（瀏覽器）：GPU 數值回讀測試。
 - `scripts/serve.mjs`：127.0.0.1:8765 靜態伺服器（`.js/.mjs/.wgsl/.glb/.obj/.mtl/.html/.css/.json/.png/.jpg/.webp`）。
+
+## 16. TypeScript 型別
+
+- `types/prismrt.d.ts` 宣告 `src/index.js` 全部具名匯出（含 `PrismRT` 靜態註冊函式與 options 介面）。
+- `package.json`：`"types": "types/prismrt.d.ts"`、`"exports": { ".": { "types": "./types/prismrt.d.ts", "default": "./src/index.js" } }`。
+- 無需編譯：可直接在 TypeScript 專案 `import { PrismRT, Vec3, loadGLB } from 'prismrt'`（或相對路徑至 `src/index.js`）；`verify_core` 會檢查每個匯出名稱均出現於 d.ts。手動維護，新增公開匯出時須同步更新。

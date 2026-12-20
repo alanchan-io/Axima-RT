@@ -163,6 +163,9 @@ Copy-Item dist/prismrt-standalone-template.html my_scene.html
 - Wind 擺動：世界空間位移（`bvh.wgsl` 的 `windOffset` 換回 local 空間與 `hybrid.wgsl` 的 `windSway` 同一公式）+ CPU AABB 外擴，無需重建 BVH 或每幀上傳實例矩陣
 - 水波紋：`waterRippleNormal` 擾動世界空間著色法線（反射/折射共用）
 - `renderer.addPassHook(stage, fn)`：`beforePathtrace / afterPathtrace / beforeDenoise / afterDenoise / beforeBlit / afterBlit / beforeShadow / beforeHybrid / afterHybrid`
+- CPU 射線拾取 `Raycaster`（BVH 快取、`setFromCamera`、Mesh/InstancedMesh/SkinnedMesh/Group 遞迴、世界法線/UV/`instanceId`）與 `Frustum`（Gribb–Hartmann 六平面剔除）
+- Hybrid 視錐體剔除（`frustumCulling` 預設開啟，逐 draw 世界 AABB；`stats.culled`／`drawCalls` 反映實際繪製）
+- TypeScript 型別宣告 `types/prismrt.d.ts`（涵蓋全部 145 個具名匯出；`package.json` `types` / `exports` 已設定）
 
 ```js
 import { PrismRT, registerProceduralTexture } from './src/index.js';
@@ -187,7 +190,7 @@ registerProceduralTexture('honeycomb', {
 
 ## 測試與驗證
 
-- `node tests/verify_core.mjs` — 38 組 CPU 契約測試：WGSL struct byte layout 對照 `gpu_buffer.js`、math、BufferWriter、material/presets/aliases/registry、scene/sockets、10 種幾何生成器（纏繞、法線、切線、曲率、倒角面積守恆、孔洞）、BVH/TLAS 對照暴力法、Atlas shelf packing/padding/overflow、noise 可平鋪性、OrbitControls（旋轉/縮放/平移/鍵盤/雙指/重置/自適應 near/dispose）、shader 組裝（含 M8 霧/太陽盤面/功率加權符號）與自訂注入、4 組 builders、OBJ/GLB importers（含 Ke 拆分、s off 平面法線、percent data URI）、Light/Material 嚴格驗證、M9 動畫/蒙皮/morph/glTF 擴充/KTX2/OBJ 貼圖/exportGLB round-trip、build 產物可 import、`src/` 零 UI 污染掃描、單檔 HTML 掃描（零外部依賴 + `<script>` 逐塊 `vm.Script` 語法檢查 + 模板標記）與 `--html` 通用打包／大聲失敗測試
+- `node tests/verify_core.mjs` — 44 組 CPU 契約測試：WGSL struct byte layout 對照 `gpu_buffer.js`、math、BufferWriter、material/presets/aliases/registry、scene/sockets、10 種幾何生成器（纏繞、法線、切線、曲率、倒角面積守恆、孔洞）、BVH/TLAS 對照暴力法、Atlas shelf packing/padding/overflow、noise 可平鋪性、OrbitControls（旋轉/縮放/平移/鍵盤/雙指/重置/自適應 near/dispose）、shader 組裝（含 M8 霧/太陽盤面/功率加權符號）與自訂注入、4 組 builders、OBJ/GLB importers（含 Ke 拆分、s off 平面法線、percent data URI）、Light/Material 嚴格驗證、M9 動畫/蒙皮/morph/glTF 擴充/KTX2/OBJ 貼圖/exportGLB round-trip、M10 Frustum/Raycaster/Geometry.version/hybrid 剔除契約/TypeScript d.ts 匯出覆蓋、build 產物可 import、`src/` 零 UI 污染掃描、單檔 HTML 掃描（零外部依賴 + `<script>` 逐塊 `vm.Script` 語法檢查 + 模板標記）與 `--html` 通用打包／大聲失敗測試
 - `tests/verify_gpu.html` — 17 組瀏覽器 GPU 契約測試：7 個 WGSL entry 全編譯、PT Lambert 平面解析亮度、albedo 比例與收斂、吸收玻璃 Beer-Lambert、À-Trous 降噪（高頻變異下降 + 紅藍邊界不抹除）、Hybrid HDR/陰影/MSAA/切換、Hybrid 玻璃色調、物理天空、Hybrid spot 透視陰影、SSAO、Opacity（PT 隨機覆蓋 / Hybrid 預乘混合）、Bloom、Fog 純吸收與散射、多燈功率加權 NEE、太陽盤面（PT + Hybrid）、生命週期
 - `node scripts/bundle.mjs` — 產出 `dist/prismrt.js`、`dist/prismrt-standalone-template.html`、`dist/*.standalone.html` 並自動 import 驗證；`node scripts/build.mjs` 為僅打包 ESM 的相容入口
 

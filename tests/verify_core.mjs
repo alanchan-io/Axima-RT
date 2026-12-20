@@ -27,6 +27,8 @@ import * as OBJ from '../src/importers/obj_loader.js';
 import * as GLB from '../src/importers/glb_loader.js';
 import * as ANIM from '../src/core/animation.js';
 import * as SKIN from '../src/core/skinning.js';
+import * as RAY from '../src/core/raycaster.js';
+import * as FRUS from '../src/core/frustum.js';
 import * as EXPORT from '../src/exporters/glb_exporter.js';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -3171,6 +3173,596 @@ test('M9: exportGLB round-trip（TRS 階層、材質擴充、KHR 燈光、Instan
   const outsideMesh = new S.Mesh(instGeo, blendMat, { name: 'Outside' });
   const outsideClip = new ANIM.AnimationClip({ name: 'Bad2', tracks: [{ type: 'translation', target: outsideMesh, times: [0, 1], values: [0, 0, 0, 1, 1, 1] }] });
   assertThrows(() => EXPORT.exportGLB(root, { animations: [outsideClip] }), /PrismRT/, 'object target outside root throws');
+});
+
+// ============ M10: Frustum / Raycaster / Geometry version / 剔除契約 / Types ============
+
+test('M10: frustum（透視/正交平面萃取、AABB、球體、非法輸入）', () => {
+  const aspect = 16 / 9, fov = 60, near = 0.1, far = 100;
+  const cam = new S.Camera({ fov, aspect, near, far, position: [0, 0, 5] });
+  cam.lookAt([0, 0, 0]);
+  cam.updateMatrixWorld();
+  const vp = new M.Mat4().multiplyMatrices(cam.getProjectionMatrix(), cam.getViewMatrix());
+  const vpManual = new M.Mat4().multiplyMatrices(
+    new M.Mat4().perspective(M.degToRad(fov), aspect, near, far),
+    new M.Mat4().lookAt(new M.Vec3(0, 0, 5), new M.Vec3(0, 0, 0), new M.Vec3(0, 1, 0)),
+  );
+  assert(vp.equalsApprox(vpManual, 1e-5), 'camera VP equals manual perspective * lookAt');
+  const frustum = new FRUS.Frustum(vp);
+  assert(frustum.planes instanceof Float32Array && frustum.planes.length === 24, 'planes is Float32Array(24)');
+  for (let o = 0; o < 24; o += 4) {
+    assertClose(Math.hypot(frustum.planes[o], frustum.planes[o + 1], frustum.planes[o + 2]), 1, 1e-5, `plane ${o / 4} normalized`);
+  }
+  assert(frustum.setFromProjectionMatrix(vp) === frustum, 'setFromProjectionMatrix returns this');
+  const fresh = new FRUS.Frustum(vpManual); // 建構子直接吃 matrix
+  assert(fresh.planes.length === 24, 'constructor(matrix) builds planes');
+  const box = (x0, y0, z0, x1, y1, z1) => new M.AABB(new M.Vec3(x0, y0, z0), new M.Vec3(x1, y1, z1));
+  const inFront = box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5); // 相機在 z=5 朝 -Z：距離 4.5..5.5
+  assert(frustum.intersectsAABB(inFront), 'AABB in front center intersects');
+  assert(fresh.intersectsAABB(inFront), 'manual VP Frustum agrees');
+  assert(!frustum.intersectsAABB(box(-0.5, -0.5, 6, 0.5, 0.5, 7)), 'AABB behind camera rejected');
+  assert(!frustum.intersectsAABB(box(-0.5, -0.5, 4.95, 0.5, 0.5, 6)), 'AABB between camera and near plane rejected');
+  assert(!frustum.intersectsAABB(box(100, 0, 0, 101, 1, 1)), 'AABB far left rejected');
+  assert(!frustum.intersectsAABB(box(-101, 0, 0, -100, 1, 1)), 'AABB far right rejected');
+  assert(!frustum.intersectsAABB(box(-0.5, 100, 0, 0.5, 101, 1)), 'AABB far above rejected');
+  assert(!frustum.intersectsAABB(box(-0.5, -101, 0, 0.5, -100, 1)), 'AABB far below rejected');
+  assert(!frustum.intersectsAABB(box(-0.5, -0.5, -96, 0.5, 0.5, -95.5)), 'AABB beyond far plane rejected');
+  assert(frustum.intersectsAABB(box(-0.5, -0.5, -94.5, 0.5, 0.5, -94)), 'AABB just inside far plane accepted');
+  // 側面/頂面邊界（z=0 距離 5：半寬 5*tan30°*16/9 ≈ 5.132、半高 ≈ 2.887）
+  assert(frustum.intersectsAABB(box(4.9, -0.2, -0.2, 5.0, 0.2, 0.2)), 'AABB near right edge inside');
+  assert(!frustum.intersectsAABB(box(5.6, -0.2, -0.2, 5.7, 0.2, 0.2)), 'AABB past right edge rejected');
+  assert(frustum.intersectsAABB(box(-0.2, 2.7, -0.2, 0.2, 2.8, 0.2)), 'AABB near top edge inside');
+  assert(!frustum.intersectsAABB(box(-0.2, 3.1, -0.2, 0.2, 3.2, 0.2)), 'AABB past top edge rejected');
+  // 巨大 AABB 跨越近平面（含相機位置）：保守接受，不誤剔
+  assert(frustum.intersectsAABB(box(-10, -10, 4, 10, 10, 20)), 'huge AABB straddling near plane accepted');
+  assert(!frustum.intersectsAABB(new M.AABB()), 'empty AABB does not intersect');
+
+  // 球體測試
+  assert(frustum.intersectsSphere(new M.Vec3(0, 0, 0), 0.5), 'sphere at center');
+  assert(!frustum.intersectsSphere(new M.Vec3(0, 0, 6), 0.5), 'sphere behind camera');
+  assert(frustum.intersectsSphere(new M.Vec3(0, 0, 5.3), 0.5), 'sphere straddling near plane (conservative)');
+  assert(!frustum.intersectsSphere(new M.Vec3(0, 0, 5.45), 0.5), 'sphere fully behind near plane');
+  assert(!frustum.intersectsSphere(new M.Vec3(100, 0, 0), 1), 'sphere far left rejected');
+  assert(frustum.intersectsSphere(new M.Vec3(100, 0, 0), 200), 'huge sphere reaches frustum');
+  assert(!frustum.intersectsSphere(new M.Vec3(0, 0, -200), 10), 'sphere beyond far plane rejected');
+  assert(frustum.intersectsSphere(new M.Vec3(0, 0, 0), 0), 'radius 0 at center inside');
+  assert(!frustum.intersectsSphere(new M.Vec3(100, 0, 0), 0), 'radius 0 outside');
+
+  // 旋轉相機（非軸對齊）
+  const cam2 = new S.Camera({ fov: 60, aspect: 1, near: 0.1, far: 100, position: [3, 2, 5] });
+  cam2.lookAt([0, 0, 0]);
+  cam2.updateMatrixWorld();
+  const f2 = new FRUS.Frustum(new M.Mat4().multiplyMatrices(cam2.getProjectionMatrix(), cam2.getViewMatrix()));
+  assert(f2.intersectsAABB(box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5)), 'rotated camera sees origin');
+  assert(!f2.intersectsAABB(box(10, 10, 10, 11, 11, 11)), 'rotated camera rejects behind');
+  assert(!f2.intersectsAABB(box(-8, 0, 0, -7, 1, 1)), 'rotated camera rejects far side');
+
+  // 正交投影（WebGPU clip z ∈ [0,1]；near=0.1、far=10、相機在 z=5 → 世界 z ∈ [-5, 4.9]）
+  const orthoVP = new M.Mat4().multiplyMatrices(
+    new M.Mat4().orthographic(-2, 2, 2, -2, 0.1, 10),
+    new M.Mat4().lookAt(new M.Vec3(0, 0, 5), new M.Vec3(0, 0, 0), new M.Vec3(0, 1, 0)),
+  );
+  const fo = new FRUS.Frustum(orthoVP);
+  assert(fo.intersectsAABB(box(-1, -1, 0, 1, 1, 1)), 'ortho inside');
+  assert(fo.intersectsAABB(box(-1, -1, -4.5, 1, 1, -3)), 'ortho inside near far limit');
+  assert(!fo.intersectsAABB(box(3, 0, 0, 4, 1, 1)), 'ortho outside right');
+  assert(!fo.intersectsAABB(box(-1, -1, 6, 1, 1, 7)), 'ortho behind camera');
+  assert(!fo.intersectsAABB(box(-1, -1, -12, 1, 1, -11)), 'ortho beyond far');
+
+  // 非法輸入大聲失敗（失敗的 set 不得破壞既有平面）
+  assertThrows(() => new FRUS.Frustum({}), /PrismRT/, 'Frustum ctor non-Mat4');
+  assertThrows(() => frustum.setFromProjectionMatrix(null), /PrismRT/, 'set null');
+  assertThrows(() => frustum.setFromProjectionMatrix({ elements: new Float32Array(16) }), /PrismRT/, 'set plain object');
+  const nanM = new M.Mat4(); nanM.elements[5] = NaN;
+  assertThrows(() => frustum.setFromProjectionMatrix(nanM), /PrismRT/, 'set NaN matrix');
+  const infM = new M.Mat4(); infM.elements[12] = Infinity;
+  assertThrows(() => frustum.setFromProjectionMatrix(infM), /PrismRT/, 'set Infinity matrix');
+  assert(frustum.intersectsAABB(inFront), 'failed setFromProjectionMatrix leaves planes intact');
+  assertThrows(() => frustum.intersectsAABB(null), /PrismRT/, 'AABB null');
+  assertThrows(() => frustum.intersectsAABB({ min: new M.Vec3(), max: new M.Vec3() }), /PrismRT/, 'AABB plain object');
+  assertThrows(() => frustum.intersectsAABB(box(-Infinity, 0, 0, 1, 1, 1)), /PrismRT/, 'AABB non-finite min');
+  assertThrows(() => frustum.intersectsAABB(box(0, 0, 0, NaN, 1, 1)), /PrismRT/, 'AABB NaN max');
+  assertThrows(() => frustum.intersectsSphere([0, 0, 0], 1), /PrismRT/, 'sphere non-Vec3');
+  assertThrows(() => frustum.intersectsSphere(new M.Vec3(NaN, 0, 0), 1), /PrismRT/, 'sphere NaN center');
+  assertThrows(() => frustum.intersectsSphere(new M.Vec3(0, 0, 0), -1), /PrismRT/, 'sphere negative radius');
+  assertThrows(() => frustum.intersectsSphere(new M.Vec3(0, 0, 0), Infinity), /PrismRT/, 'sphere infinite radius');
+  assertThrows(() => frustum.intersectsSphere(new M.Vec3(0, 0, 0), '1'), /PrismRT/, 'sphere non-number radius');
+});
+
+test('M10: geometry.computeNormals 與 version（skin/morph 遞增）', () => {
+  // 平面 +Y（由 +Y 俯視為 CCW）：v0(-1,0,-1) v1(-1,0,1) v2(1,0,1) v3(1,0,-1)
+  const positions = [-1, 0, -1, -1, 0, 1, 1, 0, 1, 1, 0, -1];
+  const indices = [0, 1, 2, 0, 2, 3];
+  const g = new GEO.Geometry({ positions, indices });
+  assert(g.version === 0, `new Geometry version 0 (got ${g.version})`);
+  assert(g.normals === null, 'normals null before computeNormals');
+  const n = g.computeNormals();
+  assert(n instanceof Float32Array && n.length === 12, 'computeNormals returns Float32Array(3V)');
+  assert(g.normals === n, 'result stored on geometry.normals');
+  for (let i = 0; i < 4; i++) {
+    assertClose(n[i * 3], 0, 1e-6, `normal[${i}].x`);
+    assertClose(n[i * 3 + 1], 1, 1e-6, `normal[${i}].y`);
+    assertClose(n[i * 3 + 2], 0, 1e-6, `normal[${i}].z`);
+  }
+  // 反向繞序 → -Y
+  const flipped = new GEO.Geometry({ positions, indices: [0, 2, 1, 0, 3, 2] });
+  const fn = flipped.computeNormals();
+  for (let i = 0; i < 4; i++) assertClose(fn[i * 3 + 1], -1, 1e-6, `flipped winding normal[${i}].y`);
+  // 已有 normals 也被覆寫；computeNormals 本身不改 version
+  const withN = new GEO.Geometry({ positions, normals: [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0], indices });
+  withN.computeNormals();
+  assertClose(withN.normals[1], 1, 1e-6, 'existing normals recomputed');
+  assert(withN.version === 0, 'computeNormals does not bump version');
+
+  // SkinnedMesh.updateSkin 遞增 version
+  const ID = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const root = new S.Group('m10_skin_root');
+  const bone = new SKIN.Bone('m10_bone');
+  root.add(bone);
+  const skinGeo = GEO.createPlane({ width: 2, depth: 2 });
+  const skin = new SKIN.SkinnedMesh(skinGeo, MAT.Material.fromPreset('default'), {
+    name: 'm10_skin', bones: [bone], inverseBindMatrices: ID,
+    skinIndices: new Uint16Array(16),
+    skinWeights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+  });
+  root.add(skin);
+  assert(skinGeo.version === 0, 'skin geometry version 0 initially');
+  root.updateMatrixWorld();
+  skin.updateSkin();
+  assert(skinGeo.version === 1, `updateSkin bumps version to 1 (got ${skinGeo.version})`);
+  bone.position.set(2, 0, 0);
+  root.updateMatrixWorld();
+  skin.updateSkin();
+  assert(skinGeo.version === 2, `second updateSkin bumps version to 2 (got ${skinGeo.version})`);
+  assertClose(skinGeo.positions[0], 1, 1e-6, 'skinned vertex x shifted by bone +2');
+
+  // applyMorphTargets 遞增 version
+  const morphGeo = GEO.createPlane({ width: 1, depth: 1 });
+  const mesh = new S.Mesh(morphGeo, MAT.Material.fromPreset('default'), { name: 'm10_morph' });
+  const delta = new Float32Array(morphGeo.positions.length);
+  for (let i = 1; i < delta.length; i += 3) delta[i] = 3; // 所有頂點 +Y 3
+  mesh.morphTargets = [{ positions: delta }];
+  mesh.morphWeights = [0.5];
+  assert(morphGeo.version === 0, 'morph geometry version 0 initially');
+  const ret = SKIN.applyMorphTargets(mesh);
+  assert(ret === mesh, 'applyMorphTargets returns mesh');
+  assert(morphGeo.version === 1, `applyMorphTargets bumps version to 1 (got ${morphGeo.version})`);
+  assertClose(morphGeo.computeBounds().min.y, 1.5, 1e-5, 'morph applied min y');
+  assertClose(morphGeo.computeBounds().max.y, 1.5, 1e-5, 'morph applied max y');
+  mesh.morphWeights = [0];
+  SKIN.applyMorphTargets(mesh);
+  assert(morphGeo.version === 2, 'second applyMorphTargets bumps version to 2');
+  assertClose(morphGeo.computeBounds().max.y, 0, 1e-6, 'morph weight 0 returns to rest');
+  // 非法權重：大聲失敗且不改 version
+  mesh.morphWeights = [NaN];
+  assertThrows(() => SKIN.applyMorphTargets(mesh), /PrismRT/, 'NaN morph weight throws');
+  assert(morphGeo.version === 2, 'failed applyMorphTargets does not bump version');
+});
+
+test('M10: raycaster（Mesh 命中、變換法線、near/far、多物件排序、Group 遞迴與可見性）', () => {
+  const mat = MAT.Material.fromPreset('default');
+  const rc = new RAY.Raycaster();
+  assert(rc.ray instanceof M.Ray && rc.near === 0 && rc.far === Infinity, 'Raycaster defaults near/far');
+  assert(rc.ray.origin.equals(new M.Vec3(0, 0, 0), 1e-9) && rc.ray.direction.equals(new M.Vec3(0, 0, -1), 1e-9), 'default ray');
+
+  // --- 平面：由上方垂直命中 ---
+  const planeGeo = GEO.createPlane({ width: 2, depth: 2 });
+  const plane = new S.Mesh(planeGeo, mat, { name: 'plane' });
+  assert(rc.set(new M.Vec3(0.5, 3, -0.3), new M.Vec3(0, -1, 0)) === rc, 'set returns this');
+  let hits = rc.intersectObject(plane);
+  assert(hits.length === 1, `plane hit count ${hits.length}`);
+  const h0 = hits[0];
+  assertClose(h0.distance, 3, 1e-5, 'hit distance');
+  assert(h0.point instanceof M.Vec3 && h0.point.equals(new M.Vec3(0.5, 0, -0.3), 1e-5), `hit point ${h0.point.toArray()}`);
+  assert(h0.normal instanceof M.Vec3 && h0.normal.equals(new M.Vec3(0, 1, 0), 1e-5), `hit normal ${h0.normal.toArray()}`);
+  assertClose(h0.normal.length(), 1, 1e-6, 'hit normal unit length');
+  assert(h0.object === plane, 'hit.object identity');
+  assert(h0.faceIndex === 0, `faceIndex ${h0.faceIndex}`);
+  assert(Array.isArray(h0.uv) && h0.uv.length === 2, 'uv is [u, v]');
+  assertClose(h0.uv[0], 0.75, 1e-5, 'uv u'); assertClose(h0.uv[1], 0.35, 1e-5, 'uv v');
+  assert(h0.instanceId === null, 'plain Mesh instanceId null');
+  assert(h0.normal.dot(rc.ray.direction) < 0, 'normal faces ray');
+  // 斜射線：point = origin + direction * distance
+  rc.set([-1.25, 2, 0.5], [0.5, -1, -0.25]);
+  hits = rc.intersectObject(plane);
+  assert(hits.length === 1, 'angled hit');
+  assertClose(hits[0].point.y, 0, 1e-6, 'angled hit lies on y=0');
+  assert(hits[0].point.equals(rc.ray.origin.clone().addScaledVector(rc.ray.direction, hits[0].distance), 1e-9), 'point = origin + dir*distance');
+  // direction 會正規化；未正規化輸入仍回傳世界距離
+  rc.set([0.5, 3, -0.3], [0, -7, 0]);
+  assertClose(rc.ray.direction.length(), 1, 1e-6, 'direction normalized');
+  hits = rc.intersectObject(plane);
+  assertClose(hits[0].distance, 3, 1e-5, 'unnormalized input direction → world distance');
+  // 由下方命中背面：法線翻轉面向射線
+  rc.set([0.5, -2, -0.3], [0, 1, 0]);
+  hits = rc.intersectObject(plane);
+  assert(hits.length === 1, 'back-face hit');
+  assertClose(hits[0].distance, 2, 1e-5, 'back-face distance');
+  assert(hits[0].normal.equals(new M.Vec3(0, -1, 0), 1e-5), `back-face normal faces ray ${hits[0].normal.toArray()}`);
+  // 輸入格式：{x,y,z} 與 TypedArray
+  rc.set({ x: 0.5, y: 3, z: -0.3 }, new Float32Array([0, -1, 0]));
+  assert(rc.intersectObject(plane).length === 1, 'plain object / TypedArray ray inputs accepted');
+  // 未命中
+  rc.set([5, 3, 0], [0, -1, 0]);
+  assert(rc.intersectObject(plane).length === 0, 'miss outside plane bounds → []');
+  rc.set([0.5, 3, -0.3], [0, 1, 0]);
+  assert(rc.intersectObject(plane).length === 0, 'ray pointing away → []');
+
+  // --- 變換 mesh：平移 + 旋轉 Y 90° + 非均勻縮放 (2, 0.5, 4) ---
+  // 局部三角形平面 x+y+z=1（法線 (1,1,1)/√3）。非均勻縮放後世界法線 ∝ R·(1/2, 1/0.5, 1/4) = R·(0.5, 2, 0.25) = (0.25, 2, -0.5) ∝ (1, 8, -2)
+  // 世界頂點：A(1,0,0)→(2,0,-2)、B(0,1,0)→(2,0.5,0)、C(0,0,1)→(6,0,0)，重心 (10/3, 1/6, -2/3)
+  const triGeo = new GEO.Geometry({ positions: [1, 0, 0, 0, 1, 0, 0, 0, 1], indices: [0, 1, 2] });
+  triGeo.computeNormals();
+  const tilted = new S.Mesh(triGeo, mat, { name: 'tilted' });
+  tilted.position.set(2, 0, 0);
+  tilted.quaternion.setFromAxisAngle(new M.Vec3(0, 1, 0), Math.PI / 2);
+  tilted.scale.set(2, 0.5, 4);
+  const expN = new M.Vec3(1, 8, -2).normalize();
+  const centroid = new M.Vec3(10 / 3, 1 / 6, -2 / 3);
+  rc.set([10 / 3, 2, -2 / 3], [0, -1, 0]);
+  hits = rc.intersectObject(tilted);
+  assert(hits.length === 1, 'transformed mesh hit');
+  assertClose(hits[0].distance, 11 / 6, 1e-5, 'transformed hit world distance');
+  assert(hits[0].point.equals(centroid, 1e-5), `transformed hit point ${hits[0].point.toArray()}`);
+  assert(hits[0].normal.equals(expN, 1e-5), `inverse-transpose normal ${hits[0].normal.toArray()} vs ${expN.toArray()}`);
+  assertClose(hits[0].normal.length(), 1, 1e-6, 'transformed normal unit length');
+  assert(hits[0].normal.dot(rc.ray.direction) < 0, 'transformed normal faces ray');
+  // 由下方命中背面：法線反向但仍面向射線，距離為世界單位
+  rc.set([10 / 3, -1, -2 / 3], [0, 1, 0]);
+  hits = rc.intersectObject(tilted);
+  assert(hits.length === 1, 'transformed back-face hit');
+  assertClose(hits[0].distance, 7 / 6, 1e-5, 'transformed back-face distance');
+  assert(hits[0].normal.equals(expN.clone().negate(), 1e-5), `transformed back-face normal flips ${hits[0].normal.toArray()}`);
+  assert(hits[0].normal.dot(rc.ray.direction) < 0, 'back-face normal faces ray');
+
+  // --- near / far 過濾 ---
+  rc.set([0.5, 3, -0.3], [0, -1, 0]); // 距離 3
+  rc.near = 2.99; rc.far = 3.01;
+  assert(rc.intersectObject(plane).length === 1, 'hit within near/far window');
+  rc.near = 3.01; rc.far = Infinity;
+  assert(rc.intersectObject(plane).length === 0, 'distance below near rejected');
+  rc.near = 0; rc.far = 2.99;
+  assert(rc.intersectObject(plane).length === 0, 'distance beyond far rejected');
+  rc.near = 4; rc.far = 1;
+  assert(rc.intersectObject(plane).length === 0, 'far < near → []');
+  assert(rc.intersectObjects([plane]).length === 0, 'intersectObjects far < near → []');
+  rc.near = 0; rc.far = Infinity;
+
+  // --- 多網格：依 distance 升冪排序 ---
+  const low = new S.Mesh(planeGeo, mat, { name: 'low' });
+  const mid = new S.Mesh(planeGeo, mat, { name: 'mid' }); mid.position.set(0, 2, 0);
+  const high = new S.Mesh(planeGeo, mat, { name: 'high' }); high.position.set(0, 3.5, 0);
+  rc.set([0.25, 5, 0.1], [0, -1, 0]);
+  const sorted = rc.intersectObjects([low, high, mid]);
+  assert(sorted.length === 3, `three hits ${sorted.length}`);
+  assert(sorted[0].object === high && sorted[1].object === mid && sorted[2].object === low, 'hits sorted ascending by distance');
+  assertClose(sorted[0].distance, 1.5, 1e-5, 'high distance');
+  assertClose(sorted[1].distance, 3, 1e-5, 'mid distance');
+  assertClose(sorted[2].distance, 5, 1e-5, 'low distance');
+  assert(rc.intersectObjects([]).length === 0, 'empty array → []');
+
+  // --- Group 遞迴、visible=false 子樹略過、recursive=false ---
+  const root = new S.Group('m10_root');
+  const nearMesh = new S.Mesh(planeGeo, mat, { name: 'near' }); nearMesh.position.set(0, 1, 0);
+  const hiddenGroup = new S.Group('hidden_group'); hiddenGroup.visible = false;
+  const hiddenMesh = new S.Mesh(planeGeo, mat, { name: 'hidden_mesh' }); hiddenMesh.position.set(0, 2, 0);
+  hiddenGroup.add(hiddenMesh);
+  const hiddenSelf = new S.Mesh(planeGeo, mat, { name: 'hidden_self' }); hiddenSelf.position.set(0, 2.5, 0); hiddenSelf.visible = false;
+  const farMesh = new S.Mesh(planeGeo, mat, { name: 'far' });
+  root.add(nearMesh, hiddenGroup, hiddenSelf, farMesh);
+  rc.set([0.25, 5, 0.1], [0, -1, 0]);
+  hits = rc.intersectObject(root);
+  assert(hits.length === 2 && hits[0].object === nearMesh && hits[1].object === farMesh,
+    `visible subtree only: ${hits.map((h) => h.object.name)}`);
+  assertClose(hits[0].distance, 4, 1e-5, 'near distance (y=1)');
+  assertClose(hits[1].distance, 5, 1e-5, 'far distance (y=0)');
+  root.visible = false;
+  assert(rc.intersectObject(root).length === 0, 'invisible root skips entire subtree');
+  root.visible = true;
+  assert(rc.intersectObject(root, false).length === 0, 'recursive=false on Group tests root only');
+  const pm = new S.Mesh(planeGeo, mat, { name: 'parent_mesh' });
+  const cm = new S.Mesh(planeGeo, mat, { name: 'child_mesh' }); cm.position.set(0, 1, 0);
+  pm.add(cm);
+  const pmAll = rc.intersectObject(pm);
+  assert(pmAll.length === 2 && pmAll[0].object === cm && pmAll[1].object === pm, 'default recursive=true visits child mesh');
+  const pmOnly = rc.intersectObject(pm, false);
+  assert(pmOnly.length === 1 && pmOnly[0].object === pm, 'recursive=false skips child mesh');
+  // intersectObjects：不重複測試同一後代節點
+  const dedup = rc.intersectObjects([root, nearMesh]);
+  assert(dedup.length === 2 && dedup[0].object === nearMesh && dedup[1].object === farMesh, 'intersectObjects deduplicates descendants');
+
+  // --- 無 normals/uvs 的純物件幾何：面法線 + uv null ---
+  const raw = new S.Mesh({ positions: [0, 0, 0, 1, 0, 0, 0, 0, 1], indices: [0, 1, 2] }, mat, { name: 'raw' });
+  rc.set([0.25, 2, 0.25], [0, -1, 0]);
+  hits = rc.intersectObject(raw);
+  assert(hits.length === 1, 'raw geometry hit');
+  assertClose(hits[0].distance, 2, 1e-5, 'raw distance');
+  assert(hits[0].normal.equals(new M.Vec3(0, 1, 0), 1e-5), `raw face normal faces ray ${hits[0].normal.toArray()}`);
+  assert(hits[0].uv === null, 'raw geometry uv null');
+  assert(hits[0].faceIndex === 0 && hits[0].instanceId === null, 'raw hit fields');
+});
+
+test('M10: raycaster（InstancedMesh、SkinnedMesh BVH 快取失效、setFromCamera、非法輸入）', () => {
+  const mat = MAT.Material.fromPreset('default');
+  const rc = new RAY.Raycaster();
+  const planeGeo = GEO.createPlane({ width: 2, depth: 2 });
+
+  // --- InstancedMesh：實例 0 = identity 水平面；實例 1 = 繞 Z 90° 後平移 (0,1,0) 的垂直面 x=0 ---
+  const im = new S.InstancedMesh(planeGeo, mat, 2, { name: 'inst' });
+  im.setMatrixAt(0, new M.Mat4());
+  im.setMatrixAt(1, new M.Mat4().makeTranslation(0, 1, 0).multiply(new M.Mat4().makeRotationZ(Math.PI / 2)));
+  const rayLen = Math.hypot(2.5, 2);
+  rc.set([2, 2, 0.25], [-2.5, -2, 0]); // 先穿過實例 1 於 (0, 0.4, 0.25)，再穿過實例 0 於 (-0.5, 0, 0.25)
+  let hits = rc.intersectObject(im);
+  assert(hits.length === 2, `instanced hits ${hits.length}`);
+  assert(hits[0].instanceId === 1 && hits[1].instanceId === 0, `instanceIds ${hits.map((h) => h.instanceId)}`);
+  assert(hits[0].object === im && hits[1].object === im, 'instanced hit.object identity');
+  assertClose(hits[0].distance, 0.8 * rayLen, 1e-5, 'instance 1 distance');
+  assertClose(hits[1].distance, rayLen, 1e-5, 'instance 0 distance');
+  assert(hits[0].point.equals(new M.Vec3(0, 0.4, 0.25), 1e-5), `inst1 point ${hits[0].point.toArray()}`);
+  assert(hits[0].normal.equals(new M.Vec3(1, 0, 0), 1e-5), `inst1 rotated world normal ${hits[0].normal.toArray()}`);
+  assertClose(hits[0].normal.length(), 1, 1e-6, 'inst1 normal unit');
+  assert(hits[0].normal.dot(rc.ray.direction) < 0, 'inst1 normal faces ray');
+  assert(hits[1].point.equals(new M.Vec3(-0.5, 0, 0.25), 1e-5), `inst0 point ${hits[1].point.toArray()}`);
+  assert(hits[1].normal.equals(new M.Vec3(0, 1, 0), 1e-5), `inst0 world normal ${hits[1].normal.toArray()}`);
+  // InstancedMesh 自身 matrixWorld 也作用於每個實例
+  im.position.set(0, 0, 1);
+  rc.set([2, 2, 1.25], [-2.5, -2, 0]);
+  hits = rc.intersectObject(im);
+  assert(hits.length === 2 && hits[0].instanceId === 1 && hits[1].instanceId === 0, 'instances combined with mesh matrixWorld');
+  assertClose(hits[0].point.z, 1.25, 1e-5, 'inst1 point shifted by matrixWorld'); assertClose(hits[1].point.z, 1.25, 1e-5, 'inst0 point shifted');
+  im.position.set(0, 0, 0);
+  rc.set([10, 2, 0.25], [-2.5, -2, 0]);
+  assert(rc.intersectObject(im).length === 0, 'instanced miss → []');
+  // count === 0 → 無命中
+  const emptyIm = new S.InstancedMesh(planeGeo, mat, 0, { name: 'empty_inst' });
+  rc.set([0.25, 2, 0.1], [0, -1, 0]);
+  assert(rc.intersectObject(emptyIm).length === 0, 'count 0 → no hits');
+
+  // --- SkinnedMesh：骨骼平移後 updateSkin 遞增 version → BVH 快取失效 ---
+  const ID = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const root = new S.Group('m10_skin_ray_root');
+  const bone = new SKIN.Bone('m10_bone');
+  root.add(bone);
+  const skinGeo = GEO.createPlane({ width: 2, depth: 2 });
+  const skin = new SKIN.SkinnedMesh(skinGeo, mat, {
+    name: 'skin_plane', bones: [bone], inverseBindMatrices: ID,
+    skinIndices: new Uint16Array(16),
+    skinWeights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+  });
+  root.add(skin);
+  const v0 = skinGeo.version;
+  root.updateMatrixWorld();
+  skin.updateSkin();
+  assert(skinGeo.version === v0 + 1, 'updateSkin increments geometry.version');
+  rc.set([0.25, 3, 0.1], [0, -1, 0]);
+  hits = rc.intersectObject(skin);
+  assert(hits.length === 1, 'skinned mesh hit at rest');
+  assertClose(hits[0].distance, 3, 1e-5, 'skinned rest distance');
+  assert(hits[0].instanceId === null, 'SkinnedMesh instanceId null');
+  const v1 = skinGeo.version;
+  bone.position.set(3, 1, 0);
+  root.updateMatrixWorld();
+  skin.updateSkin();
+  assert(skinGeo.version === v1 + 1, 'second updateSkin increments geometry.version');
+  // 舊位置不再命中：若 BVH 快取未因 version 失效會仍回報舊幾何
+  rc.set([0.25, 5, 0.1], [0, -1, 0]);
+  assert(rc.intersectObject(skin).length === 0, 'old skinned position no longer hit (BVH cache invalidated)');
+  // 新位置命中：世界座標、距離、法線皆正確
+  rc.set([3.25, 5, 0.1], [0, -1, 0]);
+  hits = rc.intersectObject(skin);
+  assert(hits.length === 1, 'moved skinned mesh hit');
+  assertClose(hits[0].distance, 4, 1e-5, 'moved skinned distance');
+  assert(hits[0].point.equals(new M.Vec3(3.25, 1, 0.1), 1e-5), `moved skinned point ${hits[0].point.toArray()}`);
+  assert(hits[0].normal.equals(new M.Vec3(0, 1, 0), 1e-5), `moved skinned normal ${hits[0].normal.toArray()}`);
+  // 第二次再移動骨骼（version 3）仍持續失效
+  bone.position.set(-2, 0.5, 0);
+  root.updateMatrixWorld();
+  skin.updateSkin();
+  assert(skinGeo.version === v1 + 2, 'third updateSkin increments version');
+  rc.set([3.25, 5, 0.1], [0, -1, 0]);
+  assert(rc.intersectObject(skin).length === 0, 'previously moved position no longer hit');
+  rc.set([-1.75, 5, 0.1], [0, -1, 0]);
+  hits = rc.intersectObject(skin);
+  assert(hits.length === 1, 'third position hit');
+  assertClose(hits[0].distance, 4.5, 1e-5, 'third position distance');
+  assert(hits[0].point.equals(new M.Vec3(-1.75, 0.5, 0.1), 1e-5), `third position point ${hits[0].point.toArray()}`);
+
+  // --- setFromCamera：正對牆面 + 偏離中心 NDC + 非 1 aspect + 父節點相機 ---
+  const cam = new S.Camera({ fov: 60, aspect: 1, near: 0.1, far: 100, position: [0, 0, 5] });
+  cam.lookAt([0, 0, 0]);
+  const wall = new S.Mesh(GEO.createPlane({ width: 4, depth: 4 }), mat, { name: 'wall' });
+  wall.quaternion.setFromAxisAngle(new M.Vec3(1, 0, 0), Math.PI / 2); // 立於 z=0，法線 +Z 面向相機
+  rc.setFromCamera({ x: 0, y: 0 }, cam);
+  assert(rc.ray.origin.equals(new M.Vec3(0, 0, 5), 1e-5), `camera ray origin ${rc.ray.origin.toArray()}`);
+  assert(rc.ray.direction.equals(new M.Vec3(0, 0, -1), 1e-4), `camera center dir ${rc.ray.direction.toArray()}`);
+  hits = rc.intersectObject(wall);
+  assert(hits.length === 1, 'center ray hits wall');
+  assertClose(hits[0].distance, 5, 1e-4, 'center ray distance');
+  assert(hits[0].point.equals(new M.Vec3(0, 0, 0), 1e-4), `center hit point ${hits[0].point.toArray()}`);
+  assert(hits[0].normal.equals(new M.Vec3(0, 0, 1), 1e-4), `center hit normal ${hits[0].normal.toArray()}`);
+  // 偏離中心 NDC (0.5, -0.25)：方向 = normalize(x·tanHalf·aspect, y·tanHalf, -1)
+  const tanHalf = Math.tan(M.degToRad(30));
+  rc.setFromCamera({ x: 0.5, y: -0.25 }, cam);
+  const expDir = new M.Vec3(0.5 * tanHalf, -0.25 * tanHalf, -1).normalize();
+  assert(rc.ray.direction.equals(expDir, 1e-4), `off-center dir ${rc.ray.direction.toArray()} vs ${expDir.toArray()}`);
+  hits = rc.intersectObject(wall);
+  assert(hits.length === 1, 'off-center ray hits wall');
+  assert(hits[0].point.equals(new M.Vec3(5 * 0.5 * tanHalf, 5 * -0.25 * tanHalf, 0), 1e-3), `off-center point ${hits[0].point.toArray()}`);
+  assertClose(hits[0].distance, 5 * Math.hypot(0.5 * tanHalf, 0.25 * tanHalf, 1), 1e-3, 'off-center distance');
+  assert(hits[0].normal.equals(new M.Vec3(0, 0, 1), 1e-4), 'off-center hit normal');
+  // 非 1 aspect：水平張角隨 aspect 放大
+  const wideWall = new S.Mesh(GEO.createPlane({ width: 8, depth: 8 }), mat, { name: 'wide_wall' });
+  wideWall.quaternion.setFromAxisAngle(new M.Vec3(1, 0, 0), Math.PI / 2);
+  const camAspect = new S.Camera({ fov: 60, aspect: 2, near: 0.1, far: 100, position: [0, 0, 5] });
+  camAspect.lookAt([0, 0, 0]);
+  rc.setFromCamera({ x: 0.5, y: 0 }, camAspect);
+  const expWideDir = new M.Vec3(tanHalf, 0, -1).normalize();
+  assert(rc.ray.direction.equals(expWideDir, 1e-4), `aspect 2 dir ${rc.ray.direction.toArray()}`);
+  hits = rc.intersectObject(wideWall);
+  assert(hits.length === 1, 'aspect 2 ray hits wide wall');
+  assert(hits[0].point.equals(new M.Vec3(5 * tanHalf, 0, 0), 1e-3), `aspect 2 point ${hits[0].point.toArray()}`);
+  assertClose(hits[0].distance, 5 / Math.cos(M.degToRad(30)), 1e-3, 'aspect 2 distance');
+  // 相機掛在父 Group 下：以世界位置為射線原點
+  const cam2 = new S.Camera({ fov: 60, aspect: 1, near: 0.1, far: 100, position: [0, 0, 5] });
+  cam2.lookAt([0, 0, 0]);
+  const camParent = new S.Group('m10_cam_parent');
+  camParent.position.set(10, 0, 0);
+  camParent.add(cam2);
+  const wall2 = new S.Mesh(GEO.createPlane({ width: 4, depth: 4 }), mat, { name: 'wall2' });
+  wall2.position.set(10, 0, 0);
+  wall2.quaternion.setFromAxisAngle(new M.Vec3(1, 0, 0), Math.PI / 2);
+  rc.setFromCamera({ x: 0, y: 0 }, cam2);
+  assert(rc.ray.origin.equals(new M.Vec3(10, 0, 5), 1e-4), `parented camera origin ${rc.ray.origin.toArray()}`);
+  assertClose(rc.ray.direction.x, 0, 1e-4, 'parented camera dir x'); assertClose(rc.ray.direction.z, -1, 1e-4, 'parented camera dir z');
+  hits = rc.intersectObject(wall2);
+  assert(hits.length === 1, 'parented camera hits wall');
+  assertClose(hits[0].distance, 5, 1e-3, 'parented camera distance');
+  assertClose(hits[0].point.x, 10, 1e-3, 'parented camera hit x');
+
+  // --- 非法輸入大聲失敗 ---
+  assertThrows(() => rc.set([0, 0, 0], [0, 0, 0]), /PrismRT/, 'zero direction');
+  assertThrows(() => rc.set([0, 0, 0], new M.Vec3(0, 0, 0)), /PrismRT/, 'zero Vec3 direction');
+  assertThrows(() => rc.set([0, 0, 0], [NaN, 0, 0]), /PrismRT/, 'NaN direction');
+  assertThrows(() => rc.set('origin', [0, 0, -1]), /PrismRT/, 'non-object origin');
+  assertThrows(() => rc.set([0, 0], [0, 0, -1]), /PrismRT/, 'short origin array');
+  assertThrows(() => rc.set({ x: 0, y: 0, z: 0 }, { x: 0, y: Infinity, z: 0 }), /PrismRT/, 'Infinity direction');
+  assertThrows(() => rc.set([0, 0, NaN], [0, 0, -1]), /PrismRT/, 'NaN origin');
+  assertThrows(() => rc.setFromCamera(null, cam), /PrismRT/, 'null coords');
+  assertThrows(() => rc.setFromCamera({ x: NaN, y: 0 }, cam), /PrismRT/, 'NaN coords');
+  assertThrows(() => rc.setFromCamera({ x: 0, y: 0 }, null), /PrismRT/, 'null camera');
+  assertThrows(() => rc.setFromCamera({ x: 0, y: 0 }, {}), /PrismRT/, 'non-camera object');
+  assertThrows(() => rc.setFromCamera({ x: 0, y: 0 }, {
+    updateMatrixWorld() {}, getViewMatrix() { return new M.Mat4(); }, getProjectionMatrix() { return new M.Mat4(); }, aspect: 0,
+  }), /PrismRT/, 'invalid camera aspect');
+  assertThrows(() => rc.intersectObject(null), /PrismRT/, 'intersectObject null');
+  assertThrows(() => rc.intersectObject({}), /PrismRT/, 'intersectObject non-Object3D');
+  assertThrows(() => rc.intersectObject(wall, 'yes'), /PrismRT/, 'intersectObject non-boolean recursive');
+  assertThrows(() => rc.intersectObjects('nope'), /PrismRT/, 'intersectObjects non-array');
+  assertThrows(() => rc.intersectObjects([wall, {}]), /PrismRT/, 'intersectObjects bad element');
+  rc.set([0.25, 2, 0.1], [0, -1, 0]);
+  rc.near = -1;
+  assertThrows(() => rc.intersectObject(wall), /PrismRT/, 'negative near');
+  rc.near = 0; rc.far = NaN;
+  assertThrows(() => rc.intersectObject(wall), /PrismRT/, 'NaN far');
+  rc.near = 0; rc.far = -2;
+  assertThrows(() => rc.intersectObject(wall), /PrismRT/, 'negative far');
+  rc.near = 0; rc.far = Infinity;
+  rc.ray.direction.set(0, 0, 0);
+  assertThrows(() => rc.intersectObject(wall), /PrismRT/, 'zero ray direction on Raycaster.ray');
+  rc.ray.origin.set(NaN, 0, 0);
+  rc.ray.direction.set(0, 0, -1);
+  assertThrows(() => rc.intersectObject(wall), /PrismRT/, 'NaN ray origin on Raycaster.ray');
+  rc.set([0.25, 2, 0.1], [0, -1, 0]);
+  // 奇異世界矩陣 / 幾何缺欄位
+  const singular = new S.Mesh(planeGeo, mat, { name: 'singular' });
+  singular.scale.set(0, 1, 1);
+  assertThrows(() => rc.intersectObject(singular), /PrismRT/, 'singular world matrix');
+  assertThrows(() => rc.intersectObject(new S.Mesh({ positions: new Float32Array(0), indices: new Uint32Array(0) }, mat)), /PrismRT/, 'empty geometry positions');
+  assertThrows(() => rc.intersectObject(new S.Mesh({ positions: [0, 0, 0, 1, 0], indices: [] }, mat)), /PrismRT/, 'positions not multiple of 3');
+  assertThrows(() => rc.intersectObject(new S.Mesh({ positions: [0, 0, 0], indices: [0, 1] }, mat)), /PrismRT/, 'indices not multiple of 3');
+  // 零三角形幾何：合法但無命中
+  const zeroTri = new S.Mesh(new GEO.Geometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [] }), mat);
+  assert(rc.intersectObject(zeroTri).length === 0, 'zero-triangle geometry → []');
+});
+
+test('M10: renderer/hybrid 視錐體剔除靜態契約', () => {
+  const rendererSrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  const hybridSrc = readFileSync(join(ROOT, 'src/renderer/realtime_hybrid.js'), 'utf8');
+  // renderer 選項：frustumCulling 預設 true、非法值 throw
+  assert(/frustumCulling:\s*true\b/.test(rendererSrc), 'DEFAULT_OPTIONS.frustumCulling defaults to true');
+  assert(/typeof o\.frustumCulling !== 'boolean'/.test(rendererSrc), 'frustumCulling validated as boolean');
+  assert(/PrismRT: frustumCulling must be a boolean/.test(rendererSrc), 'frustumCulling error message');
+  // 每個 draw record 都帶 boundsWorld（Mesh 與 InstancedMesh）
+  const drawBlocks = rendererSrc.match(/const draw = \{[^}]*\}/g) || [];
+  assert(drawBlocks.length >= 2, `hybrid draw record blocks ${drawBlocks.length}`);
+  assert(drawBlocks.every((b) => /\bboundsWorld\b/.test(b)), 'every hybrid draw record stores boundsWorld');
+  assert(drawBlocks.some((b) => /boundsWorld:\s*inst\.boundsWorld/.test(b)), 'Mesh draw stores world-transformed bounds');
+  assert(drawBlocks.some((b) => /boundsWorld\s*,/.test(b)), 'InstancedMesh draw stores union bounds');
+  assert(/boundsWorld\.expandByAABB\(inst\.boundsWorld\)/.test(rendererSrc), 'InstancedMesh bounds union over instances');
+  // stats：culled 欄位、drawCalls 只計實際繪製、每幀重置（PT 保持 0）
+  assert(/this\._culledDraws = 0;/.test(rendererSrc), 'renderFrame resets _culledDraws each frame');
+  assert(/this\._culledDraws = 0;[\s\S]*?this\.hybrid\.encode\(/.test(rendererSrc), 'culled/drawn reset before hybrid encode');
+  assert(/culled:\s*this\._culledDraws/.test(rendererSrc), 'stats.culled reports culled draw count');
+  assert(/drawCalls:\s*this\.mode === 'hybrid'[\s\S]{0,160}this\._drawnDraws/.test(rendererSrc), 'hybrid stats.drawCalls counts only drawn draws');
+  // realtime_hybrid：Frustum 匯入、每幀以 camera VP 建平面、剔除不相交 draw
+  assert(/import\s*\{\s*Frustum\s*\}\s*from\s*'\.\.\/core\/frustum\.js'/.test(hybridSrc), 'realtime_hybrid imports Frustum');
+  assert(/this\.frustum = new Frustum\(\)/.test(hybridSrc), 'HybridPass owns a Frustum');
+  assert(/getProjectionMatrix\(aspect, this\._cullProj\)/.test(hybridSrc) && /getViewMatrix\(this\._cullView\)/.test(hybridSrc), 'frustum VP built from camera projection/view');
+  assert(/this\.frustum\.setFromProjectionMatrix\(this\._cullVP\)/.test(hybridSrc), 'frustum set from view-projection');
+  assert(/this\.frustum\.intersectsAABB\(draw\.boundsWorld\)/.test(hybridSrc), 'culling tests draw.boundsWorld');
+  assert(/r\.options\.frustumCulling !== false/.test(hybridSrc), 'hybrid honours frustumCulling option');
+  assert(/r\._culledDraws = culledOpaque \+ culledTransparent/.test(hybridSrc), 'hybrid tallies culled opaque+transparent draws');
+  assert(/r\._drawnDraws = opaqueDraws\.length \+ transparentDraws\.length/.test(hybridSrc), 'hybrid tallies drawn draws');
+  assert(/for \(const d of opaqueDraws\)/.test(hybridSrc) && /for \(const d of transparentDraws\)/.test(hybridSrc), 'main pass draws filtered draw lists');
+  // 陰影 pass 不剔除：_encodeShadowPass 區段（位於 _shouldDraw 之前）不得引用 frustum / culling
+  const shadowStart = hybridSrc.indexOf('_encodeShadowPass(');
+  const cullStart = hybridSrc.indexOf('_shouldDraw(');
+  assert(shadowStart >= 0 && cullStart > shadowStart, 'hybrid layout: shadow pass defined before culling helper');
+  assert(!/frustum|intersectsAABB|culled|_shouldDraw/.test(hybridSrc.slice(shadowStart, cullStart)), 'shadow pass does not cull draws');
+  // SSAO 深度預處理使用過濾後的 opaqueDraws（與主 pass 一致）
+  const ssaoIdx = hybridSrc.indexOf('PrismRT:hybridDepthPrepass');
+  assert(ssaoIdx > 0 && hybridSrc.slice(ssaoIdx, ssaoIdx + 1500).includes('for (const d of opaqueDraws)'), 'SSAO depth prepass iterates filtered opaqueDraws');
+});
+
+test('M10: types 與 package.json（d.ts 涵蓋全部具名匯出、無 import）', async () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert(pkg.types === 'types/prismrt.d.ts', `package.json types "${pkg.types}"`);
+  assert(pkg.exports && typeof pkg.exports === 'object', 'package.json exports object');
+  const dot = pkg.exports['.'];
+  assert(dot && typeof dot === 'object', 'package.json exports["."] exists');
+  assert(typeof dot.types === 'string' && dot.types.endsWith('types/prismrt.d.ts'), `exports["."].types "${dot.types}"`);
+  assert(typeof dot.default === 'string' && dot.default.endsWith('src/index.js'), `exports["."].default "${dot.default}"`);
+  assert(existsSync(join(ROOT, pkg.types)), 'package.json types file exists');
+  assert(existsSync(join(ROOT, dot.types)), 'exports["."].types file exists');
+  assert(existsSync(join(ROOT, dot.default)), 'exports["."].default file exists');
+
+  const dtsPath = join(ROOT, 'types/prismrt.d.ts');
+  assert(existsSync(dtsPath), 'types/prismrt.d.ts exists');
+  const dts = readFileSync(dtsPath, 'utf8');
+  assert(dts.length > 1000, 'd.ts is non-trivial');
+  assert(!/(^|\n)[ \t]*import\b/.test(dts), 'd.ts must not contain import statements');
+  assert(!/\bimport\s*\(/.test(dts), 'd.ts must not contain dynamic import()');
+  assert(!/\bexport\s+default\b/.test(dts), 'd.ts has no default export');
+
+  // src/index.js 全部具名匯出逐一存在於 d.ts
+  const idx = await import(pathToFileURL(join(ROOT, 'src/index.js')).href);
+  const names = Object.keys(idx).sort();
+  assert(names.length >= 140, `src/index.js named exports ${names.length}`);
+  for (const req of ['Frustum', 'Raycaster', 'SkinnedMesh', 'Bone', 'applyMorphTargets', 'Geometry']) {
+    assert(names.includes(req), `src/index.js must export ${req}`);
+  }
+  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const missing = [];
+  for (const name of names) {
+    const re = new RegExp(`(?:class|function|const|let|var|interface|type|enum)\\s+${escapeRe(name)}\\b|export\\s+(?:type\\s+)?\\{[^}]*\\b${escapeRe(name)}\\b`);
+    if (!re.test(dts)) missing.push(name);
+  }
+  assert(missing.length === 0, `types/prismrt.d.ts missing declarations for: ${missing.join(', ')}`);
+
+  // M10 特定宣告與欄位
+  assert(/export\s+class\s+Frustum\b/.test(dts), 'd.ts declares class Frustum');
+  assert(/export\s+class\s+Raycaster\b/.test(dts), 'd.ts declares class Raycaster');
+  assert(/export\s+interface\s+RaycasterHit\b/.test(dts), 'd.ts declares interface RaycasterHit');
+  assert(/export\s+interface\s+RaycasterCoords\b/.test(dts), 'd.ts declares interface RaycasterCoords');
+  assert(/\bversion\s*:\s*number\s*;/.test(dts), 'd.ts declares Geometry.version');
+  assert(/\bfrustumCulling\??\s*:\s*boolean\s*;/.test(dts), 'd.ts declares frustumCulling option');
+  assert(/\bculled\s*:\s*number\s*;/.test(dts), 'd.ts declares stats.culled');
+  const hitIdx = dts.indexOf('interface RaycasterHit');
+  const hitBlock = dts.slice(hitIdx, hitIdx + 520);
+  for (const field of ['distance', 'point', 'normal', 'object', 'faceIndex', 'uv', 'instanceId']) {
+    assert(new RegExp(`\\b${field}\\b`).test(hitBlock), `d.ts RaycasterHit.${field}`);
+  }
+  const frIdx = dts.indexOf('class Frustum');
+  const frBlock = dts.slice(frIdx, frIdx + 700);
+  for (const m of ['setFromProjectionMatrix', 'intersectsAABB', 'intersectsSphere']) {
+    assert(new RegExp(`\\b${m}\\b`).test(frBlock), `d.ts Frustum.${m}`);
+  }
+  const rcIdx = dts.indexOf('class Raycaster');
+  const rcBlock = dts.slice(rcIdx, rcIdx + 800);
+  for (const m of ['set(', 'setFromCamera', 'intersectObject', 'intersectObjects']) {
+    assert(rcBlock.includes(m), `d.ts Raycaster.${m}`);
+  }
 });
 
 // ============ 主執行器 ============
