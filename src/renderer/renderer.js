@@ -14,6 +14,7 @@ import { BVH, TLAS } from '../core/bvh.js';
 import { generateNoiseVolume } from '../core/procedural_noise.js';
 import { BlitPass, PathTracerPass } from './path_tracer.js';
 import { HybridPass } from './realtime_hybrid.js';
+import { loadShader } from './shader_loader.js';
 
 const PASS_STAGES = ['beforePathtrace', 'afterPathtrace', 'beforeDenoise', 'afterDenoise', 'beforeBlit', 'afterBlit', 'beforeShadow', 'beforeHybrid', 'afterHybrid'];
 
@@ -30,6 +31,12 @@ const DEFAULT_SKY = {
 const SKY_CLOUDS_DEFAULTS = { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 };
 const SKY_STARS_DEFAULTS = { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 };
 const FLARE_DEFAULTS = { enabled: true, threshold: 1.0, strength: 0.35, arms: 6, length: 0.35, sharpness: 2.5, halo: 0.25, rotation: 0, tint: [1, 1, 1] };
+const IBL_DEFAULTS = { enabled: true, quality: 'medium', intensity: 1.0 };
+// M12：equirect specular 解析度（寬 = 2×高）、mip 層數、irradiance 尺寸
+const IBL_SPEC_SIZES = { low: [64, 32], medium: [128, 64], high: [256, 128] };
+const IBL_MIP_LEVELS = 7;
+const IBL_IRR_SIZE = [32, 16];
+const ATLAS_MAX_MIP_LEVELS = 8; // 與 texture_atlas.js / common.wgsl 一致
 
 const DEFAULT_OPTIONS = {
   mode: 'pathtrace',
@@ -52,6 +59,7 @@ const DEFAULT_OPTIONS = {
   bloom: { enabled: true, threshold: 1.1, strength: 0.07 },
   flare: false,
   fog: false,
+  ibl: false,
   frustumCulling: true,
   msaa: 4,
   autoResize: true,
@@ -120,6 +128,19 @@ function normalizeFlare(value) {
   return f;
 }
 
+function normalizeIbl(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return { ...IBL_DEFAULTS };
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('PrismRT: ibl must be false, true or an options object');
+  const ibl = { ...IBL_DEFAULTS, ...value };
+  if (typeof ibl.enabled !== 'boolean') throw new Error('PrismRT: ibl.enabled must be a boolean');
+  if (!Object.prototype.hasOwnProperty.call(IBL_SPEC_SIZES, ibl.quality)) throw new Error('PrismRT: ibl.quality must be low, medium or high');
+  if (typeof ibl.intensity !== 'number' || !Number.isFinite(ibl.intensity) || ibl.intensity < 0) {
+    throw new Error('PrismRT: ibl.intensity must be a finite number >= 0');
+  }
+  return ibl;
+}
+
 function mergeOptions(raw) {
   if (raw === null || typeof raw !== 'object') throw new Error('PrismRT: options must be an object');
   const o = { ...DEFAULT_OPTIONS, ...raw };
@@ -127,6 +148,7 @@ function mergeOptions(raw) {
   o.ssao = raw.ssao === false ? false : { ...DEFAULT_OPTIONS.ssao, ...(raw.ssao || {}) };
   o.bloom = raw.bloom === false ? false : { ...DEFAULT_OPTIONS.bloom, ...(raw.bloom || {}) };
   o.flare = normalizeFlare(raw.flare);
+  o.ibl = normalizeIbl(raw.ibl);
   const fogRaw = raw.fog === undefined || raw.fog === null || raw.fog === false ? false : (raw.fog === true ? {} : raw.fog);
   if (fogRaw !== false && (typeof fogRaw !== 'object' || Array.isArray(fogRaw))) throw new Error('PrismRT: fog must be false, true or an options object');
   o.fog = fogRaw === false ? false : { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1], ...fogRaw };
@@ -234,6 +256,15 @@ export class PrismRT {
     this.atlases = null;
     this.atlasViews = null;
     this._atlasTextures = [];
+    // M12 IBL：hybrid 專用，天空/燈光變化時才重算
+    this.iblPass = null;
+    this.envSpecView = null;
+    this.envIrrView = null;
+    this.envDummyView = null;
+    this.envSampler = null;
+    this._iblTextures = [];
+    this._iblDirty = true;
+    this._iblSig = null;
     this.internalSize = { width: 0, height: 0 };
     this._sizeReady = false;
     this._resetAccum = true;
@@ -303,6 +334,8 @@ export class PrismRT {
     await this.blitter.init();
     await this.pathTracer.init();
     await this.hybrid.init();
+    // M12：IBL 必須先於 _uploadScene()（後者會建立 hybrid bind group 並讀取 env view）
+    await this._createIblResources();
 
     this._uploadScene();
 
@@ -382,21 +415,60 @@ export class PrismRT {
       const atlas = atlases[key] || null;
       let width = 1, height = 1;
       let data = new Uint8Array(dummy);
+      let px = null;
       if (atlas) {
         if (typeof atlas.isBuilt === 'boolean' && !atlas.isBuilt && atlas.tileCount > 0 && typeof atlas.build === 'function') atlas.build();
-        const px = atlas.pixels;
+        px = atlas.pixels;
         if (px) {
           width = px.width; height = px.height;
           data = px.data instanceof Uint8Array ? px.data : new Uint8Array(px.data.buffer, px.data.byteOffset, px.data.byteLength);
         }
       }
+      // M12：atlas 附 mip 鏈時逐級上傳；統一開足層數，令 fragment 的 lod 查詢永遠合法
+      const srcLevels = (px && Array.isArray(px.mipLevels) && px.mipLevels.length > 0)
+        ? px.mipLevels : [data];
+      const levels = [];
+      for (let level = 0; level < ATLAS_MAX_MIP_LEVELS; level++) {
+        const w = Math.max(1, width >> level);
+        const h = Math.max(1, height >> level);
+        let src = srcLevels[Math.min(level, srcLevels.length - 1)];
+        const need = w * h * 4;
+        if (src.length < need) {
+          const padded = new Uint8Array(need);
+          for (let i = 0; i < need; i++) padded[i] = src[i % src.length];
+          src = padded;
+        }
+        levels.push(src);
+      }
+      // WebGPU 容許的 mip 層數上限 = floor(log2(max(w,h))) + 1；不可硬開 8 層
+      const maxValidLevels = Math.floor(Math.log2(Math.max(1, width, height))) + 1;
+      const mipLevelCount = Math.min(ATLAS_MAX_MIP_LEVELS, maxValidLevels);
       const texture = device.createTexture({
         label: `PrismRT:atlas:${key}`, size: [width, height], format: 'rgba8unorm',
+        mipLevelCount,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
-      device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 4, rowsPerImage: height }, { width, height, depthOrArrayLayers: 1 });
+      for (let level = 0; level < mipLevelCount; level++) {
+        const w = Math.max(1, width >> level);
+        const h = Math.max(1, height >> level);
+        const bytesPerRow = alignTo(w * 4, 256);
+        const src = levels ? levels[level] : data;
+        // writeTexture 的 bytesPerRow 必須 256 對齊；不足時補齊每一列
+        let upload = src;
+        if (bytesPerRow !== w * 4) {
+          upload = new Uint8Array(bytesPerRow * h);
+          for (let row = 0; row < h; row++) {
+            upload.set(src.subarray(row * w * 4, (row + 1) * w * 4), row * bytesPerRow);
+          }
+        }
+        device.queue.writeTexture(
+          { texture, mipLevel: level }, upload,
+          { bytesPerRow, rowsPerImage: h },
+          { width: w, height: h, depthOrArrayLayers: 1 },
+        );
+      }
       this._atlasTextures.push(texture);
-      return texture.createView();
+      return texture.createView({ baseMipLevel: 0, mipLevelCount });
     };
     // 預設 dummy：albedo 白、normal 平面 (0.5,0.5,1)、orm (AO=1, rough=1, metal=0)
     this.atlasViews = {
@@ -404,6 +476,123 @@ export class PrismRT {
       normal: make('normal', [128, 128, 255, 255]),
       orm: make('orm', [255, 255, 0, 255]),
     };
+  }
+
+  // ---------------- M12：真 IBL 預濾波 ----------------
+
+  _destroyIblResources() {
+    for (const t of this._iblTextures) t.destroy();
+    this._iblTextures = [];
+    if (this.iblPass) {
+      for (const b of this.iblPass.levelBuffers) b.destroy();
+      this.iblPass = null;
+    }
+    this.envSpecView = null;
+    this.envIrrView = null;
+  }
+
+  async _createIblResources() {
+    const device = this.device;
+    this._destroyIblResources();
+    // IBL 關閉或 PT 模式：綁定 1×1 dummy；flags bit6 保持 0，hybrid 走舊解析天空路徑
+    const dummy = device.createTexture({
+      label: 'PrismRT:iblDummy', size: [1, 1], format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture({ texture: dummy }, new Uint8Array([0, 0, 0, 0]),
+      { bytesPerRow: 256 }, { width: 1, height: 1, depthOrArrayLayers: 1 });
+    this._iblTextures.push(dummy);
+    this.envDummyView = dummy.createView();
+    this.envSpecView = this.envDummyView;
+    this.envIrrView = this.envDummyView;
+    this.envSampler = device.createSampler({
+      label: 'PrismRT:iblSampler',
+      magFilter: 'nearest', minFilter: 'nearest', mipmapFilter: 'nearest',
+      addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
+    });
+    const ibl = this.options.ibl;
+    if (this.mode !== 'hybrid' || !ibl || !ibl.enabled || !this.options.sky) {
+      this._iblDirty = false;
+      return;
+    }
+
+    const [specW, specH] = IBL_SPEC_SIZES[ibl.quality];
+    const envSpecTexture = device.createTexture({
+      label: 'PrismRT:iblEnvSpec', size: [specW, specH], format: 'rgba16float',
+      mipLevelCount: IBL_MIP_LEVELS,
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const envIrrTexture = device.createTexture({
+      label: 'PrismRT:iblEnvIrr', size: IBL_IRR_SIZE, format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this._iblTextures.push(envSpecTexture, envIrrTexture);
+    this.envSpecView = envSpecTexture.createView({ baseMipLevel: 0, mipLevelCount: IBL_MIP_LEVELS });
+    this.envIrrView = envIrrTexture.createView();
+
+    const code = await loadShader('ibl');
+    const module = await this._createModule('ibl', code);
+    const pipeline = device.createComputePipeline({
+      label: 'PrismRT:iblPrefilterPipeline',
+      layout: 'auto',
+      compute: { module, entryPoint: 'main' },
+    });
+    const layout = pipeline.getBindGroupLayout(0);
+    const levelBuffers = [];
+    const bindGroups = [];
+    const dispatchSizes = [];
+    for (let level = 0; level <= IBL_MIP_LEVELS; level++) {
+      const buf = device.createBuffer({
+        label: `PrismRT:iblDispatch${level}`, size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(buf, 0, new Uint32Array([level, IBL_MIP_LEVELS, 0, 0]));
+      levelBuffers.push(buf);
+      // storage view 僅單一 mip；最後一層用作 irradiance dispatch（該分支不寫 spec）
+      const storageView = envSpecTexture.createView({
+        baseMipLevel: Math.min(level, IBL_MIP_LEVELS - 1), mipLevelCount: 1,
+      });
+      bindGroups.push(device.createBindGroup({
+        label: `PrismRT:iblBindGroup${level}`,
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: this.paramsBuffer } },
+          { binding: 1, resource: { buffer: this.cameraBuffer } },
+          { binding: 2, resource: storageView },
+          { binding: 3, resource: this.envIrrView },
+          { binding: 4, resource: this.noiseView },
+          { binding: 5, resource: this.noiseSampler },
+          { binding: 6, resource: { buffer: buf } },
+        ],
+      }));
+      dispatchSizes.push(level < IBL_MIP_LEVELS
+        ? [Math.max(1, specW >> level), Math.max(1, specH >> level)]
+        : IBL_IRR_SIZE);
+    }
+    this.iblPass = { pipeline, levelBuffers, bindGroups, dispatchSizes };
+    this._iblDirty = true;
+    this._iblSig = null;
+  }
+
+  /** 天空/燈光相關 FrameParams 簽章；時間（camera.time）刻意排除，IBL 保持靜態不每幀重算 */
+  _iblSignature(paramsF32) {
+    const idx = [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58];
+    let s = '';
+    for (const i of idx) s += `${paramsF32[i]},`;
+    return s;
+  }
+
+  _encodeIBL(encoder) {
+    const ibl = this.iblPass;
+    if (!ibl) return;
+    const pass = encoder.beginComputePass({ label: 'PrismRT:iblPrefilter' });
+    pass.setPipeline(ibl.pipeline);
+    for (let level = 0; level < ibl.bindGroups.length; level++) {
+      pass.setBindGroup(0, ibl.bindGroups[level]);
+      const [w, h] = ibl.dispatchSizes[level];
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1);
+    }
+    pass.end();
   }
 
   setAtlases(atlases) {
@@ -581,7 +770,7 @@ export class PrismRT {
           const triCount = I.length / 3;
           for (let t = 0; t < triCount; t++) {
             if (emissiveTris.length / 16 >= MAX_EMISSIVE_TRIS) {
-              throw new Error(`PrismRT: emissive triangle count exceeds ${MAX_EMISSIVE_TRIS}. Reduce emissive mesh triangle count or construct PrismRT with { emissiveSampling: false }`);
+              throw new Error(`PrismRT: emissive triangle count exceeds ${MAX_EMISSIVE_TRIS} (attempted ${emissiveTris.length / 16}). Reduce emissive mesh triangle count or construct PrismRT with { emissiveSampling: false }`);
             }
             const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
             p0.set(P[a], P[a + 1], P[a + 2]).applyMat4(M);
@@ -905,6 +1094,9 @@ export class PrismRT {
     if (fogOn) flags |= FRAME_FLAG.FOG;
     const sunShadowOn = this.mode === 'hybrid' && !!this.sunLight && this.sunLight.castShadow !== false;
     if (sunShadowOn) flags |= FRAME_FLAG.SUN_SHADOW;
+    // M12：IBL 僅 hybrid 有效；PT 即使設了 ibl 選項也不啟用
+    const iblOn = this.mode === 'hybrid' && !!o.ibl && o.ibl.enabled && !!this.iblPass;
+    if (iblOn) flags |= FRAME_FLAG.IBL;
     u32[0] = sampleIdx >>> 0;
     u32[1] = o.maxBounces >>> 0;
     u32[2] = lightCount >>> 0;
@@ -927,6 +1119,12 @@ export class PrismRT {
     f32[32] = W; f32[33] = H; f32[34] = this.canvas.width; f32[35] = this.canvas.height;
     f32[36] = this._emissiveTotalArea || 0; f32[37] = selectionProb; f32[38] = 0; f32[39] = 0;
     for (let i = 40; i < 64; i++) f32[i] = 0;
+    // M12：envParams @224 = (specWidth, mipCount, intensity, pad)
+    if (iblOn) {
+      f32[56] = IBL_SPEC_SIZES[o.ibl.quality][0];
+      f32[57] = IBL_MIP_LEVELS;
+      f32[58] = o.ibl.intensity;
+    }
     if (fogOn) {
       f32[40] = fogCfg.density; f32[41] = fogCfg.heightMin; f32[42] = fogCfg.heightMax; f32[43] = fogCfg.anisotropy;
       f32[44] = fogCfg.albedo[0]; f32[45] = fogCfg.albedo[1]; f32[46] = fogCfg.albedo[2]; f32[47] = 0;
@@ -991,6 +1189,7 @@ export class PrismRT {
       device.queue.writeBuffer(this.gpuBuffers.get('lights'), 0, lp.buffer);
       this._resetAccum = true;
       this._shadowDirty = true;
+      this._iblDirty = true; // 燈光/太陽方向改變 → IBL 需重算
     }
     const lightCount = lp.count;
     const emissiveCount = this._emissiveCount || 0;
@@ -1023,6 +1222,10 @@ export class PrismRT {
     if (timeChanged && (windActive || waterActive)) this._resetAccum = true;
 
     const paramsF32 = this._packParams(0, lightCount, emissiveCount, selectionProb, sunDir, sunAngularDeg, W, H);
+    if (this.iblPass) {
+      const sig = this._iblSignature(paramsF32);
+      if (sig !== this._iblSig) { this._iblSig = sig; this._iblDirty = true; }
+    }
     const paramsU32 = new Uint32Array(paramsF32.buffer, paramsF32.byteOffset, 64);
     // FrameParams 變更偵測（忽略 sampleIdx[0]、水時間[30]、viewport[32..35]）→ 執行期改 sky／clamp／maxBounces 等立即重置累積
     if (this.mode === 'pathtrace') {
@@ -1047,6 +1250,11 @@ export class PrismRT {
     const encoder = device.createCommandEncoder({ label: 'PrismRT:frame' });
     device.pushErrorScope('validation');
     const frame = { sampleIndex: sampleIdx, time: this.time, mode: this.mode, width: W, height: H, frameIndex: this._frameCount, denoiseMix: 0 };
+    // M12：天空/燈光變化時才重算 IBL（不每帧）；PT 模式不使用 IBL
+    if (this.mode === 'hybrid' && this.iblPass && this._iblDirty) {
+      this._encodeIBL(encoder);
+      this._iblDirty = false;
+    }
     if (this.mode === 'pathtrace') {
       const dn = this.options.denoise;
       const blendSamples = dn && dn.enabled ? Math.max(0, dn.blendSamples | 0) : 0;
@@ -1139,8 +1347,9 @@ export class PrismRT {
       if (this.pathTracer) this.pathTracer.destroy();
       if (this.hybrid) this.hybrid.destroy();
       if (this.blitter) this.blitter.destroy();
-      if (this.gpuBuffers) this.gpuBuffers.destroyAll();
+      if (this.gpuBuffers)       this.gpuBuffers.destroyAll();
       this._destroyAtlasTextures();
+      this._destroyIblResources();
       if (this.noiseTexture) this.noiseTexture.destroy();
       if (this.cameraBuffer) this.cameraBuffer.destroy();
       if (this.paramsBuffer) this.paramsBuffer.destroy();

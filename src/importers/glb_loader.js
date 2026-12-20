@@ -41,6 +41,7 @@ const SUPPORTED_EXTENSIONS = new Set([
   'KHR_materials_unlit',
   'KHR_lights_punctual',
   'KHR_texture_basisu',
+  'KHR_texture_transform',
   'EXT_texture_webp',
 ]);
 
@@ -64,7 +65,6 @@ const KNOWN_EXTENSIONS = new Set([
 
 const WARN = Object.freeze({
   draco: 'KHR_draco_mesh_compression is not supported; primitive skipped',
-  textureTransform: 'KHR_texture_transform is not supported; texture transform ignored',
   meshopt: 'EXT_meshopt_compression is not supported; compressed data skipped',
   gpuInstancing: 'EXT_mesh_gpu_instancing is not supported; ignored',
   noDecoder: 'no image decoder available; textures skipped',
@@ -442,7 +442,6 @@ function _emitTopLevelWarnings(ctx) {
   const notifyExtension = (ext) => {
     if (SUPPORTED_EXTENSIONS.has(ext)) return;
     if (ext === 'KHR_draco_mesh_compression') return ctx.warn(WARN.draco);
-    if (ext === 'KHR_texture_transform') return ctx.warn(WARN.textureTransform);
     if (ext === 'EXT_meshopt_compression') return ctx.warn(WARN.meshopt);
     if (ext === 'EXT_mesh_gpu_instancing') return ctx.warn(WARN.gpuInstancing);
     return _unknownExtensionWarn(ctx, ext);
@@ -513,13 +512,100 @@ function _accessorUsesMeshopt(ctx, accessorIndex) {
   return !!(bv && _isPlainObject(bv) && _isPlainObject(bv.extensions) && bv.extensions.EXT_meshopt_compression);
 }
 
+/** normalized 純量換算（與 glTF 規格一致；signed 型別下限鉗制到 -1） */
+function _normalizeComponent(v, componentType) {
+  if (componentType === 5120) return Math.max(v / 127, -1);
+  if (componentType === 5121) return v / 255;
+  if (componentType === 5122) return Math.max(v / 32767, -1);
+  if (componentType === 5123) return v / 65535;
+  if (componentType === 5125) return v / 4294967295;
+  return v;
+}
+
+/**
+ * 將 sparse.indices / sparse.values 覆寫到已讀出的 base 陣列。
+ * sparse.values 沿用 base accessor 的 componentType/type/normalized（glTF 規格），
+ * indices 只能是 UNSIGNED_BYTE/SHORT/INT；兩邊 bufferView 個別處理 byteStride/byteOffset。
+ */
+function _applySparse(ctx, acc, accessorIndex, out, comp, numComponents, count, applyNorm, elemSize) {
+  const sparse = acc.sparse;
+  if (!_isPlainObject(sparse)) throw new Error(`PrismRT: accessor ${accessorIndex} sparse must be an object`);
+  if (!Number.isInteger(sparse.count) || sparse.count < 0) {
+    throw new Error(`PrismRT: accessor ${accessorIndex} sparse.count must be a non-negative integer`);
+  }
+  const sparseCount = sparse.count;
+  const indices = sparse.indices;
+  const values = sparse.values;
+  if (!_isPlainObject(indices)) throw new Error(`PrismRT: accessor ${accessorIndex} sparse.indices must be an object`);
+  if (!_isPlainObject(values)) throw new Error(`PrismRT: accessor ${accessorIndex} sparse.values must be an object`);
+  const idxComp = COMPONENT_TYPES[indices.componentType];
+  if (!idxComp || (indices.componentType !== 5121 && indices.componentType !== 5123 && indices.componentType !== 5125)) {
+    throw new Error(`PrismRT: accessor ${accessorIndex} sparse.indices.componentType must be UNSIGNED_BYTE/SHORT/INT`);
+  }
+  if (!Number.isInteger(indices.bufferView) || indices.bufferView < 0 || indices.bufferView >= ctx.bufferViews.length) {
+    throw new Error(`PrismRT: accessor ${accessorIndex} sparse.indices.bufferView out of range [0, ${ctx.bufferViews.length})`);
+  }
+  if (!Number.isInteger(values.bufferView) || values.bufferView < 0 || values.bufferView >= ctx.bufferViews.length) {
+    throw new Error(`PrismRT: accessor ${accessorIndex} sparse.values.bufferView out of range [0, ${ctx.bufferViews.length})`);
+  }
+  const idxByteOffset = indices.byteOffset ?? 0;
+  const valByteOffset = values.byteOffset ?? 0;
+  if (!Number.isInteger(idxByteOffset) || idxByteOffset < 0) {
+    throw new Error(`PrismRT: accessor ${accessorIndex} sparse.indices.byteOffset must be a non-negative integer`);
+  }
+  if (!Number.isInteger(valByteOffset) || valByteOffset < 0) {
+    throw new Error(`PrismRT: accessor ${accessorIndex} sparse.values.byteOffset must be a non-negative integer`);
+  }
+  const idxLayout = _bufferViewLayout(ctx, indices.bufferView);
+  const valLayout = _bufferViewLayout(ctx, values.bufferView);
+  if (idxLayout.byteStride !== null && idxLayout.byteStride < idxComp.size) {
+    throw new Error(`PrismRT: bufferView ${idxLayout.index} byteStride is smaller than sparse index size ${idxComp.size}`);
+  }
+  if (valLayout.byteStride !== null && valLayout.byteStride < elemSize) {
+    throw new Error(`PrismRT: bufferView ${valLayout.index} byteStride is smaller than sparse element size ${elemSize}`);
+  }
+  const idxStride = idxLayout.byteStride ?? idxComp.size;
+  const valStride = valLayout.byteStride ?? elemSize;
+  if (sparseCount > 0) {
+    const idxNeeded = idxByteOffset + (sparseCount - 1) * idxStride + idxComp.size;
+    if (idxNeeded > idxLayout.byteLength) {
+      throw new Error(`PrismRT: accessor ${accessorIndex} sparse indices need ${idxNeeded} bytes but bufferView ${idxLayout.index} has ${idxLayout.byteLength}`);
+    }
+    const valNeeded = valByteOffset + (sparseCount - 1) * valStride + elemSize;
+    if (valNeeded > valLayout.byteLength) {
+      throw new Error(`PrismRT: accessor ${accessorIndex} sparse values need ${valNeeded} bytes but bufferView ${valLayout.index} has ${valLayout.byteLength}`);
+    }
+  }
+  const dv = ctx.getBufferViewData();
+  const idxBase = idxLayout.byteOffset + idxByteOffset;
+  const valBase = valLayout.byteOffset + valByteOffset;
+  // 先全部索引讀出並驗證，避免部分寫入後才發現非法索引
+  const targetIndices = new Uint32Array(sparseCount);
+  for (let s = 0; s < sparseCount; s++) {
+    const idx = idxComp.read(dv, idxBase + s * idxStride);
+    if (idx < 0 || idx >= count) {
+      throw new Error(`PrismRT: accessor ${accessorIndex} sparse index ${idx} at ${s} is out of range [0, ${count})`);
+    }
+    targetIndices[s] = idx;
+  }
+  for (let s = 0; s < sparseCount; s++) {
+    const itemBase = valBase + s * valStride;
+    const k = targetIndices[s] * numComponents;
+    for (let c = 0; c < numComponents; c++) {
+      let v = comp.read(dv, itemBase + c * comp.size);
+      if (applyNorm) v = _normalizeComponent(v, acc.componentType);
+      out[k + c] = v;
+    }
+  }
+}
+
 function _readAccessor(ctx, accessorIndex) {
   if (!Number.isInteger(accessorIndex) || accessorIndex < 0 || accessorIndex >= ctx.accessors.length) {
     throw new Error(`PrismRT: accessor index ${accessorIndex} out of range [0, ${ctx.accessors.length})`);
   }
   const acc = ctx.accessors[accessorIndex];
   if (!_isPlainObject(acc)) throw new Error(`PrismRT: accessor ${accessorIndex} must be an object`);
-  if (acc.sparse !== undefined && acc.sparse !== null) throw new Error(`PrismRT: sparse accessors are not supported (accessor ${accessorIndex})`);
+  const hasSparse = acc.sparse !== undefined && acc.sparse !== null;
   const comp = COMPONENT_TYPES[acc.componentType];
   if (!comp) throw new Error(`PrismRT: accessor ${accessorIndex} has unsupported componentType ${acc.componentType}`);
   const numComponents = ACCESSOR_TYPES[acc.type];
@@ -532,41 +618,41 @@ function _readAccessor(ctx, accessorIndex) {
   const elemSize = comp.size * numComponents;
   const total = count * numComponents;
   const useFloat = acc.componentType === 5126 || applyNorm;
+  let out;
   if (acc.bufferView === undefined) {
     // 無 bufferView 的 accessor 依規格初始化為 0
-    const zeros = useFloat ? new Float32Array(total) : new comp.ArrayCtor(total);
-    return { data: zeros, count, numComponents, componentType: acc.componentType, type: acc.type, normalized };
-  }
-  const layout = _bufferViewLayout(ctx, acc.bufferView);
-  const accByteOffset = acc.byteOffset ?? 0;
-  if (!Number.isInteger(accByteOffset) || accByteOffset < 0) throw new Error(`PrismRT: accessor ${accessorIndex} byteOffset must be a non-negative integer`);
-  const stride = layout.byteStride ?? elemSize;
-  if (layout.byteStride !== null && layout.byteStride < elemSize) {
-    throw new Error(`PrismRT: bufferView ${layout.index} byteStride ${layout.byteStride} is smaller than element size ${elemSize}`);
-  }
-  if (count > 0) {
-    const needed = accByteOffset + (count - 1) * stride + elemSize;
-    if (needed > layout.byteLength) {
-      throw new Error(`PrismRT: accessor ${accessorIndex} needs ${needed} bytes but bufferView ${layout.index} has ${layout.byteLength}`);
+    out = useFloat ? new Float32Array(total) : new comp.ArrayCtor(total);
+  } else {
+    const layout = _bufferViewLayout(ctx, acc.bufferView);
+    const accByteOffset = acc.byteOffset ?? 0;
+    if (!Number.isInteger(accByteOffset) || accByteOffset < 0) throw new Error(`PrismRT: accessor ${accessorIndex} byteOffset must be a non-negative integer`);
+    const stride = layout.byteStride ?? elemSize;
+    if (layout.byteStride !== null && layout.byteStride < elemSize) {
+      throw new Error(`PrismRT: bufferView ${layout.index} byteStride ${layout.byteStride} is smaller than element size ${elemSize}`);
     }
-  }
-  const dv = ctx.getBufferViewData();
-  const base = layout.byteOffset + accByteOffset;
-  const out = useFloat ? new Float32Array(total) : new comp.ArrayCtor(total);
-  let k = 0;
-  for (let i = 0; i < count; i++) {
-    const itemBase = base + i * stride;
-    for (let c = 0; c < numComponents; c++) {
-      let v = comp.read(dv, itemBase + c * comp.size);
-      if (applyNorm) {
-        if (acc.componentType === 5120) v = Math.max(v / 127, -1);
-        else if (acc.componentType === 5121) v = v / 255;
-        else if (acc.componentType === 5122) v = Math.max(v / 32767, -1);
-        else if (acc.componentType === 5123) v = v / 65535;
-        else if (acc.componentType === 5125) v = v / 4294967295;
+    if (count > 0) {
+      const needed = accByteOffset + (count - 1) * stride + elemSize;
+      if (needed > layout.byteLength) {
+        throw new Error(`PrismRT: accessor ${accessorIndex} needs ${needed} bytes but bufferView ${layout.index} has ${layout.byteLength}`);
       }
-      out[k++] = v;
     }
+    const dv = ctx.getBufferViewData();
+    const base = layout.byteOffset + accByteOffset;
+    out = useFloat ? new Float32Array(total) : new comp.ArrayCtor(total);
+    let k = 0;
+    for (let i = 0; i < count; i++) {
+      const itemBase = base + i * stride;
+      for (let c = 0; c < numComponents; c++) {
+        let v = comp.read(dv, itemBase + c * comp.size);
+        if (applyNorm) v = _normalizeComponent(v, acc.componentType);
+        out[k++] = v;
+      }
+    }
+  }
+  if (hasSparse) {
+    // 先驗證 sparse 結構（即使 base 無 bufferView 也要驗證）
+    if (!_isPlainObject(acc.sparse)) throw new Error(`PrismRT: accessor ${accessorIndex} sparse must be an object`);
+    _applySparse(ctx, acc, accessorIndex, out, comp, numComponents, count, applyNorm, elemSize);
   }
   return { data: out, count, numComponents, componentType: acc.componentType, type: acc.type, normalized };
 }
@@ -890,27 +976,90 @@ function _resolveTexture(ctx, texIndex, label) {
   return { imageIndex: source, tile: wrapS === WRAP_REPEAT && wrapT === WRAP_REPEAT };
 }
 
+/**
+ * KHR_texture_transform → affine UV 參數。
+ * 規格：matrix = T * R * S；uv' = (matrix * vec3(uv,1)).xy
+ * 展開（column-major GLSL mat3）：u' = cos*r*sx*u - sin*r*sy*v + ox；v' = sin*r*sx*u + cos*r*sy*v + oy
+ * 以 matrix=[c*sx, -s*sy, s*sx, c*sy]（列優先 2x2）+ offset 保存，供 renderer 直接套用。
+ */
+function _parseTextureTransform(texInfo, label) {
+  const ext = texInfo.extensions.KHR_texture_transform;
+  if (!_isPlainObject(ext)) throw new Error(`PrismRT: ${label} KHR_texture_transform must be an object`);
+  const offset = _numberArray(ext.offset, 2, [0, 0], `${label} KHR_texture_transform offset`);
+  const scale = _numberArray(ext.scale, 2, [1, 1], `${label} KHR_texture_transform scale`);
+  const rotation = _finite(ext.rotation, 0, `${label} KHR_texture_transform rotation`);
+  const texCoord = ext.texCoord ?? texInfo.texCoord ?? 0;
+  if (!Number.isInteger(texCoord) || texCoord < 0) {
+    throw new Error(`PrismRT: ${label} KHR_texture_transform.texCoord must be a non-negative integer`);
+  }
+  const c = Math.cos(rotation), s = Math.sin(rotation);
+  return {
+    offset,
+    scale,
+    rotation,
+    texCoord,
+    matrix: [c * scale[0], -s * scale[1], s * scale[0], c * scale[1]],
+  };
+}
+
 function _resolveTextureRef(ctx, texInfo, label) {
   if (!_isPlainObject(texInfo)) throw new Error(`PrismRT: ${label} must be a textureInfo object`);
   const texCoord = texInfo.texCoord ?? 0;
   if (!Number.isInteger(texCoord) || texCoord < 0) throw new Error(`PrismRT: ${label} texCoord must be a non-negative integer`);
-  if (texCoord !== 0) {
-    ctx.warn(`textureInfo.texCoord ${texCoord} is not supported; only TEXCOORD_0 is used; texture skipped`);
-    return null;
-  }
+  let transform = null;
   if (texInfo.extensions !== undefined) {
     if (!_isPlainObject(texInfo.extensions)) throw new Error(`PrismRT: ${label} extensions must be an object`);
-    if (texInfo.extensions.KHR_texture_transform) ctx.warn(WARN.textureTransform);
+    if (texInfo.extensions.KHR_texture_transform !== undefined && texInfo.extensions.KHR_texture_transform !== null) {
+      transform = _parseTextureTransform(texInfo, label);
+    }
     for (const key of Object.keys(texInfo.extensions)) {
       if (key === 'KHR_texture_transform') continue;
       if (!KNOWN_EXTENSIONS.has(key)) _unknownExtensionWarn(ctx, key);
     }
   }
+  // KHR_texture_transform.texCoord 可覆蓋 textureInfo.texCoord；目前僅支援 TEXCOORD_0
+  const effectiveTexCoord = transform ? transform.texCoord : texCoord;
+  if (effectiveTexCoord !== 0) {
+    ctx.warn(`textureInfo.texCoord ${effectiveTexCoord} is not supported; only TEXCOORD_0 is used; texture skipped`);
+    return null;
+  }
   const texIndex = texInfo.index;
   if (!Number.isInteger(texIndex) || texIndex < 0 || texIndex >= ctx.textures.length) {
     throw new Error(`PrismRT: ${label} texture index ${texIndex} is invalid or out of range [0, ${ctx.textures.length})`);
   }
-  return _resolveTexture(ctx, texIndex, label);
+  const ref = _resolveTexture(ctx, texIndex, label);
+  if (ref) ref.transform = transform;
+  return ref;
+}
+
+/** finalize 後把每張貼圖的 transform 寫回 material.maps[key]，並以主貼圖饋入全域 uvScale/uvOffset */
+function _applyMaterialTextureTransforms(materials, pending) {
+  for (let i = 0; i < materials.length; i++) {
+    const material = materials[i];
+    const p = pending[i] || {};
+    let primary = null;
+    for (const key of ['albedo', 'normal', 'orm', 'emissive']) {
+      const entry = p[key];
+      const map = material.maps[key];
+      const t = entry ? entry.transform : null;
+      if (map) {
+        map.uvScale = t ? t.scale.slice() : [1, 1];
+        map.uvOffset = t ? t.offset.slice() : [0, 0];
+        map.uvRotation = t ? t.rotation : 0;
+        map.uvMatrix = t ? t.matrix.slice() : [1, 0, 0, 1];
+        map.uvTexCoord = t ? t.texCoord : 0;
+        map.hasTextureTransform = !!t;
+      }
+      if (t && !primary) primary = t;
+    }
+    if (primary) {
+      // 現行 renderer 讀全域 uvParams = [uvScale.x, uvScale.y, uvOffset.x, uvOffset.y]
+      material.uvScale.set(primary.scale[0], primary.scale[1]);
+      material.uvOffset.set(primary.offset[0], primary.offset[1]);
+      material.uvMatrix = primary.matrix.slice();
+      material.uvRotation = primary.rotation;
+    }
+  }
 }
 
 async function _buildMaterial(ctx, packer, index) {
@@ -1036,7 +1185,7 @@ async function _buildMaterial(ctx, packer, index) {
       if (img) {
         const key = `albedo:${ref.imageIndex}`;
         packer.addTile('albedo', key, img);
-        pending.albedo = { role: 'albedo', key, tile: ref.tile };
+        pending.albedo = { role: 'albedo', key, tile: ref.tile, transform: ref.transform };
       }
     }
   }
@@ -1048,7 +1197,7 @@ async function _buildMaterial(ctx, packer, index) {
       if (img) {
         const key = `normal:${ref.imageIndex}`;
         packer.addTile('normal', key, img);
-        pending.normal = { role: 'normal', key, tile: ref.tile };
+        pending.normal = { role: 'normal', key, tile: ref.tile, transform: ref.transform };
       }
     }
   }
@@ -1060,7 +1209,7 @@ async function _buildMaterial(ctx, packer, index) {
       if (img) {
         const key = `emissive:${ref.imageIndex}`;
         packer.addTile('albedo', key, img);
-        pending.emissive = { role: 'albedo', key, tile: ref.tile };
+        pending.emissive = { role: 'albedo', key, tile: ref.tile, transform: ref.transform };
       }
     }
   }
@@ -1074,7 +1223,7 @@ async function _buildMaterial(ctx, packer, index) {
       const key = `orm:${occImg ? occInfo.imageIndex : 'x'}:${mrImg ? mrInfo.imageIndex : 'x'}`;
       const tile = mrImg ? mrInfo.tile : occInfo.tile;
       packer.addTile('orm', key, _combineOrm(occImg, mrImg));
-      pending.orm = { role: 'orm', key, tile };
+      pending.orm = { role: 'orm', key, tile, transform: (mrInfo && mrInfo.transform) || (occInfo && occInfo.transform) || null };
     }
   }
 
@@ -1086,7 +1235,7 @@ async function _buildMaterial(ctx, packer, index) {
     matParams.roughness = 1;
     matParams.metallic = 0;
     if (!pending.emissive && pending.albedo) {
-      pending.emissive = { role: pending.albedo.role, key: pending.albedo.key, tile: pending.albedo.tile };
+      pending.emissive = { role: pending.albedo.role, key: pending.albedo.key, tile: pending.albedo.tile, transform: pending.albedo.transform };
     }
   }
 
@@ -1505,6 +1654,47 @@ function _resolveNodeLightIndex(ctx, ext, nodeIndex, lightDefs) {
   return lightIndex;
 }
 
+/**
+ * 共享節點：遞迴複製已構建的階層物件（保留 TRS / 可見性 / userData）。
+ * geometry / material 為共享參考；場景圖單一父節點限制下，每個父節點需各自一份實例。
+ */
+function _cloneHierarchyObject(src) {
+  let clone;
+  if (src instanceof Bone) {
+    clone = new Bone(src.name);
+  } else if (src instanceof Mesh) {
+    clone = new Mesh(src.geometry, src.material, {
+      name: src.name,
+      castShadow: src.castShadow,
+      wind: src.wind,
+      water: src.water,
+    });
+    clone.morphTargets = src.morphTargets;
+    clone.morphWeights = src.morphWeights;
+  } else if (src instanceof Light) {
+    clone = new Light(src.type, {
+      name: src.name,
+      color: [src.color.x, src.color.y, src.color.z],
+      intensity: src.intensity,
+      range: src.range,
+      angle: src.angle,
+      penumbra: src.penumbra,
+      sourceRadius: src.sourceRadius,
+      castShadow: src.castShadow,
+    });
+    if (src.direction) clone.direction = src.direction.clone();
+  } else {
+    clone = new Group(src.name);
+  }
+  clone.position.copy(src.position);
+  clone.quaternion.copy(src.quaternion);
+  clone.scale.copy(src.scale);
+  clone.visible = src.visible;
+  clone.userData = { ...src.userData };
+  for (const child of src.children) clone.add(_cloneHierarchyObject(child));
+  return clone;
+}
+
 function _buildHierarchy(ctx, materials, defaultHolder, skinDefs, lightDefs) {
   const { nodes, meshes, scenes } = ctx;
   const gltfMaterialCount = ctx.materialsJson.length;
@@ -1532,6 +1722,8 @@ function _buildHierarchy(ctx, materials, defaultHolder, skinDefs, lightDefs) {
   const root = new Group(rootName);
   const visiting = new Set();
   const built = new Set();
+  // nodeIndex -> 首次構建的 Object3D；共享節點後續引用由此複製（保留 TRS）
+  const builtObjects = new Map();
   const jointNodes = new Set();
   for (const skin of skinDefs) for (const j of skin.joints) jointNodes.add(j);
 
@@ -1578,8 +1770,12 @@ function _buildHierarchy(ctx, materials, defaultHolder, skinDefs, lightDefs) {
     if (!Number.isInteger(nodeIndex) || nodeIndex < 0 || nodeIndex >= nodes.length) {
       throw new Error(`PrismRT: node index ${nodeIndex} out of range [0, ${nodes.length})`);
     }
+    // cycle 偵測優先於共享判斷：建構中就再次引用代表真的有環
     if (visiting.has(nodeIndex)) throw new Error(`PrismRT: node hierarchy contains a cycle at node ${nodeIndex}`);
-    if (built.has(nodeIndex)) throw new Error(`PrismRT: node ${nodeIndex} is referenced more than once (shared nodes are not supported)`);
+    if (builtObjects.has(nodeIndex)) {
+      // 共享節點：TRS 源自同一 node 定義故一致；場景圖僅容許單一父節點，故複製一份保留 TRS
+      return _cloneHierarchyObject(builtObjects.get(nodeIndex));
+    }
     visiting.add(nodeIndex);
     const node = nodes[nodeIndex];
     if (!_isPlainObject(node)) throw new Error(`PrismRT: node ${nodeIndex} must be an object`);
@@ -1714,6 +1910,7 @@ function _buildHierarchy(ctx, materials, defaultHolder, skinDefs, lightDefs) {
       object.add(makeLight(lightDefs[lightIndex], nodeName, nodeIndex));
     }
     if (object !== null) _applyNodeTransform(node, nodeIndex, object);
+    builtObjects.set(nodeIndex, object);
     nodeInfo.set(nodeIndex, { object, regular: regularBuilt, skinned: skinnedBuilt });
     for (const childIndex of childList) {
       const childObj = buildNode(childIndex);
@@ -1951,6 +2148,7 @@ export async function parseGLB(arrayBuffer, options = {}) {
     packer.pending.push(pending);
   }
   const atlases = packer.finalize(materials);
+  _applyMaterialTextureTransforms(materials, packer.pending);
 
   const defaultHolder = { material: null };
   const hier = _buildHierarchy(ctx, materials, defaultHolder, skinDefs, lightDefs);

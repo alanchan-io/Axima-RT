@@ -1,0 +1,41 @@
+name: PrismRT CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: verify_core
+        run: node tests/verify_core.mjs
+
+      - name: verify_m13（若存在）
+        shell: bash
+        run: |
+          if [ -f tests/verify_m13.mjs ]; then
+            node tests/verify_m13.mjs
+          else
+            echo "verify_m13.mjs not present; skipped"
+          fi
+
+      - name: verify_m14
+        run: node tests/verify_m14.mjs
+
+      - name: 打包驗證
+        shell: bash
+        run: |
+          node scripts/build.mjs
+          node scripts/bundle.mjs
+
+      - name: CPU 性能基準
+        run: node scripts/benchmark.mjs

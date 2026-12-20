@@ -15,8 +15,13 @@
   "scripts": {
     "serve": "node scripts/serve.mjs",
     "test": "node tests/verify_core.mjs",
+    "test:m13": "node tests/verify_m13.mjs",
+    "test:m14": "node tests/verify_m14.mjs",
     "build": "node scripts/build.mjs",
-    "bundle": "node scripts/bundle.mjs"
+    "bundle": "node scripts/bundle.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
+    "visual:baseline": "node scripts/visual_regression.mjs baseline",
+    "visual:compare": "node scripts/visual_regression.mjs compare"
   },
   "dependencies": {},
   "devDependencies": {}

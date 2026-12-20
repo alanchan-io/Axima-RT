@@ -259,9 +259,20 @@ export class Material {
   static fromParams(m) {
     const maps = {};
     for (const key of ['albedo', 'normal', 'orm', 'emissive']) {
-      if (m.maps[key]) maps[key] = { rect: [...m.maps[key].rect], tile: m.maps[key].tile };
+      if (m.maps[key]) {
+        const src = m.maps[key];
+        const copy = { rect: [...src.rect], tile: src.tile };
+        // M13：KHR_texture_transform 逐貼圖欄位需隨 clone 保留
+        if (src.uvScale) copy.uvScale = [...src.uvScale];
+        if (src.uvOffset) copy.uvOffset = [...src.uvOffset];
+        if (src.uvRotation !== undefined) copy.uvRotation = src.uvRotation;
+        if (src.uvMatrix) copy.uvMatrix = [...src.uvMatrix];
+        if (src.uvTexCoord !== undefined) copy.uvTexCoord = src.uvTexCoord;
+        if (src.hasTextureTransform !== undefined) copy.hasTextureTransform = src.hasTextureTransform;
+        maps[key] = copy;
+      }
     }
-    return new Material({
+    const out = new Material({
       name: m.name,
       baseColor: [m.baseColor.x, m.baseColor.y, m.baseColor.z],
       emissive: [m.emissive.x, m.emissive.y, m.emissive.z],
@@ -286,6 +297,10 @@ export class Material {
       uvScale: [m.uvScale.x, m.uvScale.y], uvOffset: [m.uvOffset.x, m.uvOffset.y],
       maps,
     });
+    // M13：glTF 載入器在 material 上附加的全域 UV transform（rotation/matrix）需隨 clone 保留
+    if (m.uvMatrix) out.uvMatrix = [...m.uvMatrix];
+    if (m.uvRotation !== undefined) out.uvRotation = m.uvRotation;
+    return out;
   }
 }
 

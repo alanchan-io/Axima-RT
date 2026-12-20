@@ -36,7 +36,7 @@ fn skyStarsRadiance(dir: vec3f, sunDir: vec3f) -> vec3f {
   let dist = length(f - starPos);
   let radius = 0.09 + 0.11 * h.z;
   let core = 1.0 - smoothstep(0.0, radius, dist);
-  let twinkle = 1.0 + twinkleAmt * sin(camera.time * (1.2 + 2.4 * h.x) + h.y * TWO_PI);
+  let twinkle = 1.0 + twinkleAmt * sin(camera.lens.z * (1.2 + 2.4 * h.x) + h.y * TWO_PI);
   let mag = 0.3 + 0.7 * h.z * h.z;
   let brightness = present * core * mag * twinkle;
   let tint = mix(vec3f(0.70, 0.82, 1.0), vec3f(1.0, 0.92, 0.80), h.x);
@@ -69,7 +69,7 @@ fn skyCloudsLayer(dir: vec3f, sunDir: vec3f) -> vec4f {
   if (horizonF <= 0.0 || density <= 0.0) {
     return vec4f(0.0);
   }
-  let drift = camera.time * params.skyClouds.w;
+  let drift = camera.lens.z * params.skyClouds.w;
   let denom = max(dir.y + 0.12, 0.06);
   let uv = dir.xz / denom * scale + vec2f(drift, 0.0);
   // 原始 FBM 分佈集中於 0.45 附近；線性擴張使 coverage 對應實際雲量

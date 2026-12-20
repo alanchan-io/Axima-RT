@@ -6,6 +6,7 @@ const INV_PI: f32 = 0.3183098861837907;
 const TWO_PI: f32 = 6.283185307179586;
 const EPS: f32 = 1e-6;
 const SKY_SCALE: f32 = 40.0;
+const ATLAS_MAX_LEVEL: i32 = 7;     // M12：atlas mip 上限（與 texture_atlas.js 的 ATLAS_MAX_MIP_LEVELS 一致）
 
 // ---------------- GPU 結構（storage / uniform） ----------------
 
@@ -103,7 +104,7 @@ struct FrameParams {       // 256 bytes
   fogAlbedo: vec4f,        // 176 fogAlbedoColor.rgb, pad
   skyClouds: vec4f,        // 192 coverage, density, scale, speed
   skyStars: vec4f,         // 208 intensity, density, twinkle, pad
-  reserved2: vec4f,        // 224
+  envParams: vec4f,        // 224 M12 IBL：faceSize, mipCount, intensity, pad
   reserved3: vec4f,        // 240
 };
 
@@ -363,10 +364,15 @@ fn powerHeuristic(nf: f32, fg: f32) -> f32 {
 
 // ---------------- Atlas 手動採樣（無 sampler、無跨 tile 滲色） ----------------
 
-fn atlasSample(tex: texture_2d<f32>, rect: vec4f, uvIn: vec2f, tile: bool) -> vec4f {
-  let dims = vec2f(textureDimensions(tex));
-  let lo = rect.xy * dims;
-  let hi = rect.zw * dims;
+/** M12：atlas 手動雙線性採樣；lod 指定 mip 層，rect 座標按級右移（textureLoad，不引 sampler） */
+fn atlasSample(tex: texture_2d<f32>, rect: vec4f, uvIn: vec2f, tile: bool, lod: i32) -> vec4f {
+  let baseDims = vec2f(textureDimensions(tex, 0));
+  let maxLod = i32(floor(log2(max(max(baseDims.x, baseDims.y), 1.0))));
+  let l = clamp(lod, 0, min(ATLAS_MAX_LEVEL, maxLod));
+  let shift = f32(1u << u32(l));
+  // rect 為 level-0 正規化座標；換到 mip 級時以 2^lod 右移，尺寸至少 1 texel
+  let lo = (rect.xy * baseDims) / shift;
+  let hi = (rect.zw * baseDims) / shift;
   let size = max(hi - lo, vec2f(1.0));
   var uvf = uvIn;
   if (tile) {
@@ -378,16 +384,16 @@ fn atlasSample(tex: texture_2d<f32>, rect: vec4f, uvIn: vec2f, tile: bool) -> ve
   let fl = floor(x);
   let f = x - fl;
   let i0 = vec2i(fl);
-  let maxI = vec2i(size) - vec2i(1, 1);
+  let maxI = max(vec2i(size) - vec2i(1, 1), vec2i(0, 0));
   let base = vec2i(lo);
   let i00 = clamp(i0, vec2i(0, 0), maxI);
   let i10 = clamp(i0 + vec2i(1, 0), vec2i(0, 0), maxI);
   let i01 = clamp(i0 + vec2i(0, 1), vec2i(0, 0), maxI);
   let i11 = clamp(i0 + vec2i(1, 1), vec2i(0, 0), maxI);
-  let c00 = textureLoad(tex, base + i00, 0);
-  let c10 = textureLoad(tex, base + i10, 0);
-  let c01 = textureLoad(tex, base + i01, 0);
-  let c11 = textureLoad(tex, base + i11, 0);
+  let c00 = textureLoad(tex, base + i00, l);
+  let c10 = textureLoad(tex, base + i10, l);
+  let c01 = textureLoad(tex, base + i01, l);
+  let c11 = textureLoad(tex, base + i11, l);
   return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 

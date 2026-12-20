@@ -3852,6 +3852,96 @@ test('M11: types 覆蓋新 builders 與 flare', () => {
   assert(/flare\??\s*:/.test(dts), 'd.ts flare option');
 });
 
+// ============ M12：Atlas mipmap + 真 IBL ============
+
+test('M12: Atlas mip 鏈（層尺寸、內缩無滲色、overflow）', () => {
+  const atlas = new TextureAtlas({ maxSize: 64, padding: 2, name: 'm12' });
+  const red = new Uint8ClampedArray(8 * 8 * 4);
+  const blue = new Uint8ClampedArray(8 * 8 * 4);
+  for (let i = 0; i < 64; i++) {
+    red.set([255, 0, 0, 255], i * 4);
+    blue.set([0, 0, 255, 255], i * 4);
+  }
+  atlas.add('a', { width: 8, height: 8, data: red });
+  atlas.add('b', { width: 8, height: 8, data: blue });
+  atlas.build();
+  const px = atlas.pixels;
+  assert(Array.isArray(px.mipLevels) && px.mipLevels.length >= 2, 'mipLevels generated');
+  assert(px.mipLevels[0] === px.data, 'level 0 is data');
+  assert(atlas.mipLevelCount === px.mipLevels.length, 'mipLevelCount getter');
+  for (let level = 0; level < px.mipLevels.length; level++) {
+    assert(px.mipLevels[level].length === Math.max(1, px.width >> level) * Math.max(1, px.height >> level) * 4, `mip ${level} size`);
+  }
+  // 每級的 tile 核心不得出現對方顏色（紅區無藍、藍區無紅）
+  const ra = atlas.getRect('a'), rb = atlas.getRect('b');
+  for (let level = 1; level < px.mipLevels.length; level++) {
+    // 低 mip 時兩 tile 會收斂到同一 texel，僅在仍可區分時檢查滲色
+    if ((rb.x >> level) <= (ra.x >> level)) continue;
+    const src = px.mipLevels[level];
+    const w = Math.max(1, px.width >> level);
+    const check = (r, noRed) => {
+      const x0 = r.x >> level, y0 = r.y >> level;
+      const x1 = Math.max(x0 + 1, (r.x + r.w) >> level);
+      const y1 = Math.max(y0 + 1, (r.y + r.h) >> level);
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const i = (y * w + x) * 4;
+        assert(!(noRed ? src[i] > 200 : src[i + 2] > 200), `mip ${level} cross-tile bleed at ${x},${y}`);
+      }
+    };
+    check(ra, false); // 紅區不得有藍
+    check(rb, true);  // 藍區不得有紅
+  }
+  assertThrows(() => new TextureAtlas({ maxSize: 64 }).add('big', { width: 65, height: 1, data: new Uint8ClampedArray(65 * 4) }), /overflow/);
+});
+
+test('M12: shader 拼接（atlas lod / ibl entry / binding 宣告）', async () => {
+  const files = readdirSync(join(ROOT, 'src/shaders')).filter((f) => f.endsWith('.wgsl'));
+  globalThis.__PRISM_INLINE_SHADERS__ = {};
+  for (const f of files) globalThis.__PRISM_INLINE_SHADERS__[f] = readFileSync(join(ROOT, 'src/shaders', f), 'utf8');
+  const { loadShader, SHADER_ENTRIES } = await import('../src/renderer/shader_loader.js');
+  assert(SHADER_ENTRIES.includes('ibl'), 'SHADER_ENTRIES includes ibl');
+
+  const common = readFileSync(join(ROOT, 'src/shaders/common.wgsl'), 'utf8');
+  assert(/fn atlasSample\([^\)]*lod:\s*i32\)/.test(common), 'atlasSample has lod: i32');
+  assert(common.includes('textureLoad(tex, base + i00, l)'), 'atlasSample textureLoad uses lod');
+  assert(common.includes('ATLAS_MAX_LEVEL'), 'atlas mip clamp constant');
+
+  const pt = await loadShader('pathtrace');
+  assert(pt.includes('atlasSample(atlasAlbedo, mat.albedoRect, uv, (texFlags & 16u) != 0u, 0)'), 'PT passes lod 0');
+  const hybrid = await loadShader('hybrid');
+  assert(hybrid.includes('atlasSampleAuto('), 'hybrid uses auto lod helper');
+  assert(hybrid.includes('gAtlasDdx = dpdx(in.uv)') && hybrid.includes('length(gAtlasDdx)'), 'hybrid helper uses dpdx at uniform flow');
+  assert(hybrid.includes('fn sampleEnv(') && hybrid.includes('textureSampleLevel(envSpec'), 'hybrid sampleEnv');
+  assert(hybrid.includes('skyPrefilterFallback') && hybrid.includes('skyDiffuseFallback'), 'hybrid fallback kept');
+  assert(hybrid.includes('params.flags.x & 64u'), 'hybrid IBL flag bit6');
+
+  const ibl = await loadShader('ibl');
+  assert(ibl.includes('struct CameraUBO') && ibl.includes('var<uniform> params: FrameParams'), 'ibl common/FrameParams');
+  assert(ibl.includes('var<uniform> camera: CameraUBO'), 'ibl CameraUBO global');
+  assert(ibl.includes('var envSpecOut: texture_storage_2d<rgba16float, write>'), 'ibl spec storage binding');
+  assert(ibl.includes('var envIrrOut: texture_storage_2d<rgba16float, write>'), 'ibl irr storage binding');
+  assert(ibl.includes('fn hammersley(') && ibl.includes('64u'), 'ibl Hammersley 64 samples');
+  assert(ibl.includes('fn skyRadiance('), 'ibl reuses skyRadiance');
+  assert(ibl.includes('fn main('), 'ibl compute entry');
+});
+
+test('M12: IBL 選項校驗、flag bit6、envParams 與 equirect 紋理建立', () => {
+  assert(GB.FRAME_FLAG.IBL === 64, 'FRAME_FLAG.IBL bit6');
+  assert(GB.FRAME_PARAM_OFFSETS.envParams === 224, 'envParams offset 224');
+  assert(GB.FRAME_PARAMS_UBO_SIZE === 256, 'FrameParams stays 256 bytes');
+  const rsrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  assert(rsrc.includes('normalizeIbl') && rsrc.includes('IBL_SPEC_SIZES'), 'renderer ibl options');
+  assert(rsrc.includes('flags |= FRAME_FLAG.IBL'), 'renderer writes ibl flag');
+  assert(rsrc.includes('f32[56] = IBL_SPEC_SIZES'), 'renderer writes envParams');
+  assert(rsrc.includes('mipLevelCount: IBL_MIP_LEVELS') && rsrc.includes('createComputePipeline'), 'renderer creates IBL mip texture + pipeline');
+  assert(rsrc.includes('_iblDirty') && rsrc.includes('_encodeIBL'), 'renderer dirty recompute');
+  const hr = readFileSync(join(ROOT, 'src/renderer/realtime_hybrid.js'), 'utf8');
+  assert(hr.includes("sampleType: 'unfilterable-float'") && hr.includes("type: 'non-filtering'"), 'hybrid env bindings');
+  assert(hr.includes('refreshEnvBindGroup') && hr.includes('_computeEnvBindKey'), 'hybrid env bind cache key');
+  const ar = readFileSync(join(ROOT, 'src/core/texture_atlas.js'), 'utf8');
+  assert(ar.includes('mipLevels') && ar.includes('ATLAS_MAX_MIP_LEVELS'), 'atlas mipLevels');
+});
+
 // ============ 主執行器 ============
 
 let current = '';

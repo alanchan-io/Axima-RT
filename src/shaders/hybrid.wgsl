@@ -16,6 +16,23 @@
 @group(0) @binding(12) var<uniform> spotShadow: SpotShadowUBO;
 @group(0) @binding(13) var spotShadowMap: texture_depth_2d_array;
 @group(0) @binding(14) var<uniform> spotLayer: SpotLayerUBO;
+// M12：真 IBL 環境貼圖（unfilterable-float，一律 textureLoad / textureSampleLevel）
+@group(0) @binding(15) var envSpec: texture_2d<f32>;
+@group(0) @binding(16) var envIrr: texture_2d<f32>;
+@group(0) @binding(17) var envSampler: sampler;
+
+// M12：導數必須在 uniform control flow 取得——fsMain 開頭寫入，atlasSampleAuto 僅讀取
+var<private> gAtlasDdx: vec2f = vec2f(0.0);
+var<private> gAtlasDdy: vec2f = vec2f(0.0);
+
+/** M12：僅 fragment 可用——由 uv 螢幕導數推導 lod 後呼叫 atlasSample（避免 vertex/compute 使用 dpdx） */
+fn atlasSampleAuto(tex: texture_2d<f32>, rect: vec4f, uvIn: vec2f, tile: bool) -> vec4f {
+  let dims = vec2f(textureDimensions(tex, 0));
+  let sz = max((rect.zw - rect.xy) * dims, vec2f(1.0));
+  let duv = max(length(gAtlasDdx), length(gAtlasDdy)) * max(sz.x, sz.y);
+  let lod = clamp(i32(floor(log2(max(duv, 1e-6)))), 0, ATLAS_MAX_LEVEL);
+  return atlasSample(tex, rect, uvIn, tile, lod);
+}
 
 struct MainVSIn {
   @location(0) pos: vec3f,
@@ -273,7 +290,28 @@ fn sampleSpotShadow(worldPos: vec3f, geomN: vec3f, wi: vec3f, layer: u32, lightP
   return sum / 9.0;
 }
 
-// ---------------- 環境光近似（預濾波天空 + split-sum BRDF） ----------------
+// ---------------- 環境光近似（M12：真 IBL 預濾波 + split-sum BRDF） ----------------
+
+/** 方向 → 等距柱狀 uv（與 ibl_prefilter.wgsl 的映射一致） */
+fn dirToEquirect(dir: vec3f) -> vec2f {
+  let d = safeNormalize(dir, vec3f(0.0, 1.0, 0.0));
+  return vec2f(atan2(d.z, d.x) / TWO_PI + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
+}
+
+/** M12：由預濾波 mip 鏈取鏡面環境（mip 0 鏡像、最高 mip 近漫射）；unfilterable 貼圖用 textureSampleLevel */
+fn sampleEnv(R: vec3f, roughness: f32) -> vec3f {
+  let mipCount = max(params.envParams.y, 1.0);
+  let uv = dirToEquirect(R);
+  let lod = clamp(roughness, 0.0, 1.0) * (mipCount - 1.0);
+  let c = textureSampleLevel(envSpec, envSampler, uv, lod);
+  return max(vec3f(c.rgb), vec3f(0.0)) * max(params.envParams.z, 0.0);
+}
+
+/** M12：由低解析 irradiance 貼圖取漫射環境 */
+fn sampleIrradiance(N: vec3f) -> vec3f {
+  let c = textureSampleLevel(envIrr, envSampler, dirToEquirect(N), 0.0);
+  return max(vec3f(c.rgb), vec3f(0.0)) * max(params.envParams.z, 0.0);
+}
 
 fn fresnelSchlickRoughness(cosTheta: f32, f0: vec3f, roughness: f32) -> vec3f {
   let c = clamp(1.0 - cosTheta, 0.0, 1.0);
@@ -290,8 +328,8 @@ fn envBRDFApprox(roughness: f32, NoV: f32) -> vec2f {
   return vec2f(-1.04, 1.04) * a004 + r.zw;
 }
 
-// 以多點天空取樣模擬粗糙度模糊（IBL 預濾波近似）
-fn skyPrefilter(dir: vec3f, N: vec3f, roughness: f32) -> vec3f {
+// 舊解析天空多點取樣（flags bit6 = 0 的回退路徑）
+fn skyPrefilterFallback(dir: vec3f, N: vec3f, roughness: f32) -> vec3f {
   let sharp = skyRadiance(dir);
   let r = clamp(roughness, 0.0, 1.0);
   if (r < 0.02) {
@@ -304,8 +342,8 @@ fn skyPrefilter(dir: vec3f, N: vec3f, roughness: f32) -> vec3f {
   return mix(sharp, soft, clamp(r * r * 0.9 + r * 0.25, 0.0, 1.0));
 }
 
-// 半球漫射近似（5 點取樣，含 skyGround 地平線處理）
-fn skyDiffuse(N: vec3f) -> vec3f {
+// 舊半球漫射近似（5 點取樣，含 skyGround 地平線處理）
+fn skyDiffuseFallback(N: vec3f) -> vec3f {
   let up = vec3f(0.0, 1.0, 0.0);
   let refUp = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.95);
   let t1 = safeNormalize(cross(refUp, N), vec3f(1.0, 0.0, 0.0));
@@ -316,6 +354,25 @@ fn skyDiffuse(N: vec3f) -> vec3f {
   let d = skyRadiance(safeNormalize(N * 0.75 + t2 * 0.45 + up * 0.3, up));
   let e = skyRadiance(safeNormalize(N * 0.75 - t2 * 0.45 + up * 0.3, up));
   return c * 0.4 + (a + b + d + e) * 0.15;
+}
+
+fn iblEnabled() -> bool {
+  return (params.flags.x & 64u) != 0u;
+}
+
+/** 統一入口：IBL 開時走預濾波環境貼圖，關時回退解析天空 */
+fn skyPrefilter(dir: vec3f, N: vec3f, roughness: f32) -> vec3f {
+  if (iblEnabled()) {
+    return sampleEnv(dir, roughness);
+  }
+  return skyPrefilterFallback(dir, N, roughness);
+}
+
+fn skyDiffuse(N: vec3f) -> vec3f {
+  if (iblEnabled()) {
+    return sampleIrradiance(N);
+  }
+  return skyDiffuseFallback(N);
 }
 
 fn shadeGlassPath(s: Surface) -> vec4f {
@@ -361,6 +418,9 @@ fn shadeGlassPath(s: Surface) -> vec4f {
 
 @fragment
 fn fsMain(in: MainVSOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4f {
+  // M12：在 uniform control flow 取得 uv 導數，供 atlasSampleAuto 推算 mip lod
+  gAtlasDdx = dpdx(in.uv);
+  gAtlasDdy = dpdy(in.uv);
   var geomN = safeNormalize(in.worldNormal, vec3f(0.0, 1.0, 0.0));
   // 鏡像（負行列式）實例的纏繞反向，需以 detSign 修正翻面判斷
   if (isFront != (in.detSign > 0.0)) {

@@ -46,7 +46,7 @@ src/builders/arch_builder.js / hard_surface_builder.js / botany_builder.js / env
 src/builders/east_asian_builder.js / city_builder.js / landscape_builder.js  （M11：五重塔/寺廟/鳥居/拱橋/石燈籠；格構塔/樓宇/路燈；山體）
 src/importers/obj_loader.js / glb_loader.js
 src/exporters/glb_exporter.js  exportGLB（場景 → GLB 2.0）
-src/shaders/common.wgsl / procedural.wgsl / bsdf.wgsl / bvh.wgsl / pathtrace.wgsl / denoise_atrous.wgsl / blit.wgsl / bloom.wgsl / flare.wgsl / hybrid.wgsl / hybrid_ao.wgsl / hybrid_composite.wgsl
+src/shaders/common.wgsl / procedural.wgsl / bsdf.wgsl / bvh.wgsl / pathtrace.wgsl / denoise_atrous.wgsl / blit.wgsl / bloom.wgsl / flare.wgsl / ibl_prefilter.wgsl / hybrid.wgsl / hybrid_ao.wgsl / hybrid_composite.wgsl
 src/renderer/renderer.js       PrismRT 主類別（device、swapchain、場景上傳、雙模式切換、hooks、dispose）
 src/renderer/shader_loader.js  WGSL 匯入解析、拼接、自訂程序化片段注入
 src/renderer/path_tracer.js    PT compute、累積 ping-pong、降噪鏈、BlitPass
@@ -162,7 +162,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | offset | 欄位 | 說明 |
 |---|---|---|
 | 0 | info (vec4u)：sampleIndex, maxBounces, lightCount, emissiveCount | sampleIndex 從 0 起算 |
-| 16 | flags (vec4u)：flags, seed, rrStartBounce, pad | flags：bit0 windEnabled、bit1 skyEnabled、bit2 emissiveNEE、bit3 waterEnabled、bit4 fogEnabled（§7 介質霧）、bit5 sunShadowEnabled（hybrid 方向光陰影貼圖有效；關閉時 `sampleSunShadow` 回傳 1） |
+| 16 | flags (vec4u)：flags, seed, rrStartBounce, pad | flags：bit0 windEnabled、bit1 skyEnabled、bit2 emissiveNEE、bit3 waterEnabled、bit4 fogEnabled（§7 介質霧）、bit5 sunShadowEnabled（hybrid 方向光陰影貼圖有效；關閉時 `sampleSunShadow` 回傳 1）、bit6 iblEnabled（M12 hybrid 真 IBL；PT 不套用） |
 | 32 | clamp (vec4f)：clampIndirect, clampRadiance, rrFactor, pad | ≤0 表示停用 |
 | 48 | skySun (vec4f)：sunDirToSun.xyz, sunAngularRadiusDeg | 指向太陽的單位向量 |
 | 64 | skyParams (vec4f)：rayleigh, mie, mieG, intensity | |
@@ -173,9 +173,10 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 | 144 | emissive (vec4f)：totalArea, selectionProb, pad, pad | selectionProb = 每條路徑選擇發光體 NEE 的機率 |
 | 160 | misc (vec4f)：fogDensity, fogHeightMin, fogHeightMax, fogAnisotropy | 均勻介質霧（水平 slab y∈[heightMin, heightMax]，σ_t = fogDensity；anisotropy = HG g）；未啟用時為 0 |
 | 176 | fogAlbedo (vec4f)：fogAlbedoColor.rgb, pad | 介質散射 albedo（ω ∈ [0,1]³；0 = 純吸收） |
-| 192 | skyClouds (vec4f)：coverage, density, scale, speed | 程序化雲層（`skyRadiance`；coverage ≤ 0 停用；speed 與 `camera.time` 相乘） |
+| 192 | skyClouds (vec4f)：coverage, density, scale, speed | 程序化雲層（`skyRadiance`；coverage ≤ 0 停用；speed 與 `camera.lens.z` 相乘） |
 | 208 | skyStars (vec4f)：intensity, density, twinkle, pad | 星空（intensity ≤ 0 停用；僅太陽低於地平線時可見） |
-| 224..256 | reserved (2×vec4f) | 0 |
+| 224 | envParams (vec4f)：faceSize, mipCount, intensity, pad | M12 IBL：預濾波 cubemap 單面尺寸、mip 數、強度（hybrid 用） |
+| 240 | reserved3 (vec4f) | 0 |
 
 ### 4.9 ShadowUBO（uniform，64 bytes）
 | offset | 欄位 |
@@ -239,7 +240,7 @@ WGSL 儲存緩衝區元素對齊皆為 16 bytes。以下 offset 單位為 byte�
 
 ## 5. WGSL 組裝、Binding 與全域符號契約
 
-- WGSL 無 include：`shader_loader.js` 以固定順序**拼接**：`common.wgsl` →（自訂程序化片段注入處）→ `procedural.wgsl` → `bsdf.wgsl` →（PT 才加）`bvh.wgsl` → entry 檔（`pathtrace.wgsl` / `hybrid.wgsl`）。`denoise_atrous.wgsl`、`blit.wgsl`、`bloom.wgsl`、`flare.wgsl`、`hybrid_ao.wgsl`、`hybrid_composite.wgsl` 只拼接 `common.wgsl` + entry。`common.wgsl` 內不得引用 `camera`／`params` 等 entry 全域（`skyRadiance` 位於 `bsdf.wgsl`、`cameraRay` 位於 `pathtrace.wgsl`）。
+- WGSL 無 include：`shader_loader.js` 以固定順序**拼接**：`common.wgsl` →（自訂程序化片段注入處）→ `procedural.wgsl` → `bsdf.wgsl` →（PT 才加）`bvh.wgsl` → entry 檔（`pathtrace.wgsl` / `hybrid.wgsl`）；IBL entry 為 `common.wgsl` + `procedural.wgsl` + `bsdf.wgsl` + `ibl_prefilter.wgsl`（bsdf 提供 `skyRadiance`）。`denoise_atrous.wgsl`、`blit.wgsl`、`bloom.wgsl`、`flare.wgsl`、`hybrid_ao.wgsl`、`hybrid_composite.wgsl` 只拼接 `common.wgsl` + entry。`common.wgsl` 內不得引用 `camera`／`params` 等 entry 全域（`skyRadiance` 位於 `bsdf.wgsl`、`cameraRay` 位於 `pathtrace.wgsl`）。
 - WGSL 模組層級宣告順序無關；共用函式（`common/procedural/bsdf.wgsl`）只能引用下列**同名全域**（由各 entry 檔以各自的 binding 編號宣告）：
   `camera: CameraUBO`、`params: FrameParams`、`materials: array<Material>`、`lights: array<Light>`、`atlasAlbedo/atlasNormal/atlasOrm: texture_2d<f32>`、`noiseTex: texture_3d<f32>`、`noiseSampler: sampler`。
 - 僅 `bvh.wgsl` 可引用：`vertices: array<Vertex>`、`triIndices: array<u32>`、`blasNodes: array<BVHNode>`、`tlasNodes: array<BVHNode>`、`instances: array<Instance>`、`emissiveTris: array<EmissiveTri>`。
@@ -288,7 +289,11 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 | 12 | `var<uniform> spotShadow: SpotShadowUBO`（主 pass 與 spot 陰影 pass 共用；`vsSpotShadow` 以 `spotLayer.layer.x` 經 helper 選矩陣；主 pass 以 `lights[i].color.w` 選矩陣） |
 | 13 | `var spotShadowMap: texture_depth_2d_array`（僅主 pass；`shadowSampler` 比較取樣，最多 4 層，由 option `spotShadowMapSize` 決定每層尺寸） |
 | 14 | `var<uniform> spotLayer: SpotLayerUBO`（僅 spot 陰影 pass；主 pass layout 不包含） |
+| 15 | `var envSpec: texture_2d<f32>`（M12 IBL GGX 預濾波 cubemap atlas；未啟用時綁定 1×1 dummy，flag bit6=0） |
+| 16 | `var envIrr: texture_2d<f32>`（M12 IBL 餘弦半球 irradiance；未啟用時綁定 1×1 dummy） |
+| 17 | `var envSampler: sampler`（取樣 envSpec/envIrr，linear-clamp） |
 
+> M12：bindings 15/16/17 僅主 pass 使用（陰影/spot/SSAO/composite layout 不含）。`IBL` 關閉時三者綁定 1×1 dummy、`params.flags` bit6=0，`hybrid.wgsl` 走 `skyPrefilterFallback` / `skyDiffuseFallback` 舊路徑。
 - 陰影 pass 專用 layout（`shadowLayout`）：bindings 0、1、11、12、14（vertex 可見）。`vsShadow` 為方向光正交陰影（讀 ShadowUBO）；`vsSpotShadow` 為 spot 透視陰影（以 `spotLayer.layer.x` 取 `SpotShadowUBO.m0..m3` 中對應矩陣，clip = matrix·worldPos）。
 - `vsDepth`：與 `vsMain` 相同的頂點位移（含 windSway）與 CameraUBO 投影，輸出僅 `@builtin(position)`，供 SSAO 深度預處理（1× depth32float）。
 - 方向光陰影貼圖僅對應 `lights[0]`（renderer 保證 `sunLight` 排在最前），且僅當 `params.flags` bit5 有效時使用；其餘 directional 光無陰影。spot 光當 `color.w >= 0` 時以對應層 PCF 取樣。
@@ -322,6 +327,8 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 - 有界迴圈（FBM octave ≤ 8、BVH stack `array<u32, 64>`、lights ≤ 64、自訂程序化固定運算量）；禁止遞迴（WGSL 也不支援）。
 - 所有除法、`normalize`、`sqrt` 需防呆（`max(x, 1e-8)`、`safeNormalize`）；最終顏色必須以 `sanitizeColor`（或 `select`/`isNan`/`isInf` 等價方式）清洗，嚴禁 NaN 污染累積。
 - `textureSampleLevel` 僅用於 `noiseTex`（含 sampler）；Atlas 一律 `textureLoad` + 手動 wrap/clamp（見 §6）。
+- M12：`common.wgsl` 的 `atlasSample(tex, rect, uv, tile, lod: i32)` 第五參數為 mip 層；compute / ibl entry 補 `lod = 0`，hybrid fragment 改呼叫 `atlasSampleAuto`（以 `dpdx`/`dpdy` 計演 LOD 並轉整數 clamp 至 `[0, mipLevelCount-1]`）。
+- M12 WGSL entry `ibl`：`common.wgsl + procedural.wgsl + bsdf.wgsl + ibl_prefilter.wgsl`（需 `skyRadiance` 與 `buildSurface`），compute 8×8×1；specular 為 equirectangular 環境圖 GGX Hammersley 64 樣本多 mip，irradiance 為 32×16、9 樣本餘弦半球積分；輸出 `clamp(sanitizeColor(...), 0, 60000)`。
 - 不依賴任何 optional feature（float32-filterable、subgroups、f16 等）。
 
 ### 5.6 hybrid_ao.wgsl（compute 8×8×1，entry `main`；與 `common.wgsl` 拼接）
@@ -373,7 +380,7 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 - 每張 tile 四周 padding ≥ 2 texel；`uvRect = {u0,v0,u1,v1}` 正規化座標（v 向下，row 0 為 v=0，不做 flip）。
 - 三張圖集：`albedo`（Albedo + Emissive，sRGB bytes，shader 內手動解碼）、`normal`（切線空間）、`orm`（R=AO, G=roughness, B=metallic）。
 - Shader 採樣契約（`common.wgsl` 的 `atlasSample`）：tile 座標 `uv = uv * uvScale + uvOffset`；tile=true 時 `t = fract(uv)`、否則 `clamp(uv, 0, 1)`；以 texel 中心內縮做手動雙線性（4 次 `textureLoad`，座標 clamp 在 `[rect.x+0.5, rect.x+w-0.5]` 內），永不跨 tile 滲色。
-- 不生成 mipmap（PT 以亞像素抖動累積抗鋸齒；hybrid 以 4x MSAA 輔助）。此為已知限制，需在 README 記載。
+- M12 mip 鏈：`build()` 後產生完整 mip chain（每級 2×2 box downsample，級數 `mipLevelCount = floor(log2(max(w,h)))+1`，上限 `ATLAS_MAX_MIP_LEVELS`）；每張 tile 在各級依 `uvRect` 內縮 1 texel 再 downsample，避免跨 tile 滲色。`pixels` 攜帶 `mipLevels[]`（每級 `{ data, width, height }`），renderer 逐級以 `writeTexture` 上傳。Shader 端以 `atlasSample(..., lod)` / `atlasSampleAuto` 取樣（見 §5.5）；PT 固定 lod=0（亞像素抖動累積抗鋸齒），hybrid 以導數自動選級並輔以 4x MSAA。
 
 ## 7. BVH / 射線規則
 
@@ -430,12 +437,13 @@ G-Buffer 輸出：`gbufNormalDepth = (N世界.x, N世界.y, N世界.z, 線性深
 ### 8.5 物理天空（`bsdf.wgsl` 的 `skyRadiance`；因依賴 `params`，與 `cameraRay` 一併移出 `common.wgsl` 以保持 denoise/blit 僅拼 common 即可編譯）
 Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧化至 `skyGround` 色）；`|dir − sunDir| < sunAngularRadius` 的太陽盤面在 `skyRadiance` 回傳 0（粗糙/漫反射 NEE 由解析燈處理避免重複）；`params.flags bit1` 關閉時不貢獻。另提供 `sunDiscRadiance(dir) -> vec3f`（同檔）：當 `skyEnabled()`（`params.flags bit1`）且 `skySun.w > 0`、`lights[0].lightType == 0u`，`c = dot(safeNormalize(dir), safeNormalize(skySun.xyz))` 落在盤面半角 `halfAngle = radians(skySun.w)` 時回傳 `lights[0].color.rgb / (π · max(sin²(halfAngle), 1e-8)) · smoothstep(cosA − 0.0015, cosA + 0.0005, c)`（`cosA = cos(halfAngle)`；徑向邊緣抗鋸齒，盤外 0），與解析方向光 NEE 能量一致。
 **程序化雲層與星空（M11，同檔 `skyRadiance` 內、受 `params.flags bit1` 控制）：**
-- 雲層（`params.skyClouds = (coverage, density, scale, speed)`，`coverage > 0` 啟用）：將視線方向投影至雲平面 `uv = dir.xz / max(dir.y + 0.12, 0.06) · scale + vec2(camera.time · speed, 0)`（或等效天穹投影），以 `noiseTex` 取 2–3 層 FBM（octave ≤ 5，time 漂移）得密度 `d`；`cover = smoothstep(1 - coverage - 0.15, 1 - coverage + 0.25, d) · smoothstep(0.02, 0.18, dir.y) · clamp(density, 0, 2)`；著色：`ambient` 取天空基部色（地平附近 `skyGround`/天頂平均），朝太陽方向取樣密度梯度或 `pow(max(dot(dir, sunDir), 0), 4)` 作前向散射亮邊；`lit = ambient + lights[0].color.rgb · 0.06 · sunTint`（`sunTint` 隨 `sunDir.y` 由暖橙轉白，太陽低於地平線時轉為暗藍灰）；`col = mix(col, cloudColor, clamp(cover, 0, 1))`。夜間（`sunDir.y < -0.05`）雲呈暗冷灰藍，不發光。
-- 星空（`params.skyStars = (intensity, density, twinkle, pad)`，`intensity > 0` 啟用）：以方向向量量化至 3D 細胞格（尺度 ~ density·160），每格以 hash 決定是否存在星點與亮度（`pow(hash, 6..10)`），距格中心角度小者形成星點（`smoothstep` 半徑 ~0.03 格），亮度 × `intensity` × `twinkle` 隨 `camera.time` 閃爍；再乘 `nightFactor = smoothstep(0.05, -0.15, sunDir.y)`（太陽低於地平線才出現）與 `smoothstep(0.0, 0.12, dir.y)`（地平線以下淡出）；星色偏冷白/淡藍黃隨 hash 微調。
+- 雲層（`params.skyClouds = (coverage, density, scale, speed)`，`coverage > 0` 啟用）：將視線方向投影至雲平面 `uv = dir.xz / max(dir.y + 0.12, 0.06) · scale + vec2(camera.lens.z · speed, 0)`（或等效天穹投影），以 `noiseTex` 取 2–3 層 FBM（octave ≤ 5，time 漂移）得密度 `d`；`cover = smoothstep(1 - coverage - 0.15, 1 - coverage + 0.25, d) · smoothstep(0.02, 0.18, dir.y) · clamp(density, 0, 2)`；著色：`ambient` 取天空基部色（地平附近 `skyGround`/天頂平均），朝太陽方向取樣密度梯度或 `pow(max(dot(dir, sunDir), 0), 4)` 作前向散射亮邊；`lit = ambient + lights[0].color.rgb · 0.06 · sunTint`（`sunTint` 隨 `sunDir.y` 由暖橙轉白，太陽低於地平線時轉為暗藍灰）；`col = mix(col, cloudColor, clamp(cover, 0, 1))`。夜間（`sunDir.y < -0.05`）雲呈暗冷灰藍，不發光。
+- 星空（`params.skyStars = (intensity, density, twinkle, pad)`，`intensity > 0` 啟用）：以方向向量量化至 3D 細胞格（尺度 ~ density·160），每格以 hash 決定是否存在星點與亮度（`pow(hash, 6..10)`），距格中心角度小者形成星點（`smoothstep` 半徑 ~0.03 格），亮度 × `intensity` × `twinkle` 隨 `camera.lens.z` 閃爍；再乘 `nightFactor = smoothstep(0.05, -0.15, sunDir.y)`（太陽低於地平線才出現）與 `smoothstep(0.0, 0.12, dir.y)`（地平線以下淡出）；星色偏冷白/淡藍黃隨 hash 微調。
 - 使用處不變：PT 天空逃逸 `skyRadiance(rd)`（含雲/星）依 `lastSpecular` 加 `sunDiscRadiance`；hybrid `fsSky` = `skyRadiance(dir) + sunDiscRadiance(dir)`；`sky` 選項關閉（flags bit1 = 0）時雲與星皆不貢獻。renderer `sky.clouds = false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 }`（驗證：coverage ∈ [0,1]、density/speed finite ≥ 0、scale 為有限數且 > 0）、`sky.stars = false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 }`（intensity/density/twinkle finite ≥ 0）；未啟用時天空槽寫 0。使用處：PT 天空逃逸當 `lastSpecular`（primary 射線初始為 true＝相機直視；鏡面反射後仍為 true；漫反射彈跳或介質霧散射後為 false）時加上 `skyRadiance(rd) + sunDiscRadiance(rd)`，非鏡面逃逸只加 `skyRadiance`（G-Buffer 天空 albedo 仍只存 `skyRadiance`）；hybrid `fsSky` 加上 `sunDiscRadiance(dir)`。renderer 僅在存在有效方向光（`sunLight` 且 intensity > 0）時傳入 `sky.sunAngularRadius`，否則傳 0（天空以 `skyRadiance` 自身太陽輝光顯示，不挖黑盤）。同檔另提供介質霧相位函式：`phaseHG(cosTheta, g) -> f32 = (1−g²)/(4π·(1+g²−2g·cosθ)^1.5)`（`g` clamp 至 ±0.95）與 `sampleHG(g, u1, u2) -> vec3f`（回傳區域座標 +Z 為主軸的取樣方向，呼叫端以 `buildONB(rd)` 轉世界座標）。
 
 ### 8.6 Hybrid 環境光、陰影與 SSAO（`hybrid.wgsl` + `hybrid_ao.wgsl` + `hybrid_composite.wgsl`）
-- 環境光（IBL 近似）：`skyPrefilter(R, N, roughness)` 以多點天空取樣模擬粗糙度模糊；鏡面用 `fresnelSchlickRoughness` + Karis `envBRDFApprox(f0, roughness, NoV)` split-sum 近似；漫射用 `skyDiffuse(N)`（5 點半球取樣，含 `skyGround` 地平線處理）；整體乘 `ao · skyVis`（`skyVis` 由方向光陰影可見度近似室內遮蔽）。
+- 環境光（M12 真 IBL，僅 hybrid，`params.flags` bit6=1）：renderer 以 `ibl_prefilter.wgsl` 從 `skyRadiance`（解析天空，靜態、時間排除於簽章外）預濾波出 equirectangular GGX 光譜（Hammersley 64 樣本、多 mip）與 32×16 irradiance（9 樣本餘弦半球），寫入 bindings 15/16；着色時 `sampleEnv(R, roughness)` 取 specular、`sampleIrradiance(N)` 取 diffuse，鏡面用 `fresnelSchlickRoughness` + Karis `envBRDFApprox` split-sum；整體乘 `ao · skyVis`。
+- 向後相容：`ibl` 關閉（flag bit6=0）時，`skyPrefilterFallback(R,N,roughness)` / `skyDiffuseFallback(N)` 走 M11 解析天空多點取樣舊路徑，bindings 15/16/17 綁定 1×1 dummy。
 - 陰影：方向光正交 PCF（3×3）僅作用於 `lights[0]` 且需 flags bit5；spot 光以透視 shadow map（每盞一層，3×3 PCF + 法線偏移）作用於 `shadowLayer ≥ 0` 的燈；point 光無陰影。
 - SSAO（renderer option `ssao: { enabled: true, radius: 0.5, intensity: 0.85, bias: 0.025, power: 1.5 }`，可設 `false` 停用）：順序為 深度預處理（opaque，1× depth32float）→ AO compute（12 樣本半球核，深度重建法線）→ 主 HDR pass → composite（`rgb · mix(1, ao, intensity)`）→ blit。SSAO 為螢幕空間近似，乘於最終 HDR 顏色（含直接光與透明像素後方）；天空像素 AO = 1。
 
@@ -617,7 +625,10 @@ Rayleigh + Mie 單散射解析近似（Zenith 角、HG Mie 相位、地平線霧
 ## 12. 已知近似與限制（必須同步記載於 README / API.md）
 - WebGPU 無硬體光追：軟體 BVH；PT 為漸進累積，內顯上高解析度需數秒～數十秒收斂。
 - SSS、Dispersion、多散射能量補償、Wind（射線位移）、Thin translucency、À-Trous 皆為近似。
-- Atlas 無 mipmap；hybrid 無陰影的點光（spot 最多 4 盞有陰影）、無真實折射（以 Fresnel 反射 + alpha 混合近似）、無物理景深；SSAO 為螢幕空間近似（僅 opaque 深度、乘於最終顏色）；hybrid 環境光為解析天空多點取樣近似（無 HDRI/預濾波 cubemap IBL）。
+- Atlas 現已生成 mip 鏈（M12）；PT 仍以亞像素抖動累積抗鋸齒，hybrid 以 4x MSAA + mip 自動選級。hybrid 無陰影的點光（spot 最多 4 盞有陰影）、無真實折射（以 Fresnel 反射 + alpha 混合近似）、無物理景深；SSAO 為螢幕空間近似（僅 opaque 深度、乘於最終顏色）；hybrid 環境光 IBL 由解析天空預濾波而來（非外部 HDRI），僅靜態、不隨時間/場景動態更新；PT 不套用 IBL。
+- M13 glTF `KHR_texture_transform` 的 scale/offset/rotation 已解析並存入 `material.uvMatrix` / `uvRotation` 與 `maps[key].uv*`；renderer/shader 現階段僅消費全域 `uvScale/uvOffset`（即 scale+offset 生效），rotation 數據保留於材質但未參與 GPU 取樣（已知限制）。
+- M13 膠囊-AABB 重疊與膠囊碰撞解析為沿線段取樣近似（`samples` 越大越精確），非解析解。
+- M14 LOD 為獨立 CPU 模組，renderer 尚未自動消費；需由应用每幀對 `LODGroup.update(camera.position, frustum)` 並套用回 mesh。視覺回歸腳本需 Playwright + Chrome（環境未安裝時給提示，不自動安裝）。
 - glTF：靜態網格（TRIANGLES）、PNG/JPEG/WebP 與未壓縮 RGBA8 KTX2 貼圖、OPAQUE/BLEND（MASK 降級）；動畫、蒙皮（CPU LBS）、morph target、`KHR_materials_*`（transmission/volume/ior/clearcoat/sheen/unlit/emissive_strength）與 `KHR_lights_punctual` 已支援；不支援 Draco、meshopt、block-compressed 或 Basis/UASTC KTX2（需 `decodeKtx2` hook）、非 TRIANGLES primitive、相機、`KHR_texture_transform`（記 warning 或跳過）。
 - OBJ：MTL 顏色/純量與 `map_Kd`/`map_Ke`/`map_Bump`/`map_Ns`/`map_Pr` 貼圖（需瀏覽器影像解碼器或 `loadTexture` hook）；其餘貼圖與未知指令記入 warnings。
 - 動畫、蒙皮、morph target 以 CPU 更新幾何後由呼叫端 `renderer.markDirty()` 重新上傳 GPU（無 GPU skinning）；大量頂點即時蒙皮效能有限。

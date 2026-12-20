@@ -102,6 +102,10 @@ export class HybridPass {
         { binding: 11, visibility: vf(), buffer: { type: 'uniform' } },
         { binding: 12, visibility: vf(), buffer: { type: 'uniform' } },
         { binding: 13, visibility: fs(), texture: { sampleType: 'depth', viewDimension: '2d-array' } },
+        // M12：IBL 環境貼圖（unfilterable-float，shader 內以 textureLoad / textureSampleLevel 讀取）
+        { binding: 15, visibility: fs(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        { binding: 16, visibility: fs(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        { binding: 17, visibility: fs(), sampler: { type: 'non-filtering' } },
       ],
     });
     this.pipelineLayout = device.createPipelineLayout({ label: 'PrismRT:hybridPipelineLayout', bindGroupLayouts: [this.layout] });
@@ -289,6 +293,19 @@ export class HybridPass {
     }
   }
 
+  /** M12：bind group 快取 key 含 env view（以物件識別比較），IBL 開關或重建時自動更新 */
+  _computeEnvBindKey() {
+    const r = this.r;
+    return [r.envSpecView || r.envDummyView, r.envIrrView || r.envDummyView, r.envSampler];
+  }
+
+  refreshEnvBindGroup() {
+    const key = this._computeEnvBindKey();
+    const prev = this._envBindKey;
+    if (this.bindGroup && prev && prev.length === key.length && key.every((v, i) => v === prev[i])) return;
+    this.createBindGroup();
+  }
+
   createBindGroup() {
     const r = this.r;
     const device = r.device;
@@ -310,8 +327,12 @@ export class HybridPass {
         { binding: 11, resource: { buffer: this.shadowBuffer } },
         { binding: 12, resource: { buffer: this.spotShadowBuffer } },
         { binding: 13, resource: this.spotShadowView },
+        { binding: 15, resource: r.envSpecView || r.envDummyView },
+        { binding: 16, resource: r.envIrrView || r.envDummyView },
+        { binding: 17, resource: r.envSampler },
       ],
     });
+    this._envBindKey = this._computeEnvBindKey();
     this.shadowBindGroups = [];
     for (let k = 0; k < SPOT_SHADOW_COUNT; k++) {
       this.shadowBindGroups.push(device.createBindGroup({
@@ -537,6 +558,7 @@ export class HybridPass {
     const { width: W, height: H } = this.size;
     const msaa = r.options.msaa;
     const ctx = { device: r.device, encoder, renderer: r, frame };
+    this.refreshEnvBindGroup(); // M12：env view 變化時重建 bind group
 
     if (r._shadowDirty) {
       this.updateShadowUBO();

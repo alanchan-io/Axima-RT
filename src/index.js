@@ -13,6 +13,8 @@ export * from './core/animation.js';
 export * from './core/skinning.js';
 export * from './core/raycaster.js';
 export * from './core/frustum.js';
+export * from './core/collision.js';
+export { LODLevel, LODGroup, registerLOD, getLOD, createLOD, listLODs } from './core/lod.js';
 
 export * from './builders/arch_builder.js';
 export * from './builders/hard_surface_builder.js';

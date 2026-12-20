@@ -301,7 +301,7 @@ export const SPOT_LAYER_UBO_SIZE: 16;
 export const SSAO_PARAMS_UBO_SIZE: 64;
 export const NOISE_VOLUME_SIZE: 64;
 export const MAX_LIGHTS: 64;
-export const MAX_EMISSIVE_TRIS: 8192;
+export const MAX_EMISSIVE_TRIS: 65536;
 
 export const VERTEX_OFFSETS: Readonly<{ pos: 0; normal: 16; tangent: 32; uv: 48 }>;
 export const BVH_NODE_OFFSETS: Readonly<{ bmin: 0; leftFirst: 12; bmax: 16; count: 28 }>;
@@ -1888,6 +1888,13 @@ export interface FlareOptions {
   tint?: [number, number, number];
 }
 
+/** M12：混合模式 image-based lighting；false 停用、true 用預設值，或完整選項 */
+export interface IBLOptions {
+  enabled?: boolean;
+  quality?: 'low' | 'medium' | 'high';
+  intensity?: number;
+}
+
 export interface RendererOptions {
   mode?: RenderMode;
   exposure?: number;
@@ -1912,6 +1919,8 @@ export interface RendererOptions {
   bloom?: BloomOptions | false;
   /** 螢幕空間星芒眩光（flare.wgsl，PT 與 hybrid 共用 blit） */
   flare?: FlareOptions | false;
+  /** M12：真 IBL（僅 hybrid）；false 停用、true 用預設值 */
+  ibl?: IBLOptions | boolean;
   /** hybrid 逐 draw 世界 AABB 視錐體剔除（預設 true） */
   frustumCulling?: boolean;
   msaa?: 1 | 2 | 4;
@@ -1977,6 +1986,8 @@ export interface ResolvedRendererOptions {
   ssao: Required<SsaoOptions> | false;
   bloom: Required<BloomOptions> | false;
   fog: Required<FogOptions> | false;
+  /** M12：解析後的 IBL 設定（false 或完整必要欄位） */
+  ibl: false | Required<IBLOptions>;
   frustumCulling: boolean;
   msaa: 1 | 2 | 4;
   autoResize: boolean;
@@ -2042,3 +2053,186 @@ export class PrismRT {
   removePassHook(stage: PassHookStage, fn: PassHookFn): this;
   dispose(): void;
 }
+
+// ============================================================================
+// Collision — src/core/collision.js (M13)
+// ============================================================================
+
+/** { min, max } 盒狀輸入；亦接受 AABB 實例 */
+export interface BoxInput {
+  min: Vec3Input;
+  max: Vec3Input;
+}
+export interface AabbShape extends BoxInput {
+  type?: 'aabb';
+}
+export interface SphereShape {
+  type?: 'sphere';
+  center: Vec3Input;
+  radius: number;
+}
+export interface CapsuleShape {
+  type?: 'capsule';
+  a: Vec3Input;
+  b: Vec3Input;
+  radius: number;
+}
+/** 省略 type 時依欄位推斷：min/max → aabb、center → sphere、a/b → capsule */
+export type CollisionShape = AabbShape | SphereShape | CapsuleShape;
+export type CollisionBox = BoxInput | AABB;
+
+export interface CollisionProxy {
+  object: Object3D;
+  instanceId: number | null;
+  box: AABB;
+}
+
+export interface SweepOptions {
+  maxDistance?: number;
+  recursive?: boolean;
+  near?: number;
+}
+
+/** sweepSphere 最近命中；字段與 RaycasterHit 對齊 */
+export interface SweepHit {
+  distance: number;
+  point: Vec3;
+  normal: Vec3;
+  object: Object3D;
+  faceIndex: number;
+  instanceId: number | null;
+  uv: [number, number] | null;
+}
+
+export function aabbOverlap(a: CollisionBox, b: CollisionBox): boolean;
+export function sphereOverlap(a: SphereShape, b: SphereShape): boolean;
+export function capsuleOverlap(a: CapsuleShape, b: CapsuleShape): boolean;
+export function sphereAabbOverlap(sphere: SphereShape, box: CollisionBox): boolean;
+export function capsuleSphereOverlap(capsule: CapsuleShape, sphere: SphereShape): boolean;
+/** 取樣近似；samples 越大越精確 */
+export function capsuleAabbOverlap(capsule: CapsuleShape, box: CollisionBox, samples?: number): boolean;
+/** 依形狀類型自動派遣；options.samples 供 capsule-aabb 使用 */
+export function overlap(a: CollisionShape, b: CollisionShape, options?: { samples?: number }): boolean;
+
+export interface CollisionWorldOptions {
+  [key: string]: unknown;
+}
+
+/** 由 Scene / Object3D 集合建立 AABB proxy；每次 update() 重算 */
+export class CollisionWorld {
+  constructor(objects?: Object3D | Object3D[], options?: CollisionWorldOptions);
+  objects: Object3D[];
+  proxies: CollisionProxy[];
+  version: number;
+  update(): this;
+  query(box: CollisionBox, out?: CollisionProxy[]): CollisionProxy[];
+  readonly count: number;
+}
+
+export function createCollisionWorld(objects: Object3D | Object3D[], options?: CollisionWorldOptions): CollisionWorld;
+export function sweepSphere(
+  origin: Vec3Input,
+  direction: Vec3Input,
+  radius: number,
+  objects: Object3D | Object3D[],
+  options?: SweepOptions,
+): SweepHit | null;
+
+export interface ResolveOptions {
+  iterations?: number;
+  skin?: number;
+}
+
+export interface SphereResolveResult {
+  position: Vec3;
+  contacts: number;
+}
+
+export interface CapsuleResolveOptions extends ResolveOptions {
+  /** 沿線段取樣數（>= 2）；預設 3 */
+  samples?: number;
+}
+
+export interface CapsuleResolveResult {
+  a: Vec3;
+  b: Vec3;
+  radius: number;
+  contacts: number;
+}
+
+export function resolveSphere(
+  position: Vec3Input,
+  radius: number,
+  worldOrObjects: CollisionWorld | Object3D | Object3D[],
+  options?: ResolveOptions,
+): SphereResolveResult;
+/** 取樣近似：沿線段推球後平均位移套用至兩端點 */
+export function resolveCapsule(
+  capsule: CapsuleShape,
+  worldOrObjects: CollisionWorld | Object3D | Object3D[],
+  options?: CapsuleResolveOptions,
+): CapsuleResolveResult;
+
+// ============================================================================
+// LOD — src/core/lod.js (M14)
+// ============================================================================
+
+export interface LODLevelOptions {
+  geometry: Geometry;
+  /** 切換至此關卡的最小相機距離（升序）；預設 0 */
+  distance?: number;
+  name?: string;
+}
+
+export class LODLevel {
+  constructor(params: LODLevelOptions);
+  geometry: Geometry;
+  name: string;
+  distance: number;
+  readonly version: number;
+  readonly triangleCount: number;
+  getBounds(): AABB;
+}
+
+export interface LODGroupOptions {
+  name?: string;
+  position?: Vec3Input;
+  /** Object3D-like（具 getWorldPosition 或 position） */
+  object?: Object3D | null;
+  levels?: Array<LODLevel | LODLevelOptions>;
+}
+
+export interface LODUpdateResult {
+  level: LODLevel;
+  index: number;
+  distance: number;
+  culled: boolean;
+  visible: boolean;
+}
+
+/** 依相機距離選級 + M10 Frustum 視錐剔除；純 CPU，不碰渲染器 */
+export class LODGroup {
+  constructor(options?: LODGroupOptions);
+  name: string;
+  position: Vec3;
+  object: Object3D | null;
+  visible: boolean;
+  levels: LODLevel[];
+  addLevel(level: LODLevel | LODLevelOptions): LODLevel;
+  clearLevels(): this;
+  setPosition(p: Vec3Input): this;
+  getWorldPosition(target?: Vec3): Vec3;
+  distanceTo(cameraPosition: Vec3Input): number;
+  getBounds(target?: AABB): AABB;
+  getWorldBounds(target?: AABB): AABB;
+  select(cameraPosition: Vec3Input): LODLevel;
+  update(cameraPosition: Vec3Input, frustum?: Frustum | null): LODUpdateResult;
+  /** duck-typing：設定 mesh.geometry 與 mesh.visible */
+  applyTo(mesh: { geometry: Geometry; visible: boolean }, cameraPosition: Vec3Input, frustum?: Frustum | null): LODUpdateResult;
+}
+
+export type LODFactory = (options?: Record<string, unknown>) => LODGroup;
+export function registerLOD(name: string, factory: LODFactory): LODFactory;
+export function getLOD(name: string): LODFactory;
+export function createLOD(name: string, options?: Record<string, unknown>): LODGroup;
+export function listLODs(): string[];

@@ -48,7 +48,7 @@ import {
 
 ## 2. GPU 常數與工具（`src/core/gpu_buffer.js`）
 
-- Stride／大小常數：`VERTEX_STRIDE(64)`、`BVH_NODE_STRIDE(32)`、`INSTANCE_STRIDE(128)`、`MATERIAL_STRIDE(320)`、`LIGHT_STRIDE(64)`、`EMISSIVE_TRI_STRIDE(64)`、`CAMERA_UBO_SIZE(128)`、`FRAME_PARAMS_UBO_SIZE(256)`、`SHADOW_UBO_SIZE(64)`、`DENOISE_PARAMS_UBO_SIZE(64)`、`BLIT_PARAMS_UBO_SIZE(64)`、`SPOT_SHADOW_COUNT(4)`、`MAX_SPOT_SHADOWS(4)`、`SPOT_SHADOW_UBO_SIZE(256)`、`SPOT_LAYER_UBO_SIZE(16)`、`SSAO_PARAMS_UBO_SIZE(64)`、`MAX_LIGHTS(64)`、`MAX_EMISSIVE_TRIS(8192)`、`NOISE_VOLUME_SIZE(64)`。
+- Stride／大小常數：`VERTEX_STRIDE(64)`、`BVH_NODE_STRIDE(32)`、`INSTANCE_STRIDE(128)`、`MATERIAL_STRIDE(320)`、`LIGHT_STRIDE(64)`、`EMISSIVE_TRI_STRIDE(64)`、`CAMERA_UBO_SIZE(128)`、`FRAME_PARAMS_UBO_SIZE(256)`、`SHADOW_UBO_SIZE(64)`、`DENOISE_PARAMS_UBO_SIZE(64)`、`BLIT_PARAMS_UBO_SIZE(64)`、`SPOT_SHADOW_COUNT(4)`、`MAX_SPOT_SHADOWS(4)`、`SPOT_SHADOW_UBO_SIZE(256)`、`SPOT_LAYER_UBO_SIZE(16)`、`SSAO_PARAMS_UBO_SIZE(64)`、`MAX_LIGHTS(64)`、`MAX_EMISSIVE_TRIS(65536)`、`NOISE_VOLUME_SIZE(64)`。
 - Offset 表：`VERTEX_OFFSETS、BVH_NODE_OFFSETS、INSTANCE_OFFSETS、MATERIAL_OFFSETS、LIGHT_OFFSETS、EMISSIVE_TRI_OFFSETS、CAMERA_OFFSETS、FRAME_PARAM_OFFSETS（含 misc@160、fogAlbedo@176）、SHADOW_UBO_OFFSETS、DENOISE_PARAM_OFFSETS、BLIT_PARAM_OFFSETS、SSAO_PARAM_OFFSETS`。
 - 位元旗標：`TEX_FLAG`（ALBEDO/NORMAL/ORM/EMISSIVE 及 *_TILE）、`MATERIAL_FLAG`（DOUBLE_SIDED）、`INSTANCE_FLAG`（WIND、WATER、EMISSIVE_LISTED）、`FRAME_FLAG`（WIND、SKY、EMISSIVE_NEE、WATER、FOG、SUN_SHADOW）。
 - `alignTo(n, alignment)`、`assertAlignment(offset, alignment, label)`、`nextPowerOfTwo(n)`。
@@ -143,11 +143,12 @@ atlas.add('wood', { width, height, data: Uint8Array /* RGBA8, w*h*4 */ }); // �
 atlas.build();                         // Shelf packing（高度降序、左到右、換列）；溢出 throw 'PrismRT: TextureAtlas overflow ...'
 atlas.getRect('wood');                 // { x, y, w, h }（像素；build 前 throw）
 atlas.uvRect('wood');                  // [u0, v0, u1, v1] 正規化，v 向下
-atlas.pixels;                          // { width, height, data: Uint8ClampedArray }（build 前 null）
+atlas.pixels;                          // { width, height, data: Uint8ClampedArray, mipLevels: Uint8ClampedArray[] }（build 前 null）
+atlas.mipLevelCount;                   // build 後的 mip 層數（至少 1，上限 8）
 atlas.has('wood'); atlas.tileCount; atlas.isBuilt;
 ```
 
-`maxSize` 必須為 2 的冪且 ≥ 16；每張 tile 四周 padding ≥ 2 texel；未 build 取 rect throw。Atlas 不生成 mipmap。
+`maxSize` 必須為 2 的冪且 ≥ 16；每張 tile 四周 padding ≥ 2 texel；未 build 取 rect throw。**M12**：`build()` 後產生完整 mip 鏈（每級 2×2 box downsample，最多 8 級）；每張 tile 在各級依 `uvRect` 內縮 1 texel 再 downsample，避免跨 tile 滲色；`mipLevels[i]` 為第 i 級 RGBA8 像素（尺寸逐級減半，最小 1×1）。Shader 以 `atlasSample(..., lod)` / `atlasSampleAuto` 取樣（見 `common.wgsl`）；PT 固定 lod=0，hybrid 以導數自動選級。
 
 ---
 
@@ -280,6 +281,8 @@ renderer.onUpdate = (dt) => controls.update(dt);
 - **蒙皮**：`skins[]`（Bone joints + `SkinnedMesh`，忽略 skinned mesh 節點自身變換，`bindMatrixInverse = invert(root.matrixWorld)`）；JOINTS_0 支援 ubyte/ushort、WEIGHTS_0 支援 float 與 normalized ubyte/ushort。
 - **Morph**：`primitive.targets` → `mesh.morphTargets`、`mesh.morphWeights`（`node.weights ?? mesh.weights ?? 0`）。
 - **KHR 擴充**：`KHR_materials_emissive_strength`、`KHR_materials_transmission`、`KHR_materials_volume`（thickness/attenuation）、`KHR_materials_ior`、`KHR_materials_clearcoat`、`KHR_materials_sheen`（非零 sheenColorFactor → `sheen = 1`）、`KHR_materials_unlit`（近似：baseColor → emissive、baseColor 黑、roughness 1）、`KHR_lights_punctual`（directional/point/spot → `Light`，方向取節點世界 −Z）；未知 `extensionsUsed` 記 warning。
+- **M13 補充**：`sparse` accessor（先讀 base accessor，再以 `sparse.indices/values` 覆寫；支援 indices/values 各自的 byteOffset 與 componentType）；共享 node（同一 node 被多次引用時以 `Map<nodeIndex, Object3D>` 快取，後續引用遞迴 clone 並保留 cycle 偵測）；`KHR_texture_transform`（解析為 `u' = cos·sx·u − sin·sy·v + ox`、`v' = sin·sx·u + cos·sy·v + oy`，寫入 `material.maps[key].uvMatrix / uvRotation / uvTexCoord / hasTextureTransform` 與 `material.uvMatrix / uvRotation`，scale/offset 另寫入全域 `material.uvScale / uvOffset`）。
+  - 限制：renderer/shader 現階段僅消費全域 `uvScale/uvOffset`（scale+offset 生效）；`rotation` 數據已保留於材質但未參與 GPU 取樣。`Material.clone()` 已同步複製上述 transform 欄位。
 - 另匯出 `readKtx2(bytes) -> { width, height, vkFormat, supercompression, levelCount, levelByteOffset, levelByteLength, data, error }`（原生支援格式 data 為 RGBA8，其餘 null + error 原因）；`skins` 陣列元素為 `SkinnedMesh`。
 
 ### glb_exporter.js（`src/exporters/glb_exporter.js`）
@@ -327,6 +330,32 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 ```
 
+## 11.7 碰撞系統（`src/core/collision.js`，M13）
+
+形狀輸入接受 `AabbShape { type?:'aabb', min, max }`、`SphereShape { type?:'sphere', center, radius }`、`CapsuleShape { type?:'capsule', a, b, radius }`；省略 `type` 時依欄位推斷。座標接受 `Vec3 | [x,y,z] | {x,y,z}`。
+
+- 重疊測試：`aabbOverlap(a, b)`、`sphereOverlap(a, b)`、`capsuleOverlap(a, b)`、`sphereAabbOverlap(sphere, box)`、`capsuleSphereOverlap(capsule, sphere)`、`capsuleAabbOverlap(capsule, box, samples = 5)` -> boolean。`overlap(a, b, { samples? })` 依形狀自動派遣。
+  - 註：膠囊-AABB 與膠囊間解析採沿線段取樣近似（`samples` 越大越精確），非解析解。
+- `new CollisionWorld(objects = [], options = {})` / `createCollisionWorld(objects, options)`：由 `Object3D | Object3D[]` 建立 AABB proxy（`InstancedMesh` 逐實例；`Mesh/SkinnedMesh` 取世界 AABB）。`update() -> this`（`geometry.version` 變動自動重算）、`query(box, out = []) -> CollisionProxy[]`、`readonly count`。`CollisionProxy = { object, instanceId: number|null, box: AABB }`。
+- `sweepSphere(origin, direction, radius, objects, { maxDistance = Infinity, recursive = true, near = 0 }) -> SweepHit | null`：以 `Raycaster`/BVH 精確求交，接觸距離 = `hit.distance - radius`。`SweepHit = { distance, point, normal, object, faceIndex, instanceId, uv }`。
+- `resolveSphere(position, radius, worldOrObjects, { iterations = 4, skin = 0 }) -> { position: Vec3, contacts: number }`：球體推出 AABB。
+- `resolveCapsule(capsule, worldOrObjects, { samples = 3, iterations = 4, skin = 0 }) -> { a, b, radius, contacts }`：沿線段取樣推球後平均位移套用至兩端點（近似）。
+
+碰撞系統為純 CPU、不碰渲染器；可與 M10 `Raycaster`/`Frustum` 合用（例如以 `Frustum` 先剔除再由 `CollisionWorld.query` 取候選）。
+
+## 11.8 LOD 系統（`src/core/lod.js`，M14）
+
+依相機距離選級 + M10 視錐剔除；純 CPU、不碰渲染器。
+
+- `new LODLevel({ geometry, distance = 0, name = '' })`：`distance` 為切換至此級的最小相機距離；`readonly version / triangleCount`；`getBounds(): AABB`（随 `geometry.version` 失效重算）。
+- `new LODGroup({ name?, position?, object?, levels? })`：`addLevel(level | options)`（依 distance 升序排序）、`clearLevels()`、`setPosition(p)`、`getWorldPosition(target?)`、`distanceTo(cameraPosition)`、`getBounds(target?)`、`getWorldBounds(target?)`。
+- `select(cameraPosition) -> LODLevel`：取最後一個 `distance <= d` 的層級；全大於 `d` 時取第一層（最精細）。
+- `update(cameraPosition, frustum? = null) -> { level, index, distance, culled, visible }`：傳入 `Frustum` 時以世界 AABB 做視錐剔除。
+- `applyTo(mesh, cameraPosition, frustum?)`：duck-typing 便捷入口，設定 `mesh.geometry` 與 `mesh.visible` 後回傳同上結果。
+- 登錄表：`registerLOD(name, factory)`、`getLOD(name)`、`createLOD(name, options)`、`listLODs() -> string[]`（factory 須回傳 `LODGroup`）。
+
+> 整合提示：LOD 目前為獨立 CPU 模組，renderer 不會自動消費。每幀對每個 `LODGroup` 呼叫 `update(camera.position, frustum)`，用回傳的 `level.geometry` 渲染、`visible === false` 時跳過；`frustum` 可複用 `new Frustum().setFromProjectionMatrix(viewProjection)`。
+
 ---
 
 ## 12. Renderer（`src/renderer/*`）
@@ -345,6 +374,7 @@ const renderer = new PrismRT({
          clouds: false | { enabled: true, coverage: 0.45, density: 0.8, scale: 1.6, speed: 0.004 },
          stars: false | { enabled: true, intensity: 0.8, density: 0.6, twinkle: 0.35 } } | false,
   flare: false | { enabled: true, threshold: 1.0, strength: 0.35, arms: 6, length: 0.35, sharpness: 2.5, halo: 0.25, rotation: 0, tint: [1, 1, 1] }, // 螢幕空間星芒眩光（見 §5.9）
+  ibl: false | true | { enabled: true, quality: 'low' | 'medium' | 'high', intensity: 1.0 }, // M12 真 IBL（僅 hybrid；預設 false）
   fog: false | { enabled: true, density: 0.02, heightMin: 0, heightMax: 4, anisotropy: 0.4, albedo: [1, 1, 1] }, // PT 介質霧（水平 slab）；hybrid 不套用
   wind: { enabled: false, strength: 0.03, speed: 1.6, turbulence: 2.0 },
   water: { enabled: true, scale: 6.0, strength: 0.35 },
@@ -363,8 +393,9 @@ const renderer = new PrismRT({
 
 - `fog`：`false`（預設）停用；物件（或 `true` 使用預設值）啟用 PT 介質霧。`density` 為 extinction σ_t（≥ 0，1/m）；霧僅存在於世界 y ∈ [heightMin, heightMax]（`heightMin < heightMax`）；`anisotropy` 為 HG g ∈ (−1, 1)；`albedo` 為 3 分量 [0,1] 散射 albedo（`[0,0,0]` = 純吸收）。非法值 throw `PrismRT: fog...`。啟用時 `FrameParams.flags` bit4 與 `misc`/`fogAlbedo` 打包，PT 於自由飛行散射事件做 HG 相位 NEE，`traceShadow` 乘上解析穿透率；太陽盤面／天空逃逸語意見 AGENTS §7、§8.5。
 - `bloom`：`false` 或 `{ enabled, threshold, strength }`；`threshold`/`strength` 必須為有限且 ≥ 0 的數，否則 throw。BlitPass 先以 `bloom.wgsl` 擷取亮部並三輪可分離 Gaussian（spread 1/2/3），再於 `blit.wgsl` 以 `src + bloom · strength` 合成後套曝光與色調映射。
-- `sky.clouds`：`false` 或 `{ enabled, coverage ∈ [0,1], density ≥ 0, scale > 0, speed }`（`skyRadiance` 內程序化 FBM 雲層；白日白灰、日落暖橙粉、夜間暗藍灰；不投影）；`sky.stars`：`false` 或 `{ enabled, intensity ≥ 0, density ≥ 0, twinkle ≥ 0 }`（僅太陽低於地平線時可見的細胞雜湊星空，隨 `camera.time` 閃爍）。非法值 throw `PrismRT: sky.clouds... / sky.stars...`；打包進 `FrameParams.skyClouds @192`、`skyStars @208`。PT 與 hybrid 共用。
+- `sky.clouds`：`false` 或 `{ enabled, coverage ∈ [0,1], density ≥ 0, scale > 0, speed }`（`skyRadiance` 內程序化 FBM 雲層；白日白灰、日落暖橙粉、夜間暗藍灰；不投影）；`sky.stars`：`false` 或 `{ enabled, intensity ≥ 0, density ≥ 0, twinkle ≥ 0 }`（僅太陽低於地平線時可見的細胞雜湊星空，隨 `camera.lens.z` 閃爍）。非法值 throw `PrismRT: sky.clouds... / sky.stars...`；打包進 `FrameParams.skyClouds @192`、`skyStars @208`。PT 與 hybrid 共用。
 - `flare`：`false` 或 `{ enabled, threshold ≥ 0, strength ≥ 0, arms ∈ 2..12 整數, length ∈ (0, 0.6], sharpness ≥ 0, halo ∈ [0,1], rotation, tint:[r,g,b] }`；BlitPass 於 bloom 後以 `flare.wgsl` 產生半解析度星芒（放射狀光條＋環形光暈），於 blit 以 `+ flare · strength` 合成（`BlitParams.reserved0`）。非法值 throw `PrismRT: flare...`。
+- `ibl`（M12）：`false`（預設）停用；`true` 使用預設值（`enabled: true, quality: 'medium', intensity: 1`）；或物件 `{ enabled, quality: 'low'|'medium'|'high', intensity ≥ 0 }`。僅 hybrid 生效（PT 忽略）；以 `ibl_prefilter.wgsl` 從解析天空預濾波 GGX specular（多 mip）與 irradiance，寫入 `FrameParams.envParams @224` 並設 `flags` bit6。天空/燈光未變化時不重算（`camera.time` 刻意排除於簽章外，IBL 保持靜態）。非法值 throw `PrismRT: ibl...`。關閉時 hybrid 走 M11 解析天空取樣舊路徑。
 - `Light` 另支援 `castShadow`（預設 `true`）：決定 hybrid 方向光（`sunLight` = 首個 directional 光，排為 `lights[0]`）與 spot 光是否繪製陰影貼圖；spot 最多 4 盞（依順序配發 layer 0..3）。
 
 ### 方法與屬性
@@ -423,6 +454,10 @@ node scripts/bundle.mjs --html examples/minimal.html --out dist/minimal.standalo
 ## 15. 建置與測試
 
 - `node tests/verify_core.mjs`：CPU 契約測試（含 `src/` 零 UI 掃描、單檔 HTML 掃描與 `vm.Script` 語法驗證、`--html` 通用打包與大聲失敗）。
+- `node tests/verify_m13.mjs`：M13 glTF/碰撞契約測試；`node tests/verify_m14.mjs`：M14 LOD/工具鏈契約測試。
+- `node scripts/benchmark.mjs`（或 `npm run benchmark`）：CPU 側效能基準（BVH 建立、幾何生成、Atlas 打包、匯入解析），Node 可跑、零 npm 依賴。
+- `npm run visual:baseline` / `npm run visual:compare`（M14，`scripts/visual_regression.mjs`）：需 Playwright + Chrome；環境未安裝時列印安裝提示而不自動安裝。compare 支援 `--tolerance`、`--update`。
+- `.github/workflows/ci.yml`：Node 22 跑 `verify_core` / `verify_m13` / `verify_m14`、打包驗證與 benchmark，不依賴外部服務。
 - `node scripts/bundle.mjs`：產出 `dist/prismrt.js`、`dist/prismrt-standalone-template.html` 與 `dist/*.standalone.html`（見 §14）。
 - `node scripts/build.mjs`：相容入口（委派 `scripts/bundle.mjs --lib-only`），輸出 `dist/prismrt.js`（單檔 ESM；factory 註冊表隔離模組作用域，入口具名匯出攤平為 `export const`），並自動 `import` 驗證。
 - `node tests/verify_gpu.html`（瀏覽器）：GPU 數值回讀測試。

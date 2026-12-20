@@ -9,6 +9,42 @@
 - 所有幾何、材質、微表面紋理、舊化、植被與環境皆可程式化生成，無需外部資產
 - 所有 GPU struct byte layout、binding、材質語意以 [AGENTS.md](AGENTS.md) 為唯一事實來源；完整 API 見 [API.md](API.md)
 
+## 適用場景、優勢與缺點
+
+### 適合的場景
+
+- **程式化生成、零外部資產的視覺展示**：幾何、材質、微紋理、舊化、植被、天空皆可程式化生成，適合展示「用程式畫出寫實畫面」的技術演示、作品集、GitHub Pages 首頁。
+- **單檔離線交付**：可打包成零依賴的單一 HTML（`file://` 可開），適合傳給別人、內嵌到簡報或作為可分享的互動作品；不需要建置工具或 npm 安裝。
+- **WebGPU / 路徑追蹤教學與實驗**：原始碼即為 WebGPU Compute + WGSL 的實際範例（BVH、NEE/MIS、À-Trous、色調映射、Atlas mip、IBL 預濾波），契约集中在 `AGENTS.md`，適合作為學習或修改的起點。
+- **需要「最終畫質 + 即時預覽」雙模式的專案**：PT 負責高品質最終幀，hybrid 負責即時預覽，兩者共用材質/BxDF/圖集與緩衝，適合反覆調整場景後產圖的工作流。
+- **嵌入零依賴專案**：只要現代瀏覽器有 WebGPU，複製 `dist/prismrt.js` 即可用；不引入任何 runtime 套件。
+
+### 不適合的場景
+
+- **需要硬體光線追蹤或超大場景**：沒有硬體 RT，PT 使用 CPU SAH BVH（BLAS + TLAS）；場景過大時 BVH 建立與記憶體開銷明顯，不適合大規模場景。
+- **行動裝置 / 低功耗即時 60 FPS**：PT 為漸進累積，高解析度需數秒至數十秒收斂；hybrid 雖即時但功能較精簡；不適合要求穩定高幀率的遊戲或 AR/VR。
+- **需要完整 DCC / 通用引擎功能**：`src/` 刻意零 UI、無編輯器、無場景序列化格式；沒有關卡編輯、材質節點圖、動畫時間軸介面，需自行撰寫程式與外殼。
+- **依賴外部 HDRI / 真實折射 / 物理景深 / 全域照明的工作流**：IBL 由解析天空預濾波而來（非外部 HDRI、靜態）；玻璃為 Fresnel + alpha 混合近似；無物理景深與 GI。
+- **重型 glTF 資產管線**：不支援 Draco / meshopt / block-compressed 或 Basis/UASTC KTX2、非 TRIANGLES 圖元；`KHR_texture_transform` 的 rotation 尚未接入 GPU 取樣。
+- **需要 WebGL 回退**：僅支援 WebGPU；舊瀏覽器或無 `navigator.gpu` 環境無法使用（單檔外殼會顯示提示）。
+
+### 優點
+
+- **真正零依賴**：`package.json` dependencies 為空，不依賴 Three.js / gl-matrix / CDN；`src/` 零 DOM、零 UI。
+- **契约驅動、可維護**：所有 struct byte layout、binding、材質語意先寫入 `AGENTS.md` 再改程式，降低 GPU/CPU 不同步的風險。
+- **單檔分發**：`scripts/bundle.mjs` 把全部模組與 13 份 WGSL 內聯成單一 HTML，掃描保證零外部請求、相容 `file://`。
+- **雙模式共用同一份資料**：PT 與 hybrid 共用頂點/實例緩衝、材質、程序化與色調映射，切換成本低。
+- **程式化內容豐富**：多種幾何生成器、材質 preset、13 種程序化微紋理、舊化、日式/城市/地形 builders、雲層/星空/flare、碰撞與 LOD。
+- **完備的驗證**：CPU 契約測試（53 組）、瀏覽器 GPU 測試（19 組）、`verify_m13`/`verify_m14`、性能基準、視覺回歸框架與 CI。
+
+### 缺點
+
+- **WebGPU only**：無 WebGL fallback，browser/平台支援受限。
+- **無硬體 RT**：PT 收斂時間與場景規模正相關；CPU BVH 需隨幾何變動重建。
+- **多處近似**：SSS、色散、多散射能量補償、介質霧（單次散射 + 均勻 slab）、雲/星/flare、SSAO、玻璃折射皆為近似。
+- **無作者工具**：零 UI 設計意味著所有場景都要寫程式；d.ts 手動維護，新增公開匯出需同步更新。
+- **部分 glTF 限制**：見上「不適合的場景」；`KHR_texture_transform` rotation 與 M14 LOD 的 renderer 整合仍待完成（詳見「已知近似與限制」）。
+
 
 ## 分享與使用（單檔 HTML／GitHub Pages／函式庫）
 
@@ -64,7 +100,7 @@ node scripts/bundle.mjs
 
 ## 單一 HTML 獨立模式（Standalone）
 
-不需伺服器、不需外部 JS / CSS / WGSL 請求：整個 PrismRT 引擎（全部模組 + 12 份 WGSL）與場景程式內聯成**一個 HTML 檔**，可雙擊以 `file://` 開啟或單檔分享。`src/` 本身仍維持零 UI；WebGPU 不可用或初始化失敗時的繁體中文提示只存在於產生的 HTML 外殼。
+不需伺服器、不需外部 JS / CSS / WGSL 請求：整個 PrismRT 引擎（全部模組 + 13 份 WGSL）與場景程式內聯成**一個 HTML 檔**，可雙擊以 `file://` 開啟或單檔分享。`src/` 本身仍維持零 UI；WebGPU 不可用或初始化失敗時的繁體中文提示只存在於產生的 HTML 外殼。
 
 ```powershell
 # 一次產生 dist/prismrt.js、空白範本與 examples 全部單檔 HTML
@@ -81,11 +117,12 @@ node scripts/bundle.mjs --html examples/showcase_macro.html --out dist/showcase_
 
 | 檔案 | 說明 |
 |---|---|
-| `dist/prismrt.js` | 單檔 ESM 函式庫（多頁專案 `import` 用；156 個具名匯出、約 851 KB） |
+| `dist/prismrt.js` | 單檔 ESM 函式庫（多頁專案 `import` 用；174 個具名匯出、約 913 KB） |
 | `dist/prismrt-standalone-template.html` | 空白可複製範本：已內聯完整引擎，只改 `// === 在這裡撰寫你的 3D 場景 ===` 區塊即可開新專案 |
 | `dist/minimal.standalone.html` | `examples/minimal.html` 的單檔版 |
 | `dist/showcase_macro.standalone.html` | `examples/showcase_macro.html` 的單檔版（5 視角、快捷鍵完整保留） |
 | `dist/interior_skylight.standalone.html` | `examples/interior_skylight.html` 的單檔版（4 視角完整保留） |
+| `dist/photoreal_garden.standalone.html` | `examples/photoreal_garden.html` 的單檔版（高畫質交付場景，4 視角完整保留） |
 
 複製範本開始新專案：
 
@@ -126,12 +163,12 @@ Copy-Item dist/prismrt-standalone-template.html my_scene.html
 - Builders：`createPavilion`、`createStaircase`、`createWindowFrame`、`createWallPanel`；`createScrewGeometry`、`createScrewArray`、`createMetalPanel`、`createGlassware`；`createLeafGeometry`（恰好 8 三角、主脈 V 折 + 垂墜）、`createTree`（遞迴分枝、葉柄錨定枝條、預設 5000 葉、向陽亮綠/內層暗橄欖/約 4% 黃色老葉）、`createLeafCluster`；`createGround`、`createReflectingPool`、`createStonePath`、`createGrassPatch`
 
 ### 2. 微表面與圖集
-- `TextureAtlas`：RGBA8 Shelf Packing、padding ≥ 2 texel、溢出大聲 throw；三張圖集 albedo / normal / orm
-- Shader 端 `atlasSample` 以 4 次 `textureLoad` 手動雙線性（texel 中心內縮），支援 repeat/clamp（`tile` 旗標），永不跨 tile 滲色
+- `TextureAtlas`：RGBA8 Shelf Packing、padding ≥ 2 texel、溢出大聲 throw；三張圖集 albedo / normal / orm；**M12** 生成完整 mip 鏈（每級 2×2 box downsample、最多 8 級、tile 內縮避免滲色）
+- Shader 端 `atlasSample(..., lod)` / `atlasSampleAuto` 以 4 次 `textureLoad` 手動雙線性（texel 中心內縮），支援 repeat/clamp（`tile` 旗標），永不跨 tile 滲色；PT 固定 lod=0，hybrid 以導數自動選級
 - 可平鋪 3D 噪聲體積（`generateNoiseVolume`：低/中/高頻 FBM + Worley F1）
 - 13 種內建程序化微紋理（清水模板縫/對拉孔/砂孔、木年輪/纖維/導管、拉絲金屬、織紋、石材、瀝青、土壤、苔蘚、灰泥、葉脈/色偏、玻璃微塵水漬、陶瓷釉面、翡翠絮紋），triplanar 世界空間評估 + 微凹凸有限差分法線
 - 程序化舊化：縫隙髒污、稜角磨損、底部潮濕、刮痕；`microBump` 微凹凸
-- `parseGLB` / `loadGLB`：內嵌 PNG/JPEG/WebP 與未壓縮 RGBA8 KTX2 貼圖自動解碼並打包進三張圖集；動畫（translation/rotation/scale/weights，LINEAR/STEP/CUBICSPLINE）、蒙皮（Bone + `SkinnedMesh` CPU LBS）、morph target、`KHR_materials_*`（transmission/volume/ior/clearcoat/sheen/unlit/emissive_strength）與 `KHR_lights_punctual`（direction/point/spot 燈光）；`decodeKtx2` hook 支援壓縮 KTX2
+- `parseGLB` / `loadGLB`：內嵌 PNG/JPEG/WebP 與未壓縮 RGBA8 KTX2 貼圖自動解碼並打包進三張圖集；動畫（translation/rotation/scale/weights，LINEAR/STEP/CUBICSPLINE）、蒙皮（Bone + `SkinnedMesh` CPU LBS）、morph target、`KHR_materials_*`（transmission/volume/ior/clearcoat/sheen/unlit/emissive_strength）與 `KHR_lights_punctual`（direction/point/spot 燈光）；**M13** 另支援 sparse accessor、共享 node 與 `KHR_texture_transform`（scale/offset/rotation 解析並存入材質；rotation 尚未接入 GPU 取樣）；`decodeKtx2` hook 支援壓縮 KTX2
 - `parseOBJ` / `loadOBJ`：MTL 貼圖 `map_Kd` / `map_Ke` / `map_Bump` / `map_Ns` / `map_Pr` 自動打包進圖集（`loadTexture` hook 或瀏覽器預設解碼器）
 - `AnimationClip` / `AnimationMixer`（CUBICSPLINE Hermite、四元數 slerp、權重回寫）、`Bone` / `SkinnedMesh` / `applyMorphTargets`（CPU 變形後 `renderer.markDirty()` 重傳）
 - `exportGLB(root, { animations })`：匯出 GLB 2.0（TRS 階層、幾何、材質、`KHR_materials_*`、`KHR_lights_punctual`、動畫、InstancedMesh 展開）
@@ -152,7 +189,10 @@ Copy-Item dist/prismrt-standalone-template.html my_scene.html
 - 功率加權多解析燈 NEE（依 `luminance(light.color)` 選燈，貢獻乘 `totalPower / p_i`）
 - PT 介質霧（`fog` 選項）：水平 slab 均勻介質、自由飛行散射事件、HG 相位取樣與散射 NEE、解析穿透率乘入 `traceShadow`
 - Bloom（`bloom` 選項，PT 與 hybrid 共用）：HDR 亮部擷取（soft-knee 門檻）+ 三輪可分離 9-tap Gaussian，blit 前合成
-- Hybrid 進階：最多 4 盞 spot 透視陰影（3×3 PCF）、方向光 texel 尺度自適應偏移、SSAO（深度預處理 → 半球核 compute → composite）、多點天空取樣 IBL 近似（`skyPrefilter` / `skyDiffuse` / Karis `envBRDFApprox`）
+- Hybrid 進階：最多 4 盞 spot 透視陰影（3×3 PCF）、方向光 texel 尺度自適應偏移、SSAO（深度預處理 → 半球核 compute → composite）、**M12 真 IBL**（`ibl_prefilter.wgsl` 從解析天空預濾波 GGX specular 多 mip + irradiance，替代 M11 多點天空取樣近似；僅 hybrid）
+- **M11**：flare 螢幕空間星芒（24 步星芒 + 8 方向 halo，blit 合成）；程序化天空雲層與星空；日式/城市/地形 builders
+- **M13 碰撞系統**（`collision.js`）：AABB/球/膠囊重疊、`CollisionWorld` proxy、`sweepSphere`（Raycaster/BVH 精確求交）、`resolveSphere`/`resolveCapsule`（取樣近似）
+- **M14 LOD**（`lod.js`）：依相機距離選級 + M10 視錐剔除、純 CPU；含性能基準、視覺回歸框架與 CI
 - 方向光/點光/聚光燈/自發光面積光；薄透鏡景深（`aperture`、`focusDistance`）
 - `OrbitControls`：近裁剪自適應（`near = clamp(radius·0.05, 0.0005, baseNear)`）、速度隨半徑縮放、阻尼與 `onMacroChange` 回呼
 
@@ -163,9 +203,9 @@ Copy-Item dist/prismrt-standalone-template.html my_scene.html
 - Wind 擺動：世界空間位移（`bvh.wgsl` 的 `windOffset` 換回 local 空間與 `hybrid.wgsl` 的 `windSway` 同一公式）+ CPU AABB 外擴，無需重建 BVH 或每幀上傳實例矩陣
 - 水波紋：`waterRippleNormal` 擾動世界空間著色法線（反射/折射共用）
 - `renderer.addPassHook(stage, fn)`：`beforePathtrace / afterPathtrace / beforeDenoise / afterDenoise / beforeBlit / afterBlit / beforeShadow / beforeHybrid / afterHybrid`
-- CPU 射線拾取 `Raycaster`（BVH 快取、`setFromCamera`、Mesh/InstancedMesh/SkinnedMesh/Group 遞迴、世界法線/UV/`instanceId`）與 `Frustum`（Gribb–Hartmann 六平面剔除）
+- CPU 射線拾取 `Raycaster`（BVH 快取、`setFromCamera`、Mesh/InstancedMesh/SkinnedMesh/Group 遞迴、世界法線/UV/`instanceId`）與 `Frustum`（Gribb–Hartmann 六平面剔除）；**M13 碰撞系統**（AABB/球/膠囊、`CollisionWorld`、`sweepSphere`、`resolveSphere`/`resolveCapsule`）與 **M14 LOD**（距離選級 + 視錐剔除）
 - Hybrid 視錐體剔除（`frustumCulling` 預設開啟，逐 draw 世界 AABB；`stats.culled`／`drawCalls` 反映實際繪製）
-- TypeScript 型別宣告 `types/prismrt.d.ts`（涵蓋全部 156 個具名匯出；`package.json` `types` / `exports` 已設定）
+- TypeScript 型別宣告 `types/prismrt.d.ts`（涵蓋全部 174 個具名匯出，含 M12 IBL / M13 碰撞 / M14 LOD；`package.json` `types` / `exports` 已設定）
 
 ```js
 import { PrismRT, registerProceduralTexture } from './src/index.js';
@@ -187,22 +227,25 @@ registerProceduralTexture('honeycomb', {
 | `examples/minimal.html` | 約 40 行：混凝土地面、拉絲金屬圓角盒、翡翠花瓶、吸收玻璃球，路徑追蹤 | 滑鼠軌道控制 |
 | `examples/showcase_macro.html` | 綜合驗收：混凝土 + 木構亭、鋁框玻璃、反射水池、5000 葉樹木、石板路、草地、拉絲金屬螺絲陣列、布藝坐墊、吸收玻璃器皿 | `1`–`5` 視角（全景 / 葉片微距 / 建築接縫微距 / 金屬螺絲微距 / 玻璃水景微距）、`M` 切換 pathtrace/hybrid、`T` 循環時段、`F` 開關風、`W A S D`/方向鍵 移動、`R` 重置視角 |
 | `examples/interior_skylight.html` | 室內天窗美術館：木地板、灰泥牆、彩色牆面色溢、線性發光吊燈、拉絲金屬、翡翠 SSS、吸收玻璃器皿 | `1`–`4` 視角（全景 / 翡翠 / 玻璃器皿 / 色溢全景）、`M` 模式、`T` 時段／燈光、`R` 重置 |
+| `examples/photoreal_garden.html` | **M11–M14 高畫質交付場景**：五重塔、鳥居、紙/石燈籠、櫻花樹、常綠樹、反射水池、石板路、草地、遠山；PT 模式、AGX、8 bounces、全解析度、雲層／星空／Bloom／flare／霧／風／水波，約 69 萬三角面 | `1`–`4` 視角（全景 / 塔與櫻花 / 水面倒影 / 燈籠特寫）、`M` 切模式、`R` 重置、`F` 風 |
 
 ## 測試與驗證
 
-- `node tests/verify_core.mjs` — 44 組 CPU 契約測試：WGSL struct byte layout 對照 `gpu_buffer.js`、math、BufferWriter、material/presets/aliases/registry、scene/sockets、10 種幾何生成器（纏繞、法線、切線、曲率、倒角面積守恆、孔洞）、BVH/TLAS 對照暴力法、Atlas shelf packing/padding/overflow、noise 可平鋪性、OrbitControls（旋轉/縮放/平移/鍵盤/雙指/重置/自適應 near/dispose）、shader 組裝（含 M8 霧/太陽盤面/功率加權符號）與自訂注入、4 組 builders、OBJ/GLB importers（含 Ke 拆分、s off 平面法線、percent data URI）、Light/Material 嚴格驗證、M9 動畫/蒙皮/morph/glTF 擴充/KTX2/OBJ 貼圖/exportGLB round-trip、M10 Frustum/Raycaster/Geometry.version/hybrid 剔除契約/TypeScript d.ts 匯出覆蓋、build 產物可 import、`src/` 零 UI 污染掃描、單檔 HTML 掃描（零外部依賴 + `<script>` 逐塊 `vm.Script` 語法檢查 + 模板標記）與 `--html` 通用打包／大聲失敗測試
-- `tests/verify_gpu.html` — 17 組瀏覽器 GPU 契約測試：7 個 WGSL entry 全編譯、PT Lambert 平面解析亮度、albedo 比例與收斂、吸收玻璃 Beer-Lambert、À-Trous 降噪（高頻變異下降 + 紅藍邊界不抹除）、Hybrid HDR/陰影/MSAA/切換、Hybrid 玻璃色調、物理天空、Hybrid spot 透視陰影、SSAO、Opacity（PT 隨機覆蓋 / Hybrid 預乘混合）、Bloom、Fog 純吸收與散射、多燈功率加權 NEE、太陽盤面（PT + Hybrid）、生命週期
+- `node tests/verify_core.mjs` — 53 組 CPU 契約測試：WGSL struct byte layout 對照 `gpu_buffer.js`、math、BufferWriter、material/presets/aliases/registry、scene/sockets、10 種幾何生成器（纏繞、法線、切線、曲率、倒角面積守恆、孔洞）、BVH/TLAS 對照暴力法、Atlas shelf packing/padding/overflow、noise 可平鋪性、OrbitControls（旋轉/縮放/平移/鍵盤/雙指/重置/自適應 near/dispose）、shader 組裝（含 M8 霧/太陽盤面/功率加權符號）與自訂注入、4 組 builders、OBJ/GLB importers（含 Ke 拆分、s off 平面法線、percent data URI）、Light/Material 嚴格驗證、M9 動畫/蒙皮/morph/glTF 擴充/KTX2/OBJ 貼圖/exportGLB round-trip、M10 Frustum/Raycaster/Geometry.version/hybrid 剔除契約/TypeScript d.ts 匯出覆蓋、build 產物可 import、`src/` 零 UI 污染掃描、單檔 HTML 掃描（零外部依賴 + `<script>` 逐塊 `vm.Script` 語法檢查 + 模板標記）與 `--html` 通用打包／大聲失敗測試
+- `tests/verify_gpu.html` — 19 組瀏覽器 GPU 契約測試：9 個 WGSL entry 全編譯（含 flare / ibl）、PT Lambert 平面解析亮度、albedo 比例與收斂、吸收玻璃 Beer-Lambert、À-Trous 降噪（高頻變異下降 + 紅藍邊界不抹除）、Hybrid HDR/陰影/MSAA/切換、Hybrid 玻璃色調、物理天空、Hybrid spot 透視陰影、SSAO、Opacity（PT 隨機覆蓋 / Hybrid 預乘混合）、Bloom、Fog 純吸收與散射、多燈功率加權 NEE、太陽盤面（PT + Hybrid）、生命週期
 - `node scripts/bundle.mjs` — 產出 `dist/prismrt.js`、`dist/prismrt-standalone-template.html`、`dist/*.standalone.html` 並自動 import 驗證；`node scripts/build.mjs` 為僅打包 ESM 的相容入口
 
 ## 已知近似與限制
 
 - WebGPU 無硬體光線追蹤：使用 CPU SAH BVH（BLAS + TLAS），PT 為漸進累積；內顯高解析度需數秒至數十秒收斂
 - SSS、色散、多散射能量補償、Wind（世界空間射線位移）、薄透射、À-Trous、介質霧（單次散射 + 均勻 slab）皆為近似
-- Atlas 無 mipmap（PT 依亞像素累積抗鋸齒、hybrid 以 4x MSAA 輔助）
-- Hybrid：點光無陰影（方向光 + 最多 4 盞 spot 有 PCF 陰影）；玻璃以 Fresnel 反射 + 加權 alpha 混合近似（無真實折射/吸收路徑）；SSAO 為螢幕空間近似（僅 opaque 深度）；環境光為多點天空取樣近似（無 HDRI/預濾波 cubemap）；不套用介質霧；無物理景深、無全域照明
+- Atlas 現已生成 mip 鏈（M12）；PT 固定 lod=0 並依亞像素累積抗鋸齒，hybrid 以 4x MSAA + 導數自動選級；每級 tile 內縮避免跨 tile 滲色
+- Hybrid：點光無陰影（方向光 + 最多 4 盞 spot 有 PCF 陰影）；玻璃以 Fresnel 反射 + 加權 alpha 混合近似（無真實折射/吸收路徑）；SSAO 為螢幕空間近似（僅 opaque 深度）；M12 IBL 由解析天空預濾波而來（非外部 HDRI、僅靜態不隨時間/場景更新），PT 不套用 IBL；不套用介質霧；無物理景深、無全域照明
 - `thickness > 0` 薄片玻璃視為單一介面：封閉薄殼僅吸收一次並跳過同實例背面
 - 介質霧僅 PT：均勻水平 slab、無體積陰影貼圖（以 `traceShadow` 解析穿透率近似）、散射 NEE 僅解析燈光（發光體靠路徑命中）
-- glTF：靜態網格（TRIANGLES）、PNG/JPEG/WebP 與未壓縮 RGBA8 KTX2 內嵌貼圖、`OPAQUE` 與 `BLEND`（對應 `opacity`）；`MASK` 降級並記錄 warning；動畫、蒙皮（CPU LBS）、morph target、`KHR_materials_*` 與 `KHR_lights_punctual` 已支援；不支援 Draco / meshopt / block-compressed 或 Basis/UASTC KTX2（需 `decodeKtx2` hook）、非 TRIANGLES 圖元、相機、`KHR_texture_transform`（記 warning 或跳過）
+- glTF：靜態網格（TRIANGLES）、PNG/JPEG/WebP 與未壓縮 RGBA8 KTX2 內嵌貼圖、`OPAQUE` 與 `BLEND`（對應 `opacity`）；`MASK` 降級並記錄 warning；動畫、蒙皮（CPU LBS）、morph target、`KHR_materials_*` 與 `KHR_lights_punctual` 已支援；**M13** 另支援 sparse accessor、共享 node 與 `KHR_texture_transform`（scale/offset 生效；rotation 數據已解析並保留於材質，但未接入 GPU 取樣）；不支援 Draco / meshopt / block-compressed 或 Basis/UASTC KTX2（需 `decodeKtx2` hook）、非 TRIANGLES 圖元、相機
+- M13 碰撞：膠囊-AABB 與膠囊解析為沿線段取樣近似（`samples` 越大越精確），非解析解
+- M14 LOD：為獨立 CPU 模組，renderer 不自動消費；需应用每幀呼叫 `LODGroup.update(camera.position, frustum)` 並套用回 mesh；視覺回歸需 Playwright + Chrome（環境未安裝時給提示，不自動安裝）
 - OBJ：僅基礎 MTL（顏色與純量），貼圖與未知指令記入 `warnings`
 - 天空為解析單散射近似（非大氣路徑追蹤）；程序化雲層／星空為 `skyRadiance` 內的解析疊加近似（非體積光線行進），雲不投射陰影、不遮蔽太陽盤面；flare 為螢幕空間星芒近似（非物理鏡頭模型）；霧僅支援均勻 slab，無高度變化密度或紋理噪聲
 - 方向光為理想平行光（`sourceRadius` 保留給柔化，目前僅天空太陽盤面使用角度參數）
@@ -214,15 +257,19 @@ AGENTS.md / API.md / README.md / package.json
 scripts/serve.mjs        零依賴靜態伺服器（127.0.0.1:8765）
 scripts/bundle.mjs       零依賴打包：ESM、單檔 HTML 模板、examples standalone、--html 通用打包
 scripts/build.mjs        相容入口（委派 bundle.mjs --lib-only）
+scripts/benchmark.mjs    M14 CPU 側性能基準（Node 可跑、零依賴）
+scripts/visual_regression.mjs  M14 視覺回歸（Playwright + Chrome，需自行安裝）
 src/index.js             唯一公開入口
-src/core/                math, scene, geometry, material, texture_atlas, bvh, gpu_buffer, procedural_noise, controls
+src/core/                math, scene, geometry, material, texture_atlas, bvh, gpu_buffer, procedural_noise, controls, animation, skinning, raycaster, frustum, collision, lod
 src/builders/            arch_builder, hard_surface_builder, botany_builder, env_builder, east_asian_builder, city_builder, landscape_builder
 src/importers/           obj_loader, glb_loader
+src/exporters/           glb_exporter
 src/renderer/            renderer, path_tracer, realtime_hybrid, shader_loader
-src/shaders/             common, procedural, bsdf, bvh, pathtrace, denoise_atrous, blit, hybrid, bloom, hybrid_ao, hybrid_composite, flare (.wgsl)
-examples/                minimal.html, showcase_macro.html, interior_skylight.html
-tests/                   verify_core.mjs, verify_gpu.html, webgpu_probe.html
+src/shaders/             common, procedural, bsdf, bvh, pathtrace, denoise_atrous, blit, hybrid, bloom, hybrid_ao, hybrid_composite, flare, ibl_prefilter (.wgsl)
+examples/                minimal.html, showcase_macro.html, interior_skylight.html, photoreal_garden.html
+tests/                   verify_core.mjs, verify_m13.mjs, verify_m14.mjs, verify_gpu.html, webgpu_probe.html
+.github/workflows/ci.yml Node 22 CI：契約測試 + 打包驗證 + benchmark
 dist/prismrt.js                      單檔 ESM 產物（node scripts/bundle.mjs / build.mjs 生成）
 dist/prismrt-standalone-template.html 空白單檔範本（複製後改場景區塊即可開新專案）
-dist/*.standalone.html               範例單檔 HTML（minimal / showcase_macro / interior_skylight）
+dist/*.standalone.html               範例單檔 HTML（minimal / showcase_macro / interior_skylight / photoreal_garden）
 ```

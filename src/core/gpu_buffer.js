@@ -18,7 +18,7 @@ export const SPOT_LAYER_UBO_SIZE = 16;
 export const SSAO_PARAMS_UBO_SIZE = 64;
 export const NOISE_VOLUME_SIZE = 64;
 export const MAX_LIGHTS = 64;
-export const MAX_EMISSIVE_TRIS = 8192;
+export const MAX_EMISSIVE_TRIS = 65536;
 
 export const VERTEX_OFFSETS = { pos: 0, normal: 16, tangent: 32, uv: 48 };
 export const BVH_NODE_OFFSETS = { bmin: 0, leftFirst: 12, bmax: 16, count: 28 };
@@ -76,7 +76,7 @@ export const FRAME_PARAM_OFFSETS = {
   fogAlbedo: 176,
   skyClouds: 192,
   skyStars: 208,
-  reserved2: 224,
+  envParams: 224,  // M12：IBL（faceSize, mipCount, intensity, pad）
   reserved3: 240,
 };
 export const SHADOW_UBO_OFFSETS = { right: 0, up: 16, dir: 32, origin: 48 };
@@ -105,6 +105,7 @@ export const FRAME_FLAG = {
   WATER: 1 << 3,
   FOG: 1 << 4,
   SUN_SHADOW: 1 << 5,
+  IBL: 1 << 6,  // M12：hybrid 使用預濾波環境貼圖（IBL）而非解析天空多點取樣
 };
 
 export function alignTo(value, alignment) {

@@ -2,6 +2,9 @@
 
 import { nextPowerOfTwo } from './gpu_buffer.js';
 
+/** mip 鏈最大層數（level 0..7；與 common.wgsl 的 ATLAS_MAX_LEVEL、renderer 保持一致） */
+const ATLAS_MAX_MIP_LEVELS = 8;
+
 function isPowerOfTwo(n) {
   return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
 }
@@ -33,8 +36,10 @@ export class TextureAtlas {
 
   get tileCount() { return this._tiles.size; }
   get isBuilt() { return this._built; }
-  /** build() 完成後為 { width, height, data: Uint8ClampedArray }；未 build 前為 null */
+  /** build() 完成後為 { width, height, data, mipLevels: Uint8ClampedArray[] }；未 build 前為 null */
   get pixels() { return this._pixels; }
+  /** build() 完成後的 mip 層數（至少 1） */
+  get mipLevelCount() { return this._pixels ? this._pixels.mipLevels.length : 0; }
 
   has(key) { return this._tiles.has(key); }
 
@@ -114,8 +119,56 @@ export class TextureAtlas {
         data.set(tile.data.subarray(srcStart, srcStart + rowBytes), dstStart);
       }
     }
+
+    // M12：box downsample 產生 mip 鏈。每級直接由 level-0 取樣，
+    // 且先按 uvRect 內缩 1 texel（padding ≥ 2 保證安全邊），永不跨 tile 滲色。
+    const mipLevels = [data]; // level 0 即 data（向後相容）
+    let prevW = width, prevH = height;
+    for (let level = 1; level < ATLAS_MAX_MIP_LEVELS && (prevW > 1 || prevH > 1); level++) {
+      const dstW = Math.max(1, width >> level);
+      const dstH = Math.max(1, height >> level);
+      const scale = 1 << level;
+      const out = new Uint8ClampedArray(dstW * dstH * 4);
+      for (const tile of sorted) {
+        const r = rects.get(tile.key);
+        // level-0 的 tile 核心（內缩 1 texel，至少留 1 texel）
+        const cx0 = Math.min(r.x + 1, r.x + r.w - 1);
+        const cy0 = Math.min(r.y + 1, r.y + r.h - 1);
+        const cx1 = Math.max(cx0 + 1, r.x + r.w - 1);
+        const cy1 = Math.max(cy0 + 1, r.y + r.h - 1);
+        const dx0 = cx0 >> level;
+        const dy0 = cy0 >> level;
+        const dx1 = Math.min(Math.max(dx0 + 1, Math.ceil(cx1 / scale)), dstW);
+        const dy1 = Math.min(Math.max(dy0 + 1, Math.ceil(cy1 / scale)), dstH);
+        for (let dy = dy0; dy < dy1; dy++) {
+          const sy0 = Math.max(dy * scale, cy0);
+          const sy1 = Math.min((dy + 1) * scale, cy1);
+          for (let dx = dx0; dx < dx1; dx++) {
+            const sx0 = Math.max(dx * scale, cx0);
+            const sx1 = Math.min((dx + 1) * scale, cx1);
+            let sum0 = 0, sum1 = 0, sum2 = 0, sum3 = 0;
+            const count = Math.max(1, (sx1 - sx0) * (sy1 - sy0));
+            for (let sy = sy0; sy < sy1; sy++) {
+              for (let sx = sx0; sx < sx1; sx++) {
+                const src = (sy * width + sx) * 4;
+                sum0 += data[src]; sum1 += data[src + 1];
+                sum2 += data[src + 2]; sum3 += data[src + 3];
+              }
+            }
+            const dst = (dy * dstW + dx) * 4;
+            out[dst] = sum0 / count;
+            out[dst + 1] = sum1 / count;
+            out[dst + 2] = sum2 / count;
+            out[dst + 3] = sum3 / count;
+          }
+        }
+      }
+      mipLevels.push(out);
+      prevW = dstW; prevH = dstH;
+    }
+
     this._rects = rects;
-    this._pixels = { width, height, data };
+    this._pixels = { width, height, data, mipLevels };
     this._built = true;
     return this;
   }

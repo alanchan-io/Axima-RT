@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismRT — 寫實級日式庭園（Photoreal Garden）</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c0e; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; right: 14px; top: 12px; padding: 10px 14px; border-radius: 9px;
+    background: rgba(13, 16, 20, 0.58); color: #eef1f4;
+    font: 12px/1.62 ui-monospace, Consolas, monospace; text-align: right;
+    pointer-events: none; user-select: none; max-width: min(48vw, 440px);
+    border: 1px solid rgba(255, 255, 255, 0.09); backdrop-filter: blur(6px);
+  }
+  #hud b { color: #ffd69a; font-weight: 600; }
+  #hud .title { color: #f4e6c8; font-size: 13px; letter-spacing: .1em; }
+  #hud .hint { color: #aab4c0; }
+  #loading {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #cdd5df; font: 14px ui-monospace, Consolas, monospace; background: #0b0c0e; z-index: 5;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="hud"></div>
+<div id="loading">PrismRT 初始化中…（建構庭園、BVH 與管線）</div>
+<script type="module">
+// 寫實級日式庭園：五重塔、朱紅鳥居與紙燈籠、石燈籠、7000 瓣櫻花、常綠樹、反射水池、
+// 石板路、草地、土壤/苔蘚/花崗岩地面、遠山背景；物理天空（雲層＋星空）＋黃昏低角度太陽。
+// 快捷鍵：1–4 視角 · M 切換 pathtrace/hybrid · R 重置視角 · F 風與水波動畫。
+import {
+  PrismRT, Scene, Camera, Light, Mesh, Material, OrbitControls,
+  Vec3,
+  createBeveledBox, createCylinder,
+  createGround, createReflectingPool, createStonePath, createGrassPatch,
+  createTree, createSakuraTree,
+  createPagoda, createToriiGate, createStoneLantern, createPaperLantern,
+  createMountain,
+} from '../src/index.js';
+
+const canvas = document.getElementById('canvas');
+const hud = document.getElementById('hud');
+const loading = document.getElementById('loading');
+
+function hexToLinear(hex) {
+  const s = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return [s(((hex >> 16) & 255) / 255), s(((hex >> 8) & 255) / 255), s((hex & 255) / 255)];
+}
+
+// ---------- 材質（M11 preset ＋ 程序化微紋理／舊化） ----------
+const MAT = {
+  moss: Material.fromPreset('moss', {
+    color: 0x5c7842, roughness: 0.94, proceduralScale: 8.5, microBump: 0.007,
+    sheen: 0.38, sheenRoughness: 0.72, cavity: 0.2, dirt: 0.1,
+  }),
+  soil: Material.fromPreset('soil', {
+    color: 0x4c3e30, roughness: 0.96, proceduralScale: 7.0, microBump: 0.012,
+    cavity: 0.3, dirt: 0.22,
+  }),
+  granite: Material.fromPreset('granite', {
+    color: 0x9b9a95, roughness: 0.82, proceduralScale: 5.5, microBump: 0.004,
+    cavity: 0.18, edgeWear: 0.12, dirt: 0.16,
+  }),
+  graniteDark: Material.fromPreset('granite', {
+    color: 0x5d6265, roughness: 0.86, proceduralScale: 6.0, cavity: 0.24, dirt: 0.2,
+  }),
+  slate: Material.fromPreset('slate', {
+    color: 0x4d545a, roughness: 0.66, proceduralScale: 3.4, edgeWear: 0.2, dirt: 0.14,
+  }),
+  roof: Material.fromPreset('roofTile', {
+    color: 0x343a43, roughness: 0.44, clearcoat: 0.28, clearcoatRoughness: 0.16,
+    proceduralScale: 3.6, microBump: 0.003, cavity: 0.2, dirt: 0.18, edgeWear: 0.1,
+  }),
+  vermilion: Material.fromPreset('vermilion', {
+    color: 0xc43a20, roughness: 0.38, clearcoat: 0.55, clearcoatRoughness: 0.12,
+    proceduralScale: 2.6, edgeWear: 0.34, dirt: 0.15,
+  }),
+  plaster: Material.fromPreset('plaster', {
+    color: 0xe7dfd1, roughness: 0.9, proceduralScale: 2.4, cavity: 0.14, dirt: 0.12,
+  }),
+  darkWood: Material.fromPreset('darkWood', {
+    color: 0x3d2b20, roughness: 0.64, clearcoat: 0.14, proceduralScale: 4.2, dirt: 0.12,
+  }),
+  gold: Material.fromPreset('gold', { color: 0xcaa451, roughness: 0.34, dirt: 0.12 }),
+  bronze: Material.fromPreset('bronze', { color: 0x7d5c37, roughness: 0.46, dirt: 0.24 }),
+  water: Material.fromPreset('water', {
+    roughness: 0.014, attenuationColor: 0x789aa0, attenuationDistance: 2.4,
+  }),
+  evergreenLeaf: Material.fromPreset('leaf', {
+    color: 0x3f6c34, roughness: 0.6, translucency: 0.5, translucencyColor: 0x8fbb58,
+    subsurface: 0.2, sheen: 0.16, proceduralScale: 9.0,
+  }),
+  grass: Material.fromPreset('leaf', {
+    color: 0x6f9841, roughness: 0.78, procedural: 'none', translucency: 0.55,
+    translucencyColor: 0x9fc45c, subsurface: 0.18,
+  }),
+  paperGlow: new Material({
+    name: 'paper_lantern_warm', color: 0xff7048, emissiveColor: 0xff7048,
+    emissiveStrength: 8.0, roughness: 0.7, castShadow: false,
+  }),
+  mountain: Material.fromPreset('granite', {
+    color: 0x606c74, roughness: 0.97, proceduralScale: 2.2, dirt: 0.06,
+  }),
+};
+
+// ---------- 場景 ----------
+const scene = new Scene();
+scene.name = 'photoreal_garden';
+
+// 黃昏太陽方位（同時決定天空 sunDir；仰角 > 0 → 星空在白天自動隱藏）
+const SUN_AZ = -58, SUN_EL = 17;
+const az = (SUN_AZ * Math.PI) / 180, el = (SUN_EL * Math.PI) / 180;
+const SUN_DIR = new Vec3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+
+function thinPlate(name, width, depth, mat, y, x, z) {
+  const p = createGround({ width, depth, thickness: 0.02, bevel: 0.004, bevelSegments: 2, material: mat, y });
+  p.name = name;
+  p.position.x = x;
+  p.position.z = z;
+  scene.add(p);
+  return p;
+}
+
+// 地面：苔蘚主地坪＋土壤落葉區＋塔前花崗岩廣場（薄板微高於地坪，避免共面）
+scene.add(createGround({
+  width: 150, depth: 150, thickness: 0.6, bevel: 0.04, bevelSegments: 2, material: MAT.moss,
+}));
+thinPlate('soil_petals', 15, 13, MAT.soil, 0.012, -8.5, 5.0);
+thinPlate('pagoda_plaza', 15, 15, MAT.granite, 0.010, 4.0, -9.0);
+
+// 五重塔（主體，居中偏右；柵欄／斗拱／懸燈全開，精細屋瓦）
+const pagoda = createPagoda({
+  tiers: 5, baseWidth: 4.4, tierHeight: 2.4, baseTierHeight: 3.0, taper: 0.86,
+  roofOverhang: 1.0, roofThickness: 0.16, eaveLift: 0.38, eaveCurve: 0.24,
+  columnRadius: 0.12, railing: true, brackets: true, lanterns: true,
+  spireHeight: 5.0, core: true,
+  materials: {
+    vermilion: MAT.vermilion, darkWood: MAT.darkWood, plaster: MAT.plaster,
+    roof: MAT.roof, gold: MAT.gold, stone: MAT.graniteDark,
+    lantern: new Material({
+      name: 'pagoda_lantern', color: 0xffb060, emissiveColor: 0xffb060,
+      emissiveStrength: 4.0, roughness: 0.6, castShadow: false,
+    }),
+  },
+});
+pagoda.position.set(4.0, 0, -9.0);
+pagoda.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), -0.18);
+scene.add(pagoda);
+
+// 朱紅鳥居（前景入口）
+const torii = createToriiGate({
+  width: 4.4, height: 4.6, pillarRadius: 0.22, topBeam: 0.4,
+  materials: { vermilion: MAT.vermilion, darkWood: MAT.darkWood },
+});
+torii.position.set(-3.0, 0, 6.0);
+torii.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), 0.12);
+scene.add(torii);
+
+// 紙燈籠：懸掛於鳥居貫下（暖紅點景），含細吊繩
+const cordGeo = createCylinder({ radiusTop: 0.004, radiusBottom: 0.004, height: 0.26, radialSegments: 6 });
+for (const x of [-4.5, -3.75, -3.0, -2.25, -1.5]) {
+  const lantern = createPaperLantern({ radius: 0.15, height: 0.42, color: 0xff7048, strength: 8.0, ribs: 12 });
+  lantern.material = MAT.paperGlow;
+  lantern.position.set(x, 2.68, 6.0);
+  scene.add(lantern);
+  const cord = new Mesh(cordGeo, MAT.darkWood, { name: 'lantern_cord' });
+  cord.position.set(x, 3.0, 6.0);
+  scene.add(cord);
+}
+
+// 石燈籠：沿步道與水面分佈，內芯微弱發光
+const STONE_LANTERNS = [
+  [-5.8, 9.6, 2.3, 5.0], [-1.0, 4.6, 1.7, 3.0], [6.4, 2.2, 1.9, 3.5],
+  [7.2, -4.5, 1.6, 3.0], [0.4, -4.8, 1.5, 2.5], [-2.2, -1.5, 1.6, 2.5],
+];
+const lanterns = [];
+for (const [x, z, h, strength] of STONE_LANTERNS) {
+  const sl = createStoneLantern({
+    height: h, baseWidth: 0.62 * (h / 1.5),
+    lightColor: 0xffc070, lightStrength: strength, material: MAT.graniteDark,
+  });
+  sl.position.set(x, 0, z);
+  sl.quaternion.setFromAxisAngle(new Vec3(0, 1, 0), x * 0.7);
+  scene.add(sl);
+  lanterns.push(sl);
+}
+
+// 反射水池（置於塔前，收取塔與夕陽倒影）
+const pool = createReflectingPool({
+  width: 8.0, depth: 4.8, rimWidth: 0.28, rimHeight: 0.15, basinDepth: 0.22,
+  waterDrop: 0.035, bevel: 0.014, bevelSegments: 3,
+  rimMaterial: MAT.granite, basinMaterial: MAT.slate, waterMaterial: MAT.water,
+});
+pool.position.set(2.5, 0, 1.5);
+scene.add(pool);
+
+// 石板路：自鳥居蜿蜒繞池至塔前
+scene.add(createStonePath({
+  path: [[-4.0, 14], [-3.8, 10], [-3.2, 7], [-2.9, 4.5], [-2.4, 2], [-1.8, -0.6], [0.4, -3.2], [2.6, -5.6], [4.0, -7.4]],
+  slabWidth: 0.92, slabLength: 0.68, thickness: 0.05, gap: 0.13,
+  jitter: 0.04, rotJitter: 0.12, bevel: 0.014, bevelSegments: 2, seed: 17,
+  material: MAT.granite,
+}));
+
+// 草地：多區塊散佈（避開水池與廣場）
+const GRASS_PATCHES = [
+  [-11, -6.5, 5.0, 13.0, 900], [5.0, 11.5, 4.0, 12.5, 900],
+  [-11.5, -7.5, -8.0, 3.0, 800], [8.0, 12.5, -11.0, -2.0, 700],
+  [-3.0, 1.0, 8.0, 12.5, 600], [9.0, 13.0, -1.0, 4.0, 550],
+];
+for (const [minX, maxX, minZ, maxZ, count] of GRASS_PATCHES) {
+  scene.add(createGrassPatch({
+    bounds: { minX, maxX, minZ, maxZ }, count,
+    seed: Math.round((minX + 20) * 131 + (minZ + 20) * 17),
+    bladeHeight: 0.20, bladeWidth: 0.014, material: MAT.grass,
+  }));
+}
+
+// 櫻花：前景主樹 7000 瓣＋中景副樹 3200 瓣
+const sakuraSun = [SUN_DIR.x, SUN_DIR.y, SUN_DIR.z];
+const sakura = createSakuraTree({
+  seed: 20261220, height: 6.0, trunkRadius: 0.16, levels: 5, branchesPerLevel: 3,
+  blossomCount: 7000, blossomLength: 0.06, blossomWidth: 0.05, blossomFold: 0.3,
+  blossomDroop: 0.22, crownSpread: 1.5, sunDir: sakuraSun, wind: true,
+  leafMaterial: Material.fromPreset('sakura', { translucency: 0.62, subsurface: 0.28, roughness: 0.5 }),
+  barkMaterial: MAT.darkWood,
+});
+sakura.position.set(-8.5, 0, 3.5);
+scene.add(sakura);
+const sakura2 = createSakuraTree({
+  seed: 77, height: 4.4, trunkRadius: 0.12, levels: 5, branchesPerLevel: 3,
+  blossomCount: 3200, blossomLength: 0.055, blossomWidth: 0.046, crownSpread: 1.25,
+  sunDir: sakuraSun, wind: true, barkMaterial: MAT.darkWood,
+});
+sakura2.position.set(-10.5, 0, -3.0);
+scene.add(sakura2);
+
+// 常綠樹：少量，分佈於中遠景形成層次
+const TREES = [
+  [9.0, -3.0, 6.5, 2500], [-10.0, -9.0, 5.8, 2000],
+  [11.0, -12.0, 7.2, 2800], [-8.0, 12.0, 5.0, 1600],
+];
+for (const [x, z, h, leaves] of TREES) {
+  const t = createTree({
+    seed: Math.round(x * 100 - z * 37 + 9000), height: h, trunkRadius: 0.13,
+    levels: 4, branchesPerLevel: 3, leafCount: leaves, leafLength: 0.13, leafWidth: 0.065,
+    crownSpread: 0.95, sunDir: sakuraSun, wind: true,
+    leafMaterial: MAT.evergreenLeaf, barkMaterial: MAT.darkWood,
+  });
+  t.position.set(x, 0, z);
+  scene.add(t);
+}
+
+// 遠山（富士山型成層火山，遠景尺寸；底部略沉降避免與地坪接縫）
+const mountain = new Mesh(createMountain({
+  radius: 95, height: 42, radialSegments: 96, rings: 48,
+  craterRadius: 0.06, craterDepth: 0.04, ridgeNoise: 0.07, shoulder: 0.4, seed: 7,
+}), MAT.mountain, { name: 'mountain_fuji' });
+mountain.position.set(0, -0.8, -130);
+scene.add(mountain);
+
+// ---------- 照明 ----------
+const sun = new Light('directional', { color: 0xffb877, intensity: 3.6 });
+sun.position.copy(new Vec3(0.5, 3.0, -2.0)).addScaledVector(SUN_DIR, 60);
+sun.lookAt(new Vec3(0.5, 3.0, -2.0));
+sun.color.set(...hexToLinear(0xffb877));
+scene.add(sun);
+
+// ---------- 相機與視角 ----------
+const camera = new Camera({ fov: 48, near: 0.05, far: 500 });
+const VIEWS = [
+  { name: '全景', pos: [0.5, 3.4, 23], target: [1.0, 8.5, -5.0], fov: 48, aperture: 0 },
+  { name: '塔與櫻花', pos: [-9.0, 4.5, 13.0], target: [3.5, 11.0, -8.0], fov: 46, aperture: 0.0012 },
+  { name: '水面倒影', pos: [1.6, 1.05, 7.0], target: [3.2, 2.6, -8.0], fov: 40, aperture: 0.0015 },
+  { name: '燈籠特寫', pos: [-3.0, 2.1, 9.8], target: [-3.0, 2.72, 6.0], fov: 30, aperture: 0.002 },
+];
+let viewIndex = 0;
+let mode = 'pathtrace';
+let animateWind = false;
+let renderer = null;
+let controls = null;
+
+function applyView(i) {
+  viewIndex = ((i % VIEWS.length) + VIEWS.length) % VIEWS.length;
+  const v = VIEWS[viewIndex];
+  camera.position.set(v.pos[0], v.pos[1], v.pos[2]);
+  camera.fov = v.fov;
+  camera.aperture = v.aperture;
+  const tgt = new Vec3(v.target[0], v.target[1], v.target[2]);
+  camera.focusDistance = camera.position.distanceTo(tgt);
+  camera.lookAt(tgt);
+  camera.updateMatrixWorld();
+  if (controls) controls.dispose();
+  controls = new OrbitControls(camera, canvas, {
+    target: tgt, minDistance: 0.3, maxDistance: 150, enableDamping: true, dampingFactor: 0.08,
+    rotateSpeed: 0.8, panSpeed: 0.9, zoomSpeed: 1.0, keySpeed: 1.2, keyTarget: window,
+  });
+  if (renderer) renderer.resetAccumulation();
+  updateHud();
+}
+
+function updateHud() {
+  const v = VIEWS[viewIndex];
+  hud.innerHTML =
+    `<div class="title">寫實級日式庭園 · PHOTOREAL GARDEN</div>` +
+    `<b>${v.name}</b>　｜　模式 <b>${mode === 'pathtrace' ? 'Path Trace' : 'Hybrid'}</b>` +
+    `　｜　風/水 <b>${animateWind ? '開' : '關'}</b><br>` +
+    `<span class="hint">1–4 視角 · M 切換模式 · R 重置視角 · F 風與水波<br>` +
+    `左鍵旋轉 · 右鍵/Shift 平移 · 滾輪縮放 · WASD 移動</span>`;
+}
+
+// ---------- 啟動 ----------
+try {
+  renderer = new PrismRT({
+    canvas, scene, camera,
+    mode: 'pathtrace',
+    exposure: 1.05,
+    tonemap: 'agx',
+    maxBounces: 8,
+    clampIndirect: 12.0,
+    clampRadiance: 40.0,
+    denoise: { enabled: true, iterations: 4, sigmaNormal: 96, sigmaDepth: 0.03, sigmaAlbedo: 0.12, blendSamples: 0 },
+    sky: {
+      rayleigh: 1.05, mie: 0.075, mieG: 0.82, intensity: 0.58,
+      groundColor: 0x6f6a58, horizonBlend: 0.18, sunAngularRadius: 0.53,
+      clouds: { enabled: true, coverage: 0.52, density: 0.7, scale: 1.5, speed: 0.0035 },
+      stars: { enabled: true, intensity: 0.9, density: 0.55, twinkle: 0.3 },
+    },
+    bloom: { enabled: true, threshold: 1.15, strength: 0.11 },
+    flare: { enabled: true, threshold: 2.6, strength: 0.28, arms: 6, length: 0.24, sharpness: 2.8, halo: 0.16, rotation: 0.12, tint: [1.0, 0.92, 0.78] },
+    fog: { enabled: true, density: 0.0042, heightMin: 0, heightMax: 70, anisotropy: 0.35, albedo: [0.78, 0.84, 0.92] },
+    wind: { enabled: true, strength: 0.032, speed: 1.4, turbulence: 1.8 },
+    water: { enabled: true, scale: 5.5, strength: 0.26 },
+    resolutionScale: 1.0,
+    emissiveSampling: true,
+    shadowMapSize: 2048,
+    msaa: 4,
+  });
+  await renderer.init();
+  applyView(0);
+  loading.style.display = 'none';
+
+  renderer.onUpdate = (dt) => { if (controls) controls.update(dt); };
+  renderer.start();
+  window.__garden = { renderer, scene, camera, controls, pagoda, torii, sakura, pool, mountain };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === 'KeyM') {
+      mode = mode === 'pathtrace' ? 'hybrid' : 'pathtrace';
+      renderer.setMode(mode);
+      renderer.animateTime = mode === 'hybrid' ? animateWind : false;
+      if (mode === 'pathtrace') renderer.resetAccumulation();
+      updateHud();
+    } else if (e.code === 'KeyR') {
+      applyView(viewIndex);
+    } else if (e.code === 'KeyF') {
+      animateWind = !animateWind;
+      renderer.animateTime = animateWind;
+      if (!animateWind) renderer.resetAccumulation();
+      updateHud();
+    } else if (e.code.startsWith('Digit')) {
+      const n = Number(e.code.slice(5));
+      if (n >= 1 && n <= VIEWS.length) applyView(n - 1);
+    }
+  });
+} catch (err) {
+  loading.style.display = 'flex';
+  loading.textContent = '初始化失敗：' + (err && err.message ? err.message : String(err));
+  console.error(err);
+  window.__gardenError = err;
+}
+</script>
+</body>
+</html>
