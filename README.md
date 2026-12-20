@@ -1,5 +1,9 @@
 # PrismRT
 
+> **已結束維護（已封存 / Archived）** — 本專案不再維護，可能仍有未修正的錯誤；使用前請先閱讀 [STATUS.md](STATUS.md) 的風險清單。
+>
+> **Unmaintained / Archived** — This project is no longer maintained and may still contain bugs. Read [STATUS.md](STATUS.md) for known risks before use.
+
 ![PrismRT showcase（hybrid 模式）](docs/showcase_hybrid.jpg)
 
 零依賴、零 UI 的純 ES Modules WebGPU 3D 渲染函式庫。內建漸進累積 Compute Shader 路徑追蹤（PBR + NEE/MIS + G-Buffer À-Trous 降噪 + 物理天空 + 薄透鏡景深）與即時混合光柵模式（GPU Instancing + 陰影貼圖 + 共用 Uber BSDF）。
