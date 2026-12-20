@@ -83,47 +83,66 @@ fn emissionClamp(c: vec3f, maxL: f32) -> vec3f {
   return c;
 }
 
+// M21：Light CDF（存在每盞燈 params.z，CPU 預先歸一化前綴和）— O(log n) 二分選燈
+struct LightPick {
+  idx: u32,
+  norm: f32, // chosenPower / totalPower
+};
+
+fn pickAnalyticLight(uLight: f32) -> LightPick {
+  var out: LightPick;
+  out.idx = 0xFFFFFFFFu;
+  out.norm = 0.0;
+  let nL = params.info.z;
+  if (nL == 0u) {
+    return out;
+  }
+  let totalCdf = lights[nL - 1u].params.z;
+  if (!(totalCdf > 0.0)) {
+    return out;
+  }
+  let u = clamp(uLight, 0.0, 0.999999) * totalCdf;
+  var lo: u32 = 0u;
+  var hi: u32 = nL - 1u;
+  for (var it = 0u; it < 10u; it = it + 1u) {
+    if (lo >= hi) {
+      break;
+    }
+    let mid = (lo + hi) >> 1u;
+    if (lights[mid].params.z > u) {
+      hi = mid;
+    } else {
+      lo = mid + 1u;
+    }
+  }
+  if (lo >= nL) {
+    return out;
+  }
+  let chosen = lights[lo];
+  if (chosen.params.w <= 0.5) {
+    return out;
+  }
+  let prevCdf = select(0.0, lights[lo - 1u].params.z, lo > 0u);
+  let diff = chosen.params.z - prevCdf;
+  if (!(diff > 1e-8)) {
+    return out;
+  }
+  out.idx = lo;
+  out.norm = diff / max(totalCdf, 1e-8);
+  return out;
+}
+
 // 功率加權選燈：P(i) = p_i / totalPower，p_i = luminance(color.rgb)（已含 intensity）；無有效功率回傳 0
 fn sampleAnalyticLights(s: Surface, worldPos: vec3f, uLight: f32, u1: f32, u2: f32) -> vec3f {
-  let nL = min(params.info.z, 64u);
+  let nL = params.info.z;
   if (nL == 0u) {
     return vec3f(0.0);
   }
-  var totalPower: f32 = 0.0;
-  for (var i0: u32 = 0u; i0 < nL; i0 = i0 + 1u) {
-    let lc0 = lights[i0];
-    if (lc0.params.w > 0.5) {
-      let pw0 = max(luminance(max(lc0.color.rgb, vec3f(0.0))), 0.0);
-      totalPower = totalPower + pw0;
-    }
-  }
-  if (totalPower <= 1e-8) {
+  let pick = pickAnalyticLight(uLight);
+  if (pick.idx == 0xFFFFFFFFu) {
     return vec3f(0.0);
   }
-  let pickTarget = clamp(uLight, 0.0, 0.999999) * totalPower;
-  var chosenIdx: u32 = 0xFFFFFFFFu;
-  var chosenPower: f32 = 0.0;
-  var acc: f32 = 0.0;
-  for (var i1: u32 = 0u; i1 < nL; i1 = i1 + 1u) {
-    let lc1 = lights[i1];
-    if (lc1.params.w <= 0.5) {
-      continue;
-    }
-    let pw1 = max(luminance(max(lc1.color.rgb, vec3f(0.0))), 0.0);
-    if (pw1 <= 0.0) {
-      continue;
-    }
-    acc = acc + pw1;
-    if (pickTarget < acc) {
-      chosenIdx = i1;
-      chosenPower = pw1;
-      break;
-    }
-  }
-  if (chosenIdx == 0xFFFFFFFFu) {
-    return vec3f(0.0);
-  }
-  let light = lights[chosenIdx];
+  let light = lights[pick.idx];
   var wi = vec3f(0.0, 1.0, 0.0);
   var E = vec3f(0.0);
   var maxDist: f32 = 1e9;
@@ -173,51 +192,21 @@ fn sampleAnalyticLights(s: Surface, worldPos: vec3f, uLight: f32, u1: f32, u2: f
   if (maxComponent3(sh) <= 0.0) {
     return vec3f(0.0);
   }
-  return f * (cosL * 1.0) * E * sh * (totalPower / max(chosenPower, 1e-8));
+  return f * (cosL * 1.0) * E * sh * (1.0 / max(pick.norm, 1e-8));
 }
 
 // 介質霧散射事件的解析燈光 NEE：與表面版本相同的功率加權選燈與衰減契約。
 // 方向光視為無限遠固定方向；回傳 phaseHG(cosθ) × E × 穿透率 × (totalPower / chosenPower)。
 fn neeFogLights(rd: vec3f, p: vec3f, uLight: f32, u1: f32, u2: f32, g: f32) -> vec3f {
-  let nL = min(params.info.z, 64u);
+  let nL = params.info.z;
   if (nL == 0u) {
     return vec3f(0.0);
   }
-  var totalPower: f32 = 0.0;
-  for (var j0: u32 = 0u; j0 < nL; j0 = j0 + 1u) {
-    let lc0 = lights[j0];
-    if (lc0.params.w > 0.5) {
-      let pw0 = max(luminance(max(lc0.color.rgb, vec3f(0.0))), 0.0);
-      totalPower = totalPower + pw0;
-    }
-  }
-  if (totalPower <= 1e-8) {
+  let pick = pickAnalyticLight(uLight);
+  if (pick.idx == 0xFFFFFFFFu) {
     return vec3f(0.0);
   }
-  let pickTarget = clamp(uLight, 0.0, 0.999999) * totalPower;
-  var chosenIdx: u32 = 0xFFFFFFFFu;
-  var chosenPower: f32 = 0.0;
-  var acc: f32 = 0.0;
-  for (var j1: u32 = 0u; j1 < nL; j1 = j1 + 1u) {
-    let lc1 = lights[j1];
-    if (lc1.params.w <= 0.5) {
-      continue;
-    }
-    let pw1 = max(luminance(max(lc1.color.rgb, vec3f(0.0))), 0.0);
-    if (pw1 <= 0.0) {
-      continue;
-    }
-    acc = acc + pw1;
-    if (pickTarget < acc) {
-      chosenIdx = j1;
-      chosenPower = pw1;
-      break;
-    }
-  }
-  if (chosenIdx == 0xFFFFFFFFu) {
-    return vec3f(0.0);
-  }
-  let light = lights[chosenIdx];
+  let light = lights[pick.idx];
   var wi = vec3f(0.0, 1.0, 0.0);
   var E = vec3f(0.0);
   var maxDist: f32 = 1e9;
@@ -253,7 +242,7 @@ fn neeFogLights(rd: vec3f, p: vec3f, uLight: f32, u1: f32, u2: f32, g: f32) -> v
   if (maxComponent3(sh) <= 0.0) {
     return vec3f(0.0);
   }
-  return vec3f(ph) * E * sh * (totalPower / max(chosenPower, 1e-8));
+  return vec3f(ph) * E * sh * (1.0 / max(pick.norm, 1e-8));
 }
 
 fn sampleEmissiveNEE(s: Surface, worldPos: vec3f, rng: ptr<function, Rng>) -> vec3f {

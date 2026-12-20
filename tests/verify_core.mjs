@@ -4113,6 +4113,81 @@ window.__a = [typeof loadTextureInto, typeof loadImagePixels, p];
   }
 });
 
+test('M21: 大規模光源 — Light CDF 二分選燈 + 256 燈上限', () => {
+  assert(GB.MAX_LIGHTS === 256, 'MAX_LIGHTS raised to 256');
+  const pt = readFileSync(join(ROOT, 'src/shaders/pathtrace.wgsl'), 'utf8');
+  assert(pt.includes('struct LightPick') && pt.includes('fn pickAnalyticLight('), 'LightPick CDF helper');
+  assert(pt.includes('lights[mid].params.z > u'), 'binary search over light CDF');
+  assert(pt.includes('1.0 / max(pick.norm, 1e-8)'), 'power weight from CDF diff');
+  assert(!pt.includes('min(params.info.z, 64u)'), 'no 64-light clamp in pathtrace');
+  const hy = readFileSync(join(ROOT, 'src/shaders/hybrid.wgsl'), 'utf8');
+  assert(!hy.includes('min(params.info.z, 64u)'), 'no 64-light clamp in hybrid');
+  const rsrc = readFileSync(join(ROOT, 'src/renderer/renderer.js'), 'utf8');
+  assert(rsrc.includes('M21') && rsrc.includes('cdf / totalPower'), 'renderer builds light CDF');
+});
+
+test('M22: Catmull-Clark 細分曲面（屬性、封閉、限制）', async () => {
+  const { subdivideCatmullClark } = await import('../src/core/geometry.js');
+  const base = GEO.createBeveledBox({ width: 1, height: 1, depth: 1, radius: 0.08, bevelSegments: 1, segments: 1 });
+  const baseTris = base.indices.length / 3;
+  const sub = subdivideCatmullClark(base, { level: 1 });
+  assert(sub instanceof GEO.Geometry, 'returns Geometry');
+  assert(sub.indices.length / 3 === baseTris * 6, `tri count ${sub.indices.length / 3} vs ${baseTris * 6}`);
+  assert(sub.positions.length / 3 > base.positions.length / 3, 'vertex count grows');
+  assert(sub.normals && sub.normals.length === sub.positions.length, 'normals filled');
+  assert(sub.uvs.length === (sub.positions.length / 3) * 2, 'uvs sized');
+  assert(sub.tangents && sub.tangents.length === (sub.positions.length / 3) * 4, 'tangents filled');
+  assert(sub.curvature && sub.curvature.length === sub.positions.length / 3, 'curvature filled');
+  for (let i = 0; i < sub.positions.length; i++) assert(Number.isFinite(sub.positions[i]), 'finite positions');
+  const b0 = base.computeBounds(), b1 = sub.computeBounds();
+  assert(Math.abs(b0.min.x - b1.min.x) < 0.15 && Math.abs(b0.max.y - b1.max.y) < 0.15, 'bounds near base (smoothing)');
+  const lvl0 = subdivideCatmullClark(base, { level: 0 });
+  assert(lvl0.indices.length === base.indices.length, 'level 0 is copy');
+  assertThrows(() => subdivideCatmullClark(base, { level: 5 }), /level/);
+  assertThrows(() => subdivideCatmullClark(null), /Geometry/);
+});
+
+test('M23: 藍噪聲抖動表（void-and-cluster，決定性/均勻/可重現）', async () => {
+  const BN = await import('../src/core/blue_noise.js');
+  const a = BN.generateBlueNoiseTile(16, 7);
+  const b = BN.generateBlueNoiseTile(16, 7);
+  const c = BN.generateBlueNoiseTile(16, 8);
+  assert(a instanceof Uint8Array && a.length === 256, 'tile length');
+  assert(a.every((v, i) => v === b[i]), 'deterministic same seed');
+  let diff = 0; for (let i = 0; i < a.length; i++) if (a[i] !== c[i]) diff++;
+  assert(diff > 50, 'seed changes tile');
+  let sum = 0, mn = 255, mx = 0;
+  for (let i = 0; i < a.length; i++) { sum += a[i]; if (a[i] < mn) mn = a[i]; if (a[i] > mx) mx = a[i]; }
+  assert(mn < 16 && mx > 239, `range ${mn}..${mx}`);
+  assert(Math.abs(sum / a.length - 127.5) < 45, 'roughly uniform mean');
+  const rgba = BN.generateBlueNoiseRGBA(8, 1);
+  assert(rgba.length === 8 * 8 * 4, 'RGBA length');
+  assertThrows(() => BN.generateBlueNoiseTile(15, 1), /power of two/);
+});
+
+test('M24: FFT 海洋波高場（Phillips 波譜 + 2D 逆 FFT）', async () => {
+  const W = await import('../src/core/water.js');
+  const f = W.createOceanWaveField({ resolution: 16, worldSize: 20, windSpeed: 8, seed: 5 });
+  assert(f.resolution === 16 && f.height.length === 256, 'field size');
+  let sum = 0, sq = 0, mn = Infinity, mx = -Infinity, bad = 0;
+  for (let i = 0; i < f.height.length; i++) {
+    const v = f.height[i];
+    if (!Number.isFinite(v)) { bad++; continue; }
+    sum += v; sq += v * v; if (v < mn) mn = v; if (v > mx) mx = v;
+  }
+  assert(bad === 0, 'finite heights');
+  const mean = sum / 256, variance = sq / 256 - mean * mean;
+  assert(variance > 1e-8, `non-trivial variance ${variance}`);
+  assert(Math.abs(mean) < 1 && mx > mn, 'zero-mean-ish wave field');
+  const f2 = W.createOceanWaveField({ resolution: 16, worldSize: 20, windSpeed: 8, seed: 5 });
+  assert(f.height.every((v, i) => v === f2.height[i]), 'deterministic same seed/time');
+  const f3 = W.createOceanWaveField({ resolution: 16, worldSize: 20, windSpeed: 8, seed: 5, time: 1.5 });
+  let changed = 0; for (let i = 0; i < f.height.length; i++) if (f.height[i] !== f3.height[i]) changed++;
+  assert(changed > 100, 'time advances waves');
+  assertThrows(() => W.createOceanWaveField({ resolution: 15 }), /power of two/);
+  assertThrows(() => W.createOceanWaveField({ windSpeed: 0 }), /windSpeed/);
+});
+
 // ============ 主執行器 ============
 
 let current = '';

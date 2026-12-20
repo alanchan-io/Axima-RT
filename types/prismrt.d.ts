@@ -713,6 +713,8 @@ export function createBeveledBox(params?: BeveledBoxParams): Geometry;
 export function createLathe(params: LatheParams): Geometry;
 export function createSweep(params: SweepParams): Geometry;
 export function createTube(params: TubeParams): Geometry;
+/** M22：Catmull-Clark 細分（三角網格 → 每面 3 個四邊形 / 6 三角，level ∈ [0,4]） */
+export function subdivideCatmullClark(geometry: Geometry, options?: { level?: number }): Geometry;
 export function createBeveledExtrude(params: BeveledExtrudeParams): Geometry;
 export function createHoledWall(params?: HoledWallParams): Geometry;
 export function createCylinder(params?: CylinderParams): Geometry;
@@ -2289,3 +2291,29 @@ export function registerLOD(name: string, factory: LODFactory): LODFactory;
 export function getLOD(name: string): LODFactory;
 export function createLOD(name: string, options?: Record<string, unknown>): LODGroup;
 export function listLODs(): string[];
+
+// ============================================================================
+// Blue noise & FFT ocean — src/core/blue_noise.js / src/core/water.js（M23 / M24）
+// ============================================================================
+
+export function generateBlueNoiseTile(size?: number, seed?: number): Uint8Array;
+export function generateBlueNoiseRGBA(size?: number, seed?: number): Uint8Array;
+
+export interface OceanWaveField {
+  resolution: number;
+  height: Float32Array;
+  min: number;
+  max: number;
+}
+
+export interface OceanWaveOptions {
+  resolution?: number;
+  worldSize?: number;
+  windSpeed?: number;
+  windDirection?: number;
+  time?: number;
+  gravity?: number;
+  seed?: number;
+}
+
+export function createOceanWaveField(options?: OceanWaveOptions): OceanWaveField;

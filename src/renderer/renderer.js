@@ -1050,6 +1050,25 @@ export class PrismRT {
       f32[o + 14] = node.sourceRadius || 0;
       f32[o + 15] = 1;
     }
+    // M21：Light CDF（按功率歸一化之前綴和）寫入 params.z（o+14），取代未用的 sourceRadius 欄位，
+    // 供 PT O(log n) 二分選燈（支援至多 MAX_LIGHTS=256 盞）
+    {
+      let totalPower = 0;
+      const pows = new Float64Array(count);
+      for (let i = 0; i < count; i++) {
+        const o = i * 16;
+        const r = Math.max(f32[o + 8], 0), g = Math.max(f32[o + 9], 0), b = Math.max(f32[o + 10], 0);
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const pw = f32[o + 15] > 0.5 ? Math.max(lum, 0) : 0;
+        pows[i] = pw;
+        totalPower += pw;
+      }
+      let cdf = 0;
+      for (let i = 0; i < count; i++) {
+        cdf += pows[i];
+        f32[i * 16 + 14] = totalPower > 0 ? cdf / totalPower : 0;
+      }
+    }
     return { buffer, count, spotLights };
   }
 

@@ -1614,3 +1614,157 @@ registerGeometryGenerator('sphere', createSphere);
 registerGeometryGenerator('terrain', createTerrain);
 registerGeometryGenerator('plane', createPlane);
 registerGeometryGenerator('tube', createTube);
+
+
+// ---------- M22：Catmull-Clark 細分曲面（純 CPU） ----------
+
+/**
+ * Catmull-Clark 細分（封閉或流形三角網格）。每個原始三角形 → 3 個四邊形（6 個三角形）。
+ * 回傳新 Geometry（已 ensureAttributes 補齊 normals / tangents / curvature）。level ∈ [0,4]。
+ */
+export function subdivideCatmullClark(geometry, options = {}) {
+  if (!(geometry instanceof Geometry)) throw new Error('PrismRT: subdivideCatmullClark expects a Geometry');
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new Error('PrismRT: subdivideCatmullClark options must be an object');
+  }
+  const level = options.level ?? 1;
+  if (!Number.isInteger(level) || level < 0 || level > 4) {
+    throw new Error('PrismRT: subdivideCatmullClark level must be an integer in [0,4]');
+  }
+  let pos = Float32Array.from(geometry.positions);
+  let vCount = pos.length / 3;
+  let uv = (geometry.uvs && geometry.uvs.length === vCount * 2) ? Float32Array.from(geometry.uvs) : new Float32Array(vCount * 2);
+  let idx = Uint32Array.from(geometry.indices);
+  const edgeKey = (a, b) => (a < b ? a * 33554432 + b : b * 33554432 + a);
+
+  for (let lv = 0; lv < level; lv++) {
+    vCount = pos.length / 3;
+    const triCount = idx.length / 3;
+    if (triCount === 0) throw new Error('PrismRT: subdivideCatmullClark requires at least one triangle');
+
+    // 1) 面點 + 邊表
+    const facePos = new Float32Array(triCount * 3);
+    const faceUv = new Float32Array(triCount * 2);
+    const edgeMap = new Map();
+    for (let f = 0; f < triCount; f++) {
+      const i0 = idx[f * 3], i1 = idx[f * 3 + 1], i2 = idx[f * 3 + 2];
+      const fx = (pos[i0 * 3] + pos[i1 * 3] + pos[i2 * 3]) / 3;
+      const fy = (pos[i0 * 3 + 1] + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3;
+      const fz = (pos[i0 * 3 + 2] + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3;
+      facePos[f * 3] = fx; facePos[f * 3 + 1] = fy; facePos[f * 3 + 2] = fz;
+      const fu = (uv[i0 * 2] + uv[i1 * 2] + uv[i2 * 2]) / 3;
+      const fv = (uv[i0 * 2 + 1] + uv[i1 * 2 + 1] + uv[i2 * 2 + 1]) / 3;
+      faceUv[f * 2] = fu; faceUv[f * 2 + 1] = fv;
+      const cs = [i0, i1, i2];
+      for (let c = 0; c < 3; c++) {
+        const a = cs[c], b = cs[(c + 1) % 3];
+        const k = edgeKey(a, b);
+        let e = edgeMap.get(k);
+        if (!e) { e = { a: Math.min(a, b), b: Math.max(a, b), fCount: 0, fx: 0, fy: 0, fz: 0, fu: 0, fv: 0 }; edgeMap.set(k, e); }
+        e.fCount++; e.fx += fx; e.fy += fy; e.fz += fz; e.fu += fu; e.fv += fv;
+      }
+    }
+
+    // 2) 頂點鄰接
+    const vFaceX = new Float64Array(vCount), vFaceY = new Float64Array(vCount), vFaceZ = new Float64Array(vCount);
+    const vFaceCnt = new Int32Array(vCount);
+    const vEdgeX = new Float64Array(vCount), vEdgeY = new Float64Array(vCount), vEdgeZ = new Float64Array(vCount);
+    const vEdgeCnt = new Int32Array(vCount);
+    const vBoundary = new Array(vCount);
+    let eCount = 0;
+    for (const e of edgeMap.values()) {
+      const a = e.a, b = e.b;
+      const mx = (pos[a * 3] + pos[b * 3]) * 0.5;
+      const my = (pos[a * 3 + 1] + pos[b * 3 + 1]) * 0.5;
+      const mz = (pos[a * 3 + 2] + pos[b * 3 + 2]) * 0.5;
+      e.mx = mx; e.my = my; e.mz = mz;
+      vEdgeX[a] += mx; vEdgeY[a] += my; vEdgeZ[a] += mz; vEdgeCnt[a]++;
+      vEdgeX[b] += mx; vEdgeY[b] += my; vEdgeZ[b] += mz; vEdgeCnt[b]++;
+      if (e.fCount === 1) {
+        if (!vBoundary[a]) vBoundary[a] = [];
+        if (!vBoundary[b]) vBoundary[b] = [];
+        vBoundary[a].push(b); vBoundary[b].push(a);
+      }
+      e.pi = vCount + eCount;
+      eCount++;
+    }
+    for (let f = 0; f < triCount; f++) {
+      for (let c = 0; c < 3; c++) {
+        const v = idx[f * 3 + c];
+        vFaceX[v] += facePos[f * 3]; vFaceY[v] += facePos[f * 3 + 1]; vFaceZ[v] += facePos[f * 3 + 2];
+        vFaceCnt[v]++;
+      }
+    }
+
+    // 3) 新頂點位置：原頂點（內點 / 邊界規則）+ 邊點 + 面點
+    const total = vCount + eCount + triCount;
+    const npos = new Float32Array(total * 3);
+    const nuv = new Float32Array(total * 2);
+    for (let v = 0; v < vCount; v++) {
+      const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
+      const bd = vBoundary[v];
+      if (bd && bd.length === 2) {
+        const n1 = bd[0], n2 = bd[1];
+        npos[v * 3] = 0.75 * px + 0.125 * (pos[n1 * 3] + pos[n2 * 3]);
+        npos[v * 3 + 1] = 0.75 * py + 0.125 * (pos[n1 * 3 + 1] + pos[n2 * 3 + 1]);
+        npos[v * 3 + 2] = 0.75 * pz + 0.125 * (pos[n1 * 3 + 2] + pos[n2 * 3 + 2]);
+      } else if (bd && bd.length !== 2) {
+        npos[v * 3] = px; npos[v * 3 + 1] = py; npos[v * 3 + 2] = pz;
+      } else {
+        const n = Math.max(1, vFaceCnt[v]);
+        const fx = vFaceCnt[v] > 0 ? vFaceX[v] / vFaceCnt[v] : px;
+        const fy = vFaceCnt[v] > 0 ? vFaceY[v] / vFaceCnt[v] : py;
+        const fz = vFaceCnt[v] > 0 ? vFaceZ[v] / vFaceCnt[v] : pz;
+        const ex = vEdgeCnt[v] > 0 ? vEdgeX[v] / vEdgeCnt[v] : px;
+        const ey = vEdgeCnt[v] > 0 ? vEdgeY[v] / vEdgeCnt[v] : py;
+        const ez = vEdgeCnt[v] > 0 ? vEdgeZ[v] / vEdgeCnt[v] : pz;
+        npos[v * 3] = (fx + 2 * ex + (n - 3) * px) / n;
+        npos[v * 3 + 1] = (fy + 2 * ey + (n - 3) * py) / n;
+        npos[v * 3 + 2] = (fz + 2 * ez + (n - 3) * pz) / n;
+      }
+      nuv[v * 2] = uv[v * 2]; nuv[v * 2 + 1] = uv[v * 2 + 1];
+    }
+    for (const e of edgeMap.values()) {
+      const a = e.a, b = e.b, pi = e.pi;
+      if (e.fCount === 1) {
+        npos[pi * 3] = e.mx; npos[pi * 3 + 1] = e.my; npos[pi * 3 + 2] = e.mz;
+        nuv[pi * 2] = (uv[a * 2] + uv[b * 2]) * 0.5;
+        nuv[pi * 2 + 1] = (uv[a * 2 + 1] + uv[b * 2 + 1]) * 0.5;
+      } else {
+        const invF = 1 / e.fCount;
+        npos[pi * 3] = (pos[a * 3] + pos[b * 3] + 2 * e.fx * invF) * 0.25;
+        npos[pi * 3 + 1] = (pos[a * 3 + 1] + pos[b * 3 + 1] + 2 * e.fy * invF) * 0.25;
+        npos[pi * 3 + 2] = (pos[a * 3 + 2] + pos[b * 3 + 2] + 2 * e.fz * invF) * 0.25;
+        nuv[pi * 2] = (uv[a * 2] + uv[b * 2] + 2 * e.fu * invF) * 0.25;
+        nuv[pi * 2 + 1] = (uv[a * 2 + 1] + uv[b * 2 + 1] + 2 * e.fv * invF) * 0.25;
+      }
+    }
+    for (let f = 0; f < triCount; f++) {
+      const fi = vCount + eCount + f;
+      npos[fi * 3] = facePos[f * 3]; npos[fi * 3 + 1] = facePos[f * 3 + 1]; npos[fi * 3 + 2] = facePos[f * 3 + 2];
+      nuv[fi * 2] = faceUv[f * 2]; nuv[fi * 2 + 1] = faceUv[f * 2 + 1];
+    }
+
+    // 4) 新索引：每面 3 個四邊形（各拆 2 三角）
+    const nidx = new Uint32Array(triCount * 18);
+    let w = 0;
+    for (let f = 0; f < triCount; f++) {
+      const v0 = idx[f * 3], v1 = idx[f * 3 + 1], v2 = idx[f * 3 + 2];
+      const e01 = edgeMap.get(edgeKey(v0, v1)).pi;
+      const e12 = edgeMap.get(edgeKey(v1, v2)).pi;
+      const e20 = edgeMap.get(edgeKey(v2, v0)).pi;
+      const F = vCount + eCount + f;
+      nidx[w++] = v0; nidx[w++] = e01; nidx[w++] = F;
+      nidx[w++] = v0; nidx[w++] = F; nidx[w++] = e20;
+      nidx[w++] = v1; nidx[w++] = e12; nidx[w++] = F;
+      nidx[w++] = v1; nidx[w++] = F; nidx[w++] = e01;
+      nidx[w++] = v2; nidx[w++] = e20; nidx[w++] = F;
+      nidx[w++] = v2; nidx[w++] = F; nidx[w++] = e12;
+    }
+    pos = npos; uv = nuv; idx = nidx;
+  }
+
+  const out = new Geometry({ positions: pos, uvs: uv, indices: idx, name: geometry.name });
+  out.ensureAttributes();
+  return out;
+}

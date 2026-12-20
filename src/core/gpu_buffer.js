@@ -17,7 +17,7 @@ export const SPOT_SHADOW_UBO_SIZE = 256;
 export const SPOT_LAYER_UBO_SIZE = 16;
 export const SSAO_PARAMS_UBO_SIZE = 64;
 export const NOISE_VOLUME_SIZE = 64;
-export const MAX_LIGHTS = 64;
+export const MAX_LIGHTS = 256; // M21：256 盞（Light CDF 二分選燈，PT O(log n)）
 export const MAX_EMISSIVE_TRIS = 65536;
 
 export const VERTEX_OFFSETS = { pos: 0, normal: 16, tangent: 32, uv: 48 };

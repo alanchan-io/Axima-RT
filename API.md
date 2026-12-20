@@ -963,3 +963,25 @@ node scripts/bundle.mjs --html examples/minimal.html --out dist/minimal.standalo
 - **M18 temporal reprojection**: option `temporalReprojection: true` (boolean, default true); `resetAccumulation()` invalidates history.
 - **M19 TextureAtlas auto-downsampling**: `new TextureAtlas({ maxSize, padding, name, autoDownsample = true })`; oversized tiles are repeatedly box-downsampled 2×2; `autoDownsample:false` restores the old throw; tiles also expose `sourceWidth/sourceHeight`.
 - **M20 dual-mode textures**: `resolveAssetURL(src)`, `loadImagePixels(source, { mimeType }) -> Promise<{ width, height, data: Uint8Array }>`, `loadTextureInto(atlas, key, source, options)`; `bundle.mjs --html` inlines local image string literals into `globalThis.__PRISM_INLINE_ASSETS__` injected into the page.
+
+---
+
+## M21–M24 增補 / Addendum (M21–M24)
+
+### M21 大規模光源 / Large Light System
+- 中文：`MAX_LIGHTS` 提升至 256。CPU `_packLightData` 計算按功率歸一化之前綴和 CDF 並寫入每盞燈 `params.z`（取代原未使用的 sourceRadius）；`pathtrace.wgsl` 新增 `LightPick` + `pickAnalyticLight(u)` 二分選燈（≤10 次迭代），選中權重 = `1 / (cdf 差)`；`sampleAnalyticLights` 與 `neeFogLights` 均由 O(n) 掃描改 O(log n)；hybrid 光源迴圈移除 64 上限。
+- English: `MAX_LIGHTS` raised to 256. CPU `_packLightData` builds a power-normalized prefix-sum CDF stored in each light's `params.z` (replaces unused sourceRadius); `pathtrace.wgsl` adds `LightPick` + `pickAnalyticLight(u)` binary search (≤10 iterations), weight = `1 / cdfDiff`; `sampleAnalyticLights` and `neeFogLights` switch from O(n) scan to O(log n); hybrid light loop drops the 64 cap.
+
+### M22 平滑幾何 / Catmull-Clark Subdivision
+- 中文：`subdivideCatmullClark(geometry, { level ∈ [0,4] })`（`geometry.js`、index 匯出）；三角網格每面 → 3 個四邊形（6 三角）；內點公式 `(F + 2R + (n−3)P)/n`、邊界頂點 `0.75P + 0.125(n1+n2)`、邊界邊中點；UV 線性插值；回傳新 Geometry 並 `ensureAttributes()` 補 normals/tangents/curvature。
+- English: `subdivideCatmullClark(geometry, { level in [0,4] })` (`geometry.js`, exported from index); each triangle → 3 quads (6 triangles); interior `(F + 2R + (n−3)P)/n`, boundary vertex `0.75P + 0.125(n1+n2)`, boundary edge midpoint; linear UV interpolation; returns a new Geometry with `ensureAttributes()` filling normals/tangents/curvature.
+
+### M23 高品質採樣 / Blue Noise Dither Tile
+- 中文：`generateBlueNoiseTile(size=32, seed)`（Ulichney void-and-cluster：relax → 移除排名 → 加入排名；可平鋪高斯核；8-bit）；`generateBlueNoiseRGBA(size, seed)` 4 通道；`blue_noise.js` 匯出；`size` 需為 [4,128] 之 2 的次方。
+- English: `generateBlueNoiseTile(size=32, seed)` (Ulichney void-and-cluster: relax → removal ranks → insertion ranks; toroidal Gaussian kernel; 8-bit); `generateBlueNoiseRGBA(size, seed)` 4 channels; exported from `blue_noise.js`; `size` must be a power of two in [4,128].
+
+### M24 真水體 / FFT Ocean Wave Field
+- 中文：`createOceanWaveField({ resolution=64, worldSize=20, windSpeed=8, windDirection=0, time=0, gravity=9.81, seed=1337 })`（`water.js` 匯出）：Phillips 波譜 + Box–Muller 高斯振幅 + 色散 ω=√(g|k|) 時間演化 + 2D 逆 FFT（radix-2）；回傳 `{ resolution, height: Float32Array, min, max }`，零均值可平鋪。**限制**：未包含 choppiness 水平位移、未接入 GPU 水材質取樣、未實作焦散（caustics）；現有 GPU 水面仍用 `waterRippleNormal`。
+- English: `createOceanWaveField({ resolution=64, worldSize=20, windSpeed=8, windDirection=0, time=0, gravity=9.81, seed=1337 })` (exported from `water.js`): Phillips spectrum + Box–Muller Gaussian amplitudes + dispersion ω=√(g|k|) time evolution + 2D inverse FFT (radix-2); returns `{ resolution, height: Float32Array, min, max }`, zero-mean and tileable. **Limitations**: no choppiness displacement, not yet bound to the GPU water shading, no caustics; the existing GPU water still uses `waterRippleNormal`.
+
+> 尚未完成 / Not yet implemented: GPU 體積雲 ray marching（目前仍是 `skyCloudsLayer` 解析疊加）/ GPU volumetric cloud ray marching (current clouds are still the analytic `skyCloudsLayer`).

@@ -455,7 +455,7 @@ fn fsMain(in: MainVSOut, @builtin(front_facing) isFront: bool) -> @location(0) v
 
   var color = s.emissive;
 
-  let nL = min(params.info.z, 64u);
+  let nL = params.info.z;
   for (var i = 0u; i < nL; i = i + 1u) {
     let light = lights[i];
     if (light.params.w < 0.5) {

@@ -15,6 +15,8 @@ export * from './core/raycaster.js';
 export * from './core/frustum.js';
 export * from './core/collision.js';
 export { LODLevel, LODGroup, registerLOD, getLOD, createLOD, listLODs } from './core/lod.js';
+export * from './core/blue_noise.js';
+export * from './core/water.js';
 
 export * from './builders/arch_builder.js';
 export * from './builders/hard_surface_builder.js';
