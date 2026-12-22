@@ -1,9 +1,8 @@
 {
-  "name": "prismrt",
+  "name": "axima-rt",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
-  "description": "PrismRT — zero-dependency WebGPU hybrid raster + path tracing 3D rendering library",
+  "description": "Axima-RT (PrismRT) — zero-dependency WebGPU hybrid raster + path tracing 3D rendering library",
   "main": "src/index.js",
   "types": "types/prismrt.d.ts",
   "exports": {
@@ -24,5 +23,26 @@
     "visual:compare": "node scripts/visual_regression.mjs compare"
   },
   "dependencies": {},
-  "devDependencies": {}
+  "devDependencies": {},
+  "license": "MIT",
+  "author": "Alan Chan",
+  "homepage": "https://alanchan-io.github.io/Axima-RT/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alanchan-io/Axima-RT.git"
+  },
+  "files": [
+    "src",
+    "types",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "webgpu",
+    "rendering",
+    "path-tracing",
+    "3d",
+    "axima"
+  ]
 }
