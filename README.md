@@ -19,7 +19,7 @@
 
 - **程式化生成、零外部資產的視覺展示**：幾何、材質、微紋理、舊化、植被、天空皆可程式化生成，適合展示「用程式畫出寫實畫面」的技術演示、作品集、GitHub Pages 首頁。
 - **單檔離線交付**：可打包成零依賴的單一 HTML（`file://` 可開），適合傳給別人、內嵌到簡報或作為可分享的互動作品；不需要建置工具或 npm 安裝。
-- **WebGPU / 路徑追蹤教學與實驗**：原始碼即為 WebGPU Compute + WGSL 的實際範例（BVH、NEE/MIS、À-Trous、色調映射、Atlas mip、IBL 預濾波），契约集中在 `AGENTS.md`，適合作為學習或修改的起點。
+- **WebGPU / 路徑追蹤教學與實驗**：原始碼即為 WebGPU Compute + WGSL 的實際範例（BVH、NEE/MIS、À-Trous、色調映射、Atlas mip、IBL 預濾波），契約集中在 `AGENTS.md`，適合作為學習或修改的起點。
 - **需要「最終畫質 + 即時預覽」雙模式的專案**：PT 負責高品質最終幀，hybrid 負責即時預覽，兩者共用材質/BxDF/圖集與緩衝，適合反覆調整場景後產圖的工作流。
 - **嵌入零依賴專案**：只要現代瀏覽器有 WebGPU，複製 `dist/prismrt.js` 即可用；不引入任何 runtime 套件。
 
@@ -35,7 +35,7 @@
 ### 優點
 
 - **真正零依賴**：`package.json` dependencies 為空，不依賴 Three.js / gl-matrix / CDN；`src/` 零 DOM、零 UI。
-- **契约驅動、可維護**：所有 struct byte layout、binding、材質語意先寫入 `AGENTS.md` 再改程式，降低 GPU/CPU 不同步的風險。
+- **契約驅動、可維護**：所有 struct byte layout、binding、材質語意先寫入 `AGENTS.md` 再改程式，降低 GPU/CPU 不同步的風險。
 - **單檔分發**：`scripts/bundle.mjs` 把全部模組與 13 份 WGSL 內聯成單一 HTML，掃描保證零外部請求、相容 `file://`。
 - **雙模式共用同一份資料**：PT 與 hybrid 共用頂點/實例緩衝、材質、程序化與色調映射，切換成本低。
 - **程式化內容豐富**：多種幾何生成器、材質 preset、13 種程序化微紋理、舊化、日式/城市/地形 builders、雲層/星空/flare、碰撞與 LOD。
@@ -43,7 +43,7 @@
 
 ### 缺點
 
-- **WebGPU only**：無 WebGL fallback，browser/平台支援受限。
+- **WebGPU only**：無 WebGL fallback，browser/平臺支援受限。
 - **無硬體 RT**：PT 收斂時間與場景規模正相關；CPU BVH 需隨幾何變動重建。
 - **多處近似**：SSS、色散、多散射能量補償、介質霧（單次散射 + 均勻 slab）、雲/星/flare、SSAO、玻璃折射皆為近似。
 - **無作者工具**：零 UI 設計意味著所有場景都要寫程式；d.ts 手動維護，新增公開匯出需同步更新。
@@ -252,7 +252,7 @@ registerProceduralTexture('honeycomb', {
 - 介質霧僅 PT：均勻水平 slab、無體積陰影貼圖（以 `traceShadow` 解析穿透率近似）、散射 NEE 僅解析燈光（發光體靠路徑命中）
 - glTF：靜態網格（TRIANGLES）、PNG/JPEG/WebP 與未壓縮 RGBA8 KTX2 內嵌貼圖、`OPAQUE` 與 `BLEND`（對應 `opacity`）；`MASK` 降級並記錄 warning；動畫、蒙皮（CPU LBS）、morph target、`KHR_materials_*` 與 `KHR_lights_punctual` 已支援；**M13** 另支援 sparse accessor、共享 node 與 `KHR_texture_transform`（scale/offset 生效；rotation 數據已解析並保留於材質，但未接入 GPU 取樣）；不支援 Draco / meshopt / block-compressed 或 Basis/UASTC KTX2（需 `decodeKtx2` hook）、非 TRIANGLES 圖元、相機
 - M13 碰撞：膠囊-AABB 與膠囊解析為沿線段取樣近似（`samples` 越大越精確），非解析解
-- M14 LOD：為獨立 CPU 模組，renderer 不自動消費；需应用每幀呼叫 `LODGroup.update(camera.position, frustum)` 並套用回 mesh；視覺回歸需 Playwright + Chrome（環境未安裝時給提示，不自動安裝）
+- M14 LOD：為獨立 CPU 模組，renderer 不自動消費；需應用每幀呼叫 `LODGroup.update(camera.position, frustum)` 並套用回 mesh；視覺回歸需 Playwright + Chrome（環境未安裝時給提示，不自動安裝）
 - OBJ：僅基礎 MTL（顏色與純量），貼圖與未知指令記入 `warnings`
 - 天空為解析單散射近似（非大氣路徑追蹤）；程序化雲層／星空為 `skyRadiance` 內的解析疊加近似（非體積光線行進），雲不投射陰影、不遮蔽太陽盤面；flare 為螢幕空間星芒近似（非物理鏡頭模型）；霧僅支援均勻 slab，無高度變化密度或紋理噪聲
 - 方向光為理想平行光（`sourceRadius` 保留給柔化，目前僅天空太陽盤面使用角度參數）
