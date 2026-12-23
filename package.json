@@ -26,10 +26,10 @@
   "devDependencies": {},
   "license": "MIT",
   "author": "Alan Chan",
-  "homepage": "https://alanchan-io.github.io/Axima-RT/",
+  "homepage": "https://axima-io.github.io/Axima-RT/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/alanchan-io/Axima-RT.git"
+    "url": "https://github.com/axima-io/Axima-RT.git"
   },
   "files": [
     "src",
