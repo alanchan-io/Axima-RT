@@ -53,7 +53,7 @@
 ## 分享與使用（單檔 HTML／GitHub Pages／函式庫）
 
 - **單一 HTML 檔直接分享**：`dist/showcase_macro.standalone.html`、`dist/interior_skylight.standalone.html`、`dist/minimal.standalone.html` 皆零外部依賴，可直接傳給別人、用支援 WebGPU 的 Chrome／Edge 打開（`file://` 亦可）。空白起點：`dist/prismrt-standalone-template.html`。
-- **GitHub Pages**：倉庫根目錄的 `index.html` 為首頁（含預覽圖、單檔下載連結與優缺點摘要）；公開倉庫並啟用 Pages（main / root）後即可用 `https://alanchan-io.github.io/PrismRT/` 分享。
+- **GitHub Pages**：倉庫根目錄的 `index.html` 為首頁（含預覽圖、單檔下載連結與優缺點摘要）；公開倉庫並啟用 Pages（main / root）後即可用 `https://axima-io.github.io/axima-rt/` 分享。
 - **在自己的專案用 PrismRT**：複製 `dist/prismrt.js`（單檔 ESM，具名匯出全部 API）或發布為 npm 套件；亦可透過 jsDelivr 載入 `https://cdn.jsdelivr.net/gh/alanchan-io/PrismRT@main/dist/prismrt.js`。
 - 備註：`http://127.0.0.1:8765` 只綁定本機；區網 IP 的 HTTP 不是安全來源，Chrome 不會提供 `navigator.gpu`，請改用單檔 HTML 或 HTTPS（Pages）。
 
