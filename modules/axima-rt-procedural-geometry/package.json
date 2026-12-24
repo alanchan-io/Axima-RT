@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-procedural-geometry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Parametric geometry generators for WebGPU scenes: beveled box, lathe, sweep/tube, beveled extrude with holes, terrain, curvature & tangent helpers (zero-dep JS).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

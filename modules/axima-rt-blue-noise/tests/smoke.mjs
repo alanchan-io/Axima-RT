@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import { generateBlueNoiseTile, generateBlueNoiseRGBA } from '../src/core/blue_noise.js';
+const a = generateBlueNoiseTile(16, 7);
+const b = generateBlueNoiseTile(16, 7);
+assert.equal(a.length, 256);
+assert.ok(a.every((v, i) => v === b[i]));
+const rgba = generateBlueNoiseRGBA(8, 1);
+assert.equal(rgba.length, 8 * 8 * 4);
+assert.throws(() => generateBlueNoiseTile(15, 1), /power of two/);
+console.log('blue-noise smoke OK');

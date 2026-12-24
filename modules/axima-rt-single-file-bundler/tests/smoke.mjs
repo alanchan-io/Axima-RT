@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+assert.ok(existsSync(join(root, 'scripts/bundle.mjs')));
+const src = readFileSync(join(root, 'scripts/bundle.mjs'), 'utf8');
+assert.ok(src.includes('topo') || src.includes('拓扑') || src.includes('dependencies'));
+assert.ok(src.includes('INLINED_SHADERS'));
+console.log('single-file-bundler smoke OK');

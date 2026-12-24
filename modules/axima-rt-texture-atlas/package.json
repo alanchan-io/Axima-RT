@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-texture-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RGBA8 shelf-packing texture atlas with CPU mip chain + manual 4-tap bilinear WGSL sampling (zero-dep JS + WGSL).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

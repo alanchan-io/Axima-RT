@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-gpu-contract",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT GPU memory-layout contract: byte-exact CPU/WGSL struct strides, offsets, BufferWriter & buffer registry (zero-dep ESM).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

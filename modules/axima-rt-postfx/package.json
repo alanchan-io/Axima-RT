@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-postfx",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Unified post-processing WGSL: AgX / Khronos PBR Neutral tone mapping + sRGB, soft-knee bloom (separable Gaussian), screen-space lens flare.",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

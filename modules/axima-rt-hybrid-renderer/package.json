@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-hybrid-renderer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "GPU-instanced forward WebGPU renderer: shadow maps (PCF), spot perspective shadows, SSAO, frustum culling, MSAA HDR, shared Uber BSDF.",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

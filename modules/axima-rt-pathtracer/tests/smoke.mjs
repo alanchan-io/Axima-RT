@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+const here = dirname(fileURLToPath(import.meta.url));
+const shaderDir = join(here, '../src/shaders');
+globalThis.__PRISM_INLINE_SHADERS__ = {};
+for (const f of readdirSync(shaderDir)) globalThis.__PRISM_INLINE_SHADERS__[f] = readFileSync(join(shaderDir, f), 'utf8');
+const { loadShader } = await import('../src/renderer/shader_loader.js');
+const pt = await loadShader('pathtrace');
+assert.ok(pt.includes('fn main(') && pt.includes('fn traceClosest(') && pt.includes('fn sampleAnalyticLights('));
+assert.ok(pt.includes('fn sunDiscRadiance(') && pt.includes('fn skyRadiance('));
+const dn = await loadShader('denoise');
+assert.ok(dn.includes('fn b3Weight('));
+const bl = await loadShader('blit');
+assert.ok(bl.includes('fn fsMain('));
+console.log('pathtracer smoke OK');

@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-blue-noise",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT M23: tileable blue-noise dither tiles via Ulichney void-and-cluster (pure CPU, zero-dep ESM).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

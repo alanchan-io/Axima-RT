@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-heterogeneous-fog",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT M17: noise-modulated heterogeneous fog for path tracing (3D-noise density, numeric transmittance & free-flight inversion, WGSL).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

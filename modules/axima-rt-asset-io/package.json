@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-asset-io",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "glTF 2.0 GLB parser/writer + OBJ/MTL loader with textures, animations, skinning, morph targets and KHR_* material/light extensions (zero-dep JS).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-procedural-builders",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Procedural scene builders: architecture pavilion/staircase/window/wall, botany trees/sakura/leaves, East-Asian pagoda/torii/bridge, city towers/buildings/lamps, landscape mountain (zero-dep JS).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

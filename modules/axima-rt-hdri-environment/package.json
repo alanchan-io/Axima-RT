@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-hdri-environment",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT M16: Radiance .hdr (RGBE) decoder + half-float conversion for WebGPU HDRI sky/IBL (zero-dep ESM).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

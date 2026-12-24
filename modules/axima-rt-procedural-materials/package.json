@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-procedural-materials",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Uber PBR material system + 13 procedural micro-texture WGSL shaders + 3D noise volume + weathering params (zero-dep JS + WGSL).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

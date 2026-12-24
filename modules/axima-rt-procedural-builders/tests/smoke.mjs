@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import { Group } from '../src/core/scene.js';
+import { createPavilion } from '../src/builders/arch_builder.js';
+import { createLeafGeometry, createTree } from '../src/builders/botany_builder.js';
+import { createPagoda, createToriiGate } from '../src/builders/east_asian_builder.js';
+import { createMountain } from '../src/builders/landscape_builder.js';
+import { createGlassware } from '../src/builders/hard_surface_builder.js';
+const pav = createPavilion({ width: 3.2, depth: 2.6, height: 2.4, overhang: 0.4, floorSegments: 2 });
+assert.ok(pav instanceof Group && pav.name === 'pavilion');
+const leaf = createLeafGeometry({ length: 0.11, width: 0.055 });
+assert.ok(leaf.indices.length === 24);
+const tree = createTree();
+assert.ok(tree instanceof Group && tree.name === 'tree');
+assert.ok(createPagoda() instanceof Group);
+assert.ok(createToriiGate() instanceof Group);
+assert.ok(createMountain().positions.length > 1000);
+assert.ok(createGlassware({ type: 'bottle' }).material);
+console.log('procedural-builders smoke OK');

@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-ibl-prefilter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Equirectangular GGX specular prefilter (multi-mip) + cosine irradiance from analytic sky (WGSL compute, zero-dep).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

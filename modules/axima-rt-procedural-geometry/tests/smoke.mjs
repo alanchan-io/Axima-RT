@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import * as G from '../src/core/geometry.js';
+const box = G.createBeveledBox({ width: 2, height: 1, depth: 0.5, radius: 0.08, bevelSegments: 3, segments: 1 });
+assert.ok(box.positions.length > 0 && box.indices.length > 0);
+assert.ok(box.curvature && box.tangents);
+const b = box.computeBounds();
+assert.ok(Math.abs(b.min.x + 1) < 1e-5 && Math.abs(b.max.x - 1) < 1e-5);
+const lathe = G.createLathe({ profile: [[0, 0], [0.5, 0], [0.5, 1], [0, 1]], segments: 24 });
+assert.ok(lathe.indices.length > 0);
+const terrain = G.createTerrain({ width: 4, depth: 4, widthSegments: 8, depthSegments: 8, heightFunction: (x, z) => Math.sin(x) * 0.1 });
+assert.ok(terrain.positions.length > 0);
+console.log('procedural-geometry smoke OK');

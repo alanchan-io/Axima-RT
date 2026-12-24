@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import { BVH, TLAS, GPU_BVH_MAX_DEPTH } from '../src/core/bvh.js';
+import { Ray, Vec3 } from '../src/core/math.js';
+const pos = new Float32Array([-1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1]);
+const idx = new Uint32Array([0, 1, 2, 0, 2, 3]);
+const bvh = new BVH({ maxLeafSize: 4, bins: 12 });
+bvh.build(pos, idx);
+assert.ok(bvh.nodeCount > 0);
+assert.equal(bvh.triOrder.length, 2);
+assert.ok(bvh.maxDepth >= 0 && bvh.maxDepth <= GPU_BVH_MAX_DEPTH);
+const hit = bvh.intersect(new Ray(new Vec3(0.1, 1, 0.1), new Vec3(0, -1, 0)), 0, Infinity);
+assert.ok(hit && Math.abs(hit.t - 1) < 1e-5);
+const tlas = new TLAS({ maxLeafSize: 1 });
+tlas.build([{ min: [-1, -1, -1], max: [1, 1, 1] }]);
+assert.ok(tlas.nodeCount > 0 && tlas.maxDepth <= GPU_BVH_MAX_DEPTH);
+console.log('bvh smoke OK');

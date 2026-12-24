@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-light-cdf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT M21: power-weighted Light CDF with O(log n) binary search selection for up to 256 analytic lights (WGSL + JS).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-pathtracer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Progressive WebGPU compute path tracer: Uber BSDF (GGX/aniso/clearcoat/sheen/transmission/dispersion/SSS), NEE+MIS, analytic sky + sun disc, thin-lens DOF (WGSL + zero-dep JS).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

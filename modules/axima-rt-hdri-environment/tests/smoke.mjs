@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import { parseHDR, hdrToRGBA16F, floatToHalf } from '../src/importers/hdr_loader.js';
+const enc = new TextEncoder();
+const head = enc.encode('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n');
+const body = new Uint8Array([128, 0, 0, 129, 0, 0, 0, 0]);
+const buf = new Uint8Array(head.length + body.length);
+buf.set(head); buf.set(body, head.length);
+const hdr = parseHDR(buf);
+assert.equal(hdr.width, 2); assert.equal(hdr.height, 1);
+assert.ok(Math.abs(hdr.data[0] - 1) < 1e-6 && hdr.data[3] === 0);
+const rgba = hdrToRGBA16F({ width: 1, height: 1, data: new Float32Array([1, 0.5, 0]) });
+assert.equal(rgba[0], 0x3c00); assert.equal(rgba[1], 0x3800); assert.equal(floatToHalf(2), 0x4000);
+assert.throws(() => parseHDR(new Uint8Array(4)), /Axima-RT/);
+console.log('hdri-environment smoke OK');

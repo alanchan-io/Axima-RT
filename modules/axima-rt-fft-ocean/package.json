@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-fft-ocean",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT M24: FFT ocean wave height field (Phillips spectrum + radix-2 2D inverse FFT, pure CPU, zero-dep ESM).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

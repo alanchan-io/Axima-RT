@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-single-file-bundler",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency single-file bundler for WebGPU ES module apps: import graph topo sort, WGSL inlining, standalone HTML, --html general packing.",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

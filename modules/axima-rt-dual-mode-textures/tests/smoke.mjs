@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { resolveAssetURL } from '../src/importers/image_loader.js';
+import { readFileSync } from 'node:fs';
+assert.equal(resolveAssetURL('a.png'), 'a.png');
+globalThis.__PRISM_INLINE_ASSETS__ = { 'a.png': 'data:image/png;base64,AA==' };
+assert.equal(resolveAssetURL('a.png'), 'data:image/png;base64,AA==');
+delete globalThis.__PRISM_INLINE_ASSETS__;
+const b = readFileSync(new URL('../scripts/bundle.mjs', import.meta.url), 'utf8');
+assert.ok(b.includes('__PRISM_INLINE_ASSETS__') && b.includes('collectInlineImages'));
+assert.ok(b.includes("'importers/image_loader.js'"));
+console.log('dual-mode-textures smoke OK');

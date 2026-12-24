@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import { createOceanWaveField } from '../src/core/water.js';
+const f = createOceanWaveField({ resolution: 16, worldSize: 20, windSpeed: 8, seed: 5 });
+assert.equal(f.resolution, 16);
+assert.equal(f.height.length, 256);
+assert.ok([...f.height].every(Number.isFinite));
+assert.ok(f.max > f.min);
+const f2 = createOceanWaveField({ resolution: 16, worldSize: 20, windSpeed: 8, seed: 5 });
+assert.ok(f.height.every((v, i) => v === f2.height[i]));
+console.log('fft-ocean smoke OK');

@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-atrous-denoiser",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Edge-stopping À-Trous wavelet denoiser for path-traced images (WGSL compute; world normal + linear depth + albedo + variance guided).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

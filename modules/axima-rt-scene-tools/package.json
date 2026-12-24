@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-scene-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Scene graph toolkit: raycaster (BVH cache), frustum culling, collision (AABB/sphere/capsule + sweep/resolve), distance LOD and OrbitControls (zero-dep JS).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

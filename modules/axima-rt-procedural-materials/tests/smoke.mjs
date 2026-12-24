@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import { Material, PROCEDURAL_IDS, listMaterialPresets } from '../src/core/material.js';
+import { generateNoiseVolume } from '../src/core/procedural_noise.js';
+const m = Material.fromPreset('glass', { thickness: 0.01 });
+assert.ok(m.transmission > 0.9 && m.ior > 1);
+const b = Material.fromPreset('brushedMetal');
+assert.ok(b.metallic > 0.5);
+const reg = Material.fromPreset('concrete');
+assert.ok(reg);
+assert.ok(Object.keys(PROCEDURAL_IDS).length >= 13);
+assert.ok(listMaterialPresets().length > 10);
+const n = generateNoiseVolume(8, 1337);
+assert.equal(n.length, 8 * 8 * 8 * 4);
+console.log('procedural-materials smoke OK');

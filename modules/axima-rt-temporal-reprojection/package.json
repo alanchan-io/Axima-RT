@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-temporal-reprojection",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT M18: temporal reprojection for progressive path tracing (history UBO, world-pos reprojection, depth rejection, heuristic blend, WGSL + JS).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

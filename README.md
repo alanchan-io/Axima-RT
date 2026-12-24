@@ -435,3 +435,9 @@ See the Chinese section above: `src/core`, `src/builders`, `src/importers` (now 
 - English: `createOceanWaveField({ resolution=64, worldSize=20, windSpeed=8, windDirection=0, time=0, gravity=9.81, seed=1337 })` (exported from `water.js`): Phillips spectrum + Box–Muller Gaussian amplitudes + dispersion ω=√(g|k|) time evolution + 2D inverse FFT (radix-2); returns `{ resolution, height: Float32Array, min, max }`, zero-mean and tileable. **Limitations**: no choppiness displacement, not yet bound to the GPU water shading, no caustics; the existing GPU water still uses `waterRippleNormal`.
 
 > 尚未完成 / Not yet implemented: GPU 體積雲 ray marching（目前仍是 `skyCloudsLayer` 解析疊加）/ GPU volumetric cloud ray marching (current clouds are still the analytic `skyCloudsLayer`).
+
+---
+
+## 合并子模块 / Consolidated modules
+
+本仓为 Axima 五大仓之一，已并入 22 个原独立模块到 `modules/`。每个测试测什么、真实数字代表什么、能/不能用来做什么，见 [TEST_DATA.md](TEST_DATA.md)。

@@ -1,0 +1,22 @@
+name: Axima-RT CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  node-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # 零依赖项目：无需 npm install，直接运行 tests/smoke.mjs
+      - name: Smoke test
+        run: npm test

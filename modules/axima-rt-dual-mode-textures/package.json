@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-dual-mode-textures",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axima-RT M20: dual-mode texture loading — same scene loads external images in dev and inlined data: URIs in single-file builds (ESM).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

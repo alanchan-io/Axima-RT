@@ -1,0 +1,10 @@
+{
+  "name": "axima-rt-bvh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CPU binned-SAH BVH + TLAS with GPU-identical node layout and WGSL stack traversal (zero-dep JS + WGSL).",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}
